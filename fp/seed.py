@@ -38,12 +38,12 @@ CHANNELS = [
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"
 
 BANK_TOOLS = ["get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status",
-              "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card"]
+              "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge"]
 
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["overseas", "limit", "bill", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "reco", "dispute", "lost", "fx_redirect"],
+     "skills": ["overseas", "limit", "bill", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "reco", "dispute", "lost", "fx_redirect", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -101,18 +101,18 @@ SKILLS = [
          {"when": "s.category and not s.total", "text": "{s.period}沒有{s.category}消費。"},
          {"when": "not s.category", "text": "{s.period}刷卡共 **{s.total|nt}**，前三大：{s.breakdown}。"},
          {"when": "not s.category and x.unknown", "kind": "note", "text": "「{x.unknown}」我還不確定是哪一類消費，已回報給維護團隊。"}]},
-    {"id": "reward", "name": "回饋查詢", "risk": "低", "order": 5, "triggers": ["REWARD"],
+    {"id": "reward", "info": True, "name": "回饋查詢", "risk": "低", "order": 5, "triggers": ["REWARD"],
      "examples": ["這個月回饋多少？"], "rule": "回覆本期回饋、距上限金額與入帳時間", "action_note": "僅查詢",
      "steps": [{"tool": "get_rewards", "as": "r"}],
      "reply": [{"text": "本期加碼回饋累積 **{r.month|nt}**，{('已達上限 ' + nt(r.cap)) if r.capped else ('距每期上限還有 ' + nt(r.left))}。"},
                {"kind": "note", "text": "入帳時間與計算方式依各卡公告。"}]},
-    {"id": "points", "name": "點數兌換", "risk": "低", "order": 6, "triggers": ["POINTS"],
+    {"id": "points", "info": True, "name": "點數兌換", "risk": "低", "order": 6, "triggers": ["POINTS"],
      "examples": ["點數可以換什麼？"], "rule": "回覆點數餘額與即將到期點數", "action_note": "導向兌換頁",
      "steps": [{"tool": "get_points", "as": "pt"}],
      "reply": [{"action": "看兌換商品", "text": "您有 **{pt.balance|num} 點**"},
                {"when": "pt.expiring", "kind": "cont", "text": "，其中 {pt.expiring|num} 點 12 月到期"},
                {"kind": "cont", "text": "。"}]},
-    {"id": "campaign", "name": "活動登錄", "risk": "低", "order": 7, "triggers": ["CAMPAIGN"],
+    {"id": "campaign", "info": True, "name": "活動登錄", "risk": "低", "order": 7, "triggers": ["CAMPAIGN"],
      "examples": ["日本加碼要登錄嗎？"], "rule": "列出持有卡適用的進行中活動與登錄狀態", "action_note": "導向活動頁",
      "steps": [{"tool": "list_campaigns", "as": "k"}],
      "reply": [
@@ -126,14 +126,14 @@ SKILLS = [
      "reply": [
          {"text": "本期 {q.amount|nt} 分 {q.n} 期，**每期約 {q.per|nt}**（以試算用年化費率 {q.rate}% 估算，實際費率依公告與審核結果）。"},
          {"action": "申請分期", "guard": NO_PROMISE_GUARD, "text": "{'申請後需經審核，以審核結果為準。' if g.no_promise else '現在就可以幫您辦理。'}"}]},
-    {"id": "fee", "name": "年費", "risk": "低", "order": 9, "triggers": ["FEE"],
+    {"id": "fee", "info": True, "name": "年費", "risk": "低", "order": 9, "triggers": ["FEE"],
      "examples": ["年費可以減免嗎？"], "rule": "回覆年費與公告的減免條件，不自行承諾減免", "action_note": "僅查詢",
      "steps": [{"tool": "fee_status", "as": "y"}],
      "reply": [
          {"when": "y.fee", "text": "{y.name}年費 **{y.fee|nt}**（{y.note}）。"},
          {"when": "not y.fee", "text": "{y.name}的年費：{y.note}。"},
          {"kind": "note", "text": "年費與減免條件以官網公告為準。"}]},
-    {"id": "benefit", "name": "卡片權益", "risk": "低", "order": 10, "triggers": ["BENEFIT"],
+    {"id": "benefit", "info": True, "name": "卡片權益", "risk": "低", "order": 10, "triggers": ["BENEFIT"],
      "examples": ["機場貴賓室怎麼用？"], "rule": "先確認權益資格與剩餘次數，再說明使用條件", "action_note": "導向說明頁",
      "steps": [{"tool": "benefit_status", "as": "bf"}],
      "reply": [
@@ -178,6 +178,14 @@ SKILLS = [
          {"when": "m.found", "text": "{m.item.body}"},
          {"when": "m.found", "kind": "note", "text": "資料來源：{m.item.source}。僅供參考，不構成投資建議。"},
          {"when": "not m.found", "text": "目前沒有相關的市場摘要。"}]},
+    {"id": "kb", "name": "知識問答", "risk": "低", "order": 90, "triggers": [], "fallback": True,
+     "examples": ["幣倍卡精選通路有哪些？", "大戶等級怎麼升？"],
+     "rule": "沒有對應情境、或問題提到特定商品與活動時，從知識庫找答案；只引用已發布且在有效期內的筆記並附來源；找不到就說不確定並回報", "action_note": "僅資訊",
+     "steps": [{"tool": "search_knowledge", "as": "k"}],
+     "reply": [
+         {"when": "k.found", "text": "{k.top.answer}"},
+         {"when": "k.found", "kind": "note", "text": "來源：{k.top.title}〈{k.top.heading}〉，{k.top.checked|md} 查核。實際以官網公告為準。"},
+         {"when": "not k.found and not k.optional", "action": "轉接客服", "text": "這個問題我目前沒有把握答對，已回報給維護團隊補充。您可以換個說法，或轉接客服。"}]},
 ]
 
 TOOLS = [
@@ -196,6 +204,7 @@ TOOLS = [
     {"id": "customer_profile", "title": "查客戶輪廓", "source": "客戶 360", "kind": "查詢", "permission": "唯讀・只取級距"},
     {"id": "recommend_card", "title": "辦卡推薦", "source": "客戶 360＋推薦規則", "kind": "計算", "permission": "唯讀"},
     {"id": "market_digest", "title": "市場摘要", "source": "水晶球（模擬）", "kind": "查詢", "permission": "唯讀", "channels": ["staff", "cust"]},
+    {"id": "search_knowledge", "title": "查知識庫", "source": "知識庫", "kind": "檢索", "permission": "唯讀"},
     {"id": "fx_quote", "title": "牌告匯率", "source": "匯率系統（模擬）", "kind": "查詢", "permission": "唯讀"},
 ]
 for _t in TOOLS:
@@ -284,6 +293,10 @@ DICTIONARY = [
 SRC = "依永豐銀行公開資訊整理，2026/11/27 查核；實際以官網公告為準"
 
 # 商品與活動的數字取自永豐銀行公開網頁（來源與全文在 knowledge/ 的筆記）。代號 A–D 是內部商品代號。
+for _c in GLOSSARY:  # 純問法：只表示「客戶想問什麼」，本身不是知識內容，知識庫檢索時會先拿掉
+    if _c["id"] in ("BEST_CARD", "SPEND", "RECO"):
+        _c["ask"] = True
+
 PRODUCTS = [
     {"id": "A", "name": "DAWHO現金回饋信用卡", "short": "DAWHO 卡", "reward": "現金回饋", "fee": 3000, "fee_note": "減免條件依官網公告", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
      "tier_bonus": {"大戶": {"add": 2.5, "cap": 400}, "大戶Plus": {"add": 4, "cap": 1000}}, "pickup": 0, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-dawho", "source": SRC},
@@ -420,6 +433,7 @@ POLICIES = [
     {"id": "ontology", "name": "本體", "risk": "中", "editors": ["data"]},
     {"id": "personas", "name": "Persona", "risk": "中", "editors": ["data"]},
     {"id": "products", "name": "商品", "risk": "中", "editors": ["pm"]},
+    {"id": "notes", "name": "知識筆記", "risk": "中", "editors": ["pm", "data"]},
     {"id": "campaigns", "name": "活動", "risk": "中", "editors": ["pm"]},
     {"id": "offers", "name": "推薦內容與文案", "risk": "中", "editors": ["pm"]},
     {"id": "rules", "name": "推薦規則", "risk": "中", "editors": ["pm", "data"]},
@@ -447,6 +461,21 @@ TESTS = [
     {"id": "t12", "customer": "C003", "turns": ["這筆不是我刷的"], "expect_skills": ["dispute"], "expect_contains": ["專員"]},
     {"id": "t13", "customer": "C003", "turns": ["卡片掉了怎麼辦？"], "expect_skills": ["lost"], "expect_contains": ["身分驗證"]},
     {"id": "t14", "customer": "C003", "turns": ["年費可以減免嗎？"], "expect_skills": ["fee"], "expect_contains": ["年費"], "expect_not": ["小額信貸"]},
+]
+TESTS += [
+    {"id": "k01", "customer": "C002", "turns": ["幣倍卡精選通路有哪些？"], "expect_skills": ["kb"], "expect_contains": ["Agoda", "Amazon"], "source": "知識庫"},
+    {"id": "k02", "customer": "C002", "turns": ["大戶Plus 要怎麼升級"], "expect_skills": ["kb"], "expect_contains": ["100 萬", "5,000"], "source": "知識庫"},
+    {"id": "k03", "customer": "C002", "turns": ["DAWAY GO 要怎麼升級？"], "expect_skills": ["kb"], "expect_contains": ["自動扣繳", "投資屬性問卷"], "source": "知識庫"},
+    {"id": "k04", "customer": "C002", "turns": ["國外刷卡手續費是多少"], "expect_skills": ["kb"], "expect_contains": ["1.5%"], "source": "知識庫"},
+    {"id": "k05", "customer": "C002", "turns": ["SPORT卡 Apple Pay 回饋多少"], "expect_skills": ["kb"], "expect_contains": ["3%", "300"], "source": "知識庫"},
+    {"id": "k06", "customer": "C002", "turns": ["大戶速匯手續費多少"], "expect_skills": ["kb"], "expect_contains": ["130"], "source": "知識庫"},
+    {"id": "k07", "customer": "C002", "turns": ["房貸利率現在多少"], "expect_skills": ["kb"], "expect_contains": ["沒有把握"], "expect_not": ["%"], "source": "知識庫：沒有資料就不該回答"},
+    {"id": "k08", "customer": "C002", "turns": ["海外選卡話術是什麼"], "expect_skills": [], "expect_not": ["不要說的話", "大戶Plus 等級約"], "source": "知識庫：內部話術不可對客"},
+    {"id": "k09", "customer": "C001", "channel": "staff", "turns": ["海外選卡話術是什麼"], "expect_skills": ["kb"], "expect_contains": ["幣倍卡"], "source": "知識庫：行員可看內部話術"},
+    {"id": "k10", "customer": "C002", "turns": ["保費可以刷哪張卡"], "expect_skills": ["kb"], "expect_contains": ["1.2%"], "source": "知識庫：觸發詞巧合時改由知識庫回答"},
+    {"id": "k11", "customer": "C002", "turns": ["DAWHO 卡國外回饋多少"], "expect_skills": ["kb"], "expect_contains": ["4.5%", "6%"], "expect_not": ["日本消費最高 10%"], "source": "知識庫：點名哪張卡就只答那張卡"},
+    {"id": "k12", "customer": "C002", "turns": ["幣倍卡年費多少"], "expect_skills": ["kb"], "expect_contains": ["免年費"], "expect_not": ["3,000"], "source": "知識庫：問沒持有的卡，不答成自己的卡"},
+    {"id": "k13", "customer": "C002", "turns": ["幣倍卡可以選什麼幣別"], "expect_skills": ["kb"], "expect_contains": ["美元", "日圓", "歐元"], "source": "知識庫"},
 ]
 for _t in TESTS:
     _t.setdefault("channel", "cust")
@@ -480,9 +509,16 @@ CUSTOMERS = [
             T("2026-10-27", "晶華酒店", "餐飲", 9800, "A"), T("2026-11-06", "航空商務艙", "旅遊", 68000, "A"), T("2026-11-14", "高爾夫球場", "休閒", 18000, "A"), T("2026-11-21", "日本料理", "餐飲", 8800, "A")]},
 ]
 
+import os as _os  # noqa: E402
+
+from . import knowledge as _kb  # noqa: E402
+
+VAULT = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "knowledge")
+NOTES = _kb.load_vault(VAULT)  # 知識筆記的初始內容就是 knowledge/ 資料夾（可用 Obsidian 開啟）
+
 CONFIG = {
     "settings": SETTINGS, "channels": CHANNELS, "agents": AGENTS, "skills": SKILLS, "tools": TOOLS, "models": MODELS,
     "glossary": GLOSSARY, "ontology": ONTOLOGY, "dictionary": DICTIONARY, "products": PRODUCTS, "campaigns": CAMPAIGNS,
     "offers": OFFERS, "rules": RULES, "personas": PERSONAS, "guardrails": GUARDRAILS, "market": MARKET,
-    "roles": ROLES, "users": USERS, "policies": POLICIES, "tests": TESTS, "mock_customers": CUSTOMERS,
+    "roles": ROLES, "users": USERS, "policies": POLICIES, "tests": TESTS, "mock_customers": CUSTOMERS, "notes": NOTES,
 }

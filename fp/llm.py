@@ -299,6 +299,44 @@ def polish(provider, system, tone, drafts, temperature=0.2, banned=()):
     return out, report
 
 
+def grounded(provider, system, tone, question, passages, temperature=0.2, banned=()):
+    """知識問答：只根據檢索到的筆記段落回答。回傳 (文字或 None, 報告)；不通過檢查就回傳 None，由呼叫端保留原段落。"""
+    src = "\n\n".join(f"《{p['title']}》〈{p['heading']}〉\n{p['text']}" for p in passages)
+    sys_prompt = ((system + "\n\n" if system else "") +
+                  "你是永豐銀行的客服助理。只能根據「資料」回答客戶的「問題」。\n規則：\n"
+                  "1. 資料沒有寫的事不要回答、不要推測；資料不足就只回答查得到的部分。\n"
+                  "2. 數字、金額、日期、百分比、條件要與資料完全一致，不可增加資料沒有的數字或承諾。\n"
+                  f"3. 只用繁體中文（臺灣用語），語氣{tone}，直接回答，最多 6 行，不要重複問題。")
+    text, use = provider.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": f"資料：\n{src}\n\n問題：{question}"}], temperature)
+    allowed, why = set(_nums(src)) | set(_nums(question)), None
+    if not text.strip():
+        why = "模型沒有輸出內容"
+    elif len(text) > 600:
+        why = "回答過長"
+    elif [n for n in _nums(text) if n not in allowed]:
+        why = "出現資料沒有的數字（" + "、".join(n for n in _nums(text) if n not in allowed)[:40] + "）"
+    elif sorted(c for c in set(text) - set(src) - set(question) if c in SIMPLIFIED):
+        why = "輸出含簡體字"
+    elif [w for w in banned if w in text and w not in src]:
+        why = "含禁用詞"
+    rep = {"source": provider.source, "label": provider.label, "model": provider.model, "ms": use["ms"], "tokens": use["tokens"], "total": 1,
+           "accepted": 0 if why else 1, "rejected": [{"no": 1, "why": why, "output": text}] if why else [], "grounded": True}
+    return (None if why else text.strip()), rep
+
+
+def merge(reports):
+    """把同一回合的多次模型呼叫合併成一份報告。"""
+    out = dict(reports[0], rejected=list(reports[0]["rejected"]))
+    for r in reports[1:]:
+        out["ms"] += r["ms"]
+        out["tokens"] = None if out["tokens"] is None or r["tokens"] is None else out["tokens"] + r["tokens"]
+        out["rejected"] += [dict(x, no=x["no"] + out["total"]) for x in r["rejected"]]
+        out["total"] += r["total"]
+        out["accepted"] += r["accepted"]
+    out["calls"] = len(reports)
+    return out
+
+
 SAMPLE = ["**卡 B 較划算**：日本實體消費加碼 3%，要先登錄，活動到 12/31。", f"{NAME_TOKEN}，卡 B 可用額度約 NT$32,000。", "這趟預計刷多少？我再幫您看額度夠不夠。"]
 
 

@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS traces(conv_id INTEGER PRIMARY KEY, spans TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, conv_id INTEGER, type TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, customer_id TEXT, channel TEXT, state TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS unmatched(term TEXT PRIMARY KEY, sample TEXT, customer TEXT, count INTEGER, at TEXT);
+CREATE TABLE IF NOT EXISTS kb_gaps(question TEXT PRIMARY KEY, customer TEXT, channel TEXT, nearest TEXT, count INTEGER, at TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS evalruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, rows TEXT);
 """
 
@@ -61,7 +62,7 @@ class Store:
     def reset(self, config, wipe=True):
         """載入初始設定。wipe=True 會清掉所有營運資料（對話、變更、稽核）。"""
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

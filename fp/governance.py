@@ -144,6 +144,26 @@ def validate(cfg, coll, body):
             for k in ("domestic", "overseas", "online", "fee"):
                 if not isinstance(body.get(k), (int, float)) or body[k] < 0:
                     raise Invalid(f"「{k}」必須是不小於 0 的數字")
+        elif coll == "notes":
+            from . import knowledge
+            _need(body, "title", "type", "text")
+            if body["type"] not in knowledge.TYPES:
+                raise Invalid("筆記類型必須是：" + "、".join(knowledge.TYPES))
+            if body.get("status") not in knowledge.STATUSES:
+                raise Invalid("狀態必須是：" + "、".join(knowledge.STATUSES))
+            for k in ("checked", "valid_from", "valid_to"):
+                if body.get(k) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(body[k])):
+                    raise Invalid(f"「{k}」日期格式應為 YYYY-MM-DD")
+            if body.get("valid_from") and body.get("valid_to") and body["valid_to"] < body["valid_from"]:
+                raise Invalid("有效期間的結束日早於開始日")
+            if body.get("status") == "已發布" and body.get("audience") != "內部":
+                if not body.get("source"):
+                    raise Invalid("對客的筆記發布前必須填寫資料來源")
+                if not body.get("checked"):
+                    raise Invalid("對客的筆記發布前必須填寫查核日")
+            dup = [n["title"] for n in cfg.get("notes", {}).values() if n["id"] != body["id"] and n["title"] == body["title"]]
+            if dup:
+                raise Invalid(f"已經有同名的筆記「{body['title']}」")
         elif coll == "glossary":
             _need(body, "name", "kind", "synonyms")
         elif coll == "tests":
@@ -164,12 +184,20 @@ def _short(v):
 
 def describe(cfg, coll, before, after):
     pname = cfg["policies"][coll]["name"]
-    name = (after or before or {}).get("name") or (after or before or {}).get("id")
+    name = (after or before or {}).get("name") or (after or before or {}).get("title") or (after or before or {}).get("id")
     if before is None:
         return f"新增{pname}「{name}」", ""
     if after is None:
         return f"刪除{pname}「{name}」", ""
-    diffs = [f"{k}：{_short(before.get(k))} → {_short(after.get(k))}" for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)]
+    diffs = []
+    for k in sorted(set(before) | set(after)):
+        if before.get(k) == after.get(k):
+            continue
+        if k == "text":  # 長文不整段列出，只說改了幾行
+            a, b = (before.get(k) or "").split("\n"), (after.get(k) or "").split("\n")
+            diffs.append(f"內文：新增 {len([x for x in b if x not in a])} 行、移除 {len([x for x in a if x not in b])} 行")
+        else:
+            diffs.append(f"{k}：{_short(before.get(k))} → {_short(after.get(k))}")
     return f"修改{pname}「{name}」", "；".join(diffs)
 
 

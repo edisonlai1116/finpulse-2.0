@@ -1,0 +1,364 @@
+"""知識庫：業務與分析師維護的筆記，Agent 回答時引用。
+
+筆記是 Markdown（開頭有屬性區塊、內文用 [[連結]] 與 ## 小標），格式與 Obsidian 相容：
+knowledge/ 資料夾可以直接用 Obsidian 開啟編輯，再由平台同步進來。同步進來的修改是變更單，
+核准後 Agent 才會使用——所以「誰都可以寫，但只有審過的內容會被拿去回答客戶」。
+
+檢索不依賴外部服務：以段落為單位，用中文二字詞＋英數詞做 BM25，再加上筆記名稱／別名命中的加權
+與語意層詞庫的同義詞擴充。之後換成向量檢索時，只要替換 search()，筆記與治理流程不變。
+"""
+import hashlib
+import math
+import os
+import re
+
+TYPES = ["信用卡", "活動", "制度", "常見問題", "話術"]
+STATUSES = ["已發布", "草稿", "已下架"]
+LEVELS = ["官網", "次級來源", "內部"]
+LIST_KEYS = ("aliases", "tags")
+KEYS = ("id", "type", "aliases", "tags", "status", "audience", "owner", "source", "source_level", "checked", "valid_from", "valid_to")
+STOP = sorted("可不可以 有沒有 是不是 要不要 怎麼樣 怎麼辦 告訴我 什麼 怎麼 怎樣 多少 可以 請問 是否 如何 沒有 哪些 哪個 一下 我的 想要 知道 需要 的話 還是 幫我 一個 這個 那個".split(),
+              key=len, reverse=True)
+STALE_DAYS = 90
+
+
+# ---------------------------------------------------------------- Markdown ↔ 筆記
+
+def _scalar(v):
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1]
+    return v
+
+
+def _front(text):
+    """讀屬性區塊。只支援 Obsidian 會寫出的形式：key: value、key: [a, b]、以及縮排的 - 清單。"""
+    out, key = {}, None
+    for line in text.split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = re.match(r"^\s+-\s+(.*)$", line)
+        if m and key:
+            if not isinstance(out.get(key), list):
+                out[key] = []
+            out[key].append(_scalar(m.group(1)))
+            continue
+        m = re.match(r"^([A-Za-z_][\w\-]*)\s*:\s*(.*)$", line)
+        if not m:
+            continue
+        key, v = m.group(1), m.group(2).strip()
+        if v.startswith("[") and v.endswith("]"):
+            out[key] = [_scalar(x) for x in v[1:-1].split(",") if x.strip()]
+        elif v == "":
+            out[key] = [] if key in LIST_KEYS else ""
+        else:
+            out[key] = _scalar(v)
+    return out
+
+
+def note_id(title):
+    return "n-" + hashlib.md5(title.encode("utf-8")).hexdigest()[:8]
+
+
+def parse_md(text, path=""):
+    text = text.replace("\r\n", "\n").lstrip("﻿")
+    fm, body = {}, text
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end > 0:
+            fm, body = _front(text[4:end]), text[end + 4:].lstrip("\n")
+    title = fm.get("title") or os.path.splitext(os.path.basename(path))[0]
+    folder = os.path.basename(os.path.dirname(path))
+    note = {"id": fm.get("id") or note_id(title), "title": title, "type": fm.get("type") or (folder if folder in TYPES else "常見問題"),
+            "aliases": fm.get("aliases") or [], "tags": fm.get("tags") or [], "status": fm.get("status") or "草稿",
+            "audience": fm.get("audience") or "對客", "owner": fm.get("owner", ""), "source": fm.get("source", ""),
+            "source_level": fm.get("source_level") or "內部", "checked": fm.get("checked", ""),
+            "valid_from": fm.get("valid_from", ""), "valid_to": fm.get("valid_to", ""), "text": body.rstrip() + "\n"}
+    for k in LIST_KEYS:
+        if isinstance(note[k], str):
+            note[k] = [x.strip() for x in re.split(r"[、,，]", note[k]) if x.strip()]
+    return note
+
+
+def to_md(note):
+    L = ["---"]
+    for k in KEYS:
+        v = note.get(k, [] if k in LIST_KEYS else "")
+        if k in LIST_KEYS:
+            L.append(f"{k}:")
+            L += [f"  - {x}" for x in v]
+        else:
+            L.append(f"{k}: {v}")
+    return "\n".join(L + ["---", "", note.get("text", "").rstrip(), ""])
+
+
+def rel_path(note):
+    safe = re.sub(r'[\\/:*?"<>|]', "／", note["title"]).strip() or note["id"]
+    return os.path.join(note.get("type") or "常見問題", safe + ".md")
+
+
+def load_vault(root):
+    notes = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        for f in sorted(files):
+            if f.endswith(".md") and f != "README.md":
+                p = os.path.join(d, f)
+                with open(p, encoding="utf-8") as fh:
+                    notes.append(parse_md(fh.read(), p))
+    return notes
+
+
+def write_note(root, note, old=None):
+    """把已生效的筆記寫回資料夾，讓 Obsidian 看到的是最新的已核准版本。"""
+    if not root:
+        return None
+    if old and rel_path(old) != rel_path(note):
+        try:
+            os.remove(os.path.join(root, rel_path(old)))
+        except OSError:
+            pass
+    p = os.path.join(root, rel_path(note))
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(to_md(note))
+    return p
+
+
+def comparable(note):
+    return {k: note.get(k) for k in KEYS + ("title", "text")}
+
+
+def diff_vault(cfg, root):
+    """資料夾裡的筆記與目前已生效版本的差異。"""
+    cur, out = cfg.get("notes", {}), {"new": [], "changed": [], "same": 0, "missing": []}
+    seen = set()
+    for n in load_vault(root):
+        seen.add(n["id"])
+        if n["id"] not in cur:
+            out["new"].append(n)
+        elif comparable(cur[n["id"]]) != comparable(n):
+            out["changed"].append(n)
+        else:
+            out["same"] += 1
+    out["missing"] = [v["title"] for k, v in cur.items() if k not in seen]
+    return out
+
+
+# ---------------------------------------------------------------- 連結、分段、健康檢查
+
+LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
+
+
+def plain(text):
+    return LINK.sub(lambda m: m.group(2) or m.group(1), text)
+
+
+def links(note):
+    return list(dict.fromkeys(m.group(1).strip() for m in LINK.finditer(note.get("text", ""))))
+
+
+def by_name(cfg):
+    idx = {}
+    for n in cfg.get("notes", {}).values():
+        for name in [n["title"]] + list(n.get("aliases", [])):
+            idx.setdefault(name.lower(), n["id"])
+    return idx
+
+
+def backlinks(cfg, note):
+    names = {note["title"].lower()} | {a.lower() for a in note.get("aliases", [])}
+    return [{"id": n["id"], "title": n["title"]} for n in cfg.get("notes", {}).values()
+            if n["id"] != note["id"] and any(l.lower() in names for l in links(n))]
+
+
+def sections(note):
+    """依 ## 小標分段。第一個小標之前的文字算「概要」。"""
+    out, head, buf = [], "概要", []
+    for line in note.get("text", "").split("\n"):
+        if line.startswith("## "):
+            if any(b.strip() for b in buf):
+                out.append((head, buf))
+            head, buf = line[3:].strip(), []
+        elif not line.startswith("# "):
+            buf.append(line)
+    if any(b.strip() for b in buf):
+        out.append((head, buf))
+    return [(h, [plain(b).rstrip() for b in body if b.strip()]) for h, body in out]
+
+
+def usable(note, today, channel="cust"):
+    if note.get("status") != "已發布":
+        return False
+    if note.get("audience") == "內部" and channel != "staff":
+        return False
+    if note.get("valid_from") and note["valid_from"] > today:
+        return False
+    if note.get("valid_to") and note["valid_to"] < today:
+        return False
+    return True
+
+
+def _days(a, b):
+    import datetime
+    try:
+        return (datetime.date.fromisoformat(b) - datetime.date.fromisoformat(a)).days
+    except ValueError:
+        return None
+
+
+def health(cfg):
+    """哪些筆記需要人處理：過期、快到期、太久沒查核、來源不是官網、連結斷掉。"""
+    today, names, out = cfg["settings"]["business"]["today"], by_name(cfg), []
+    for n in cfg.get("notes", {}).values():
+        issues = []
+        if n.get("status") == "已發布":
+            if n.get("valid_to") and n["valid_to"] < today:
+                issues.append(("bad", "已過期，Agent 不再引用"))
+            elif n.get("valid_to") and (_days(today, n["valid_to"]) or 99) <= 45:
+                issues.append(("warn", f"{_days(today, n['valid_to'])} 天後到期"))
+            age = _days(n.get("checked") or "", today)
+            if age is None:
+                issues.append(("warn", "沒有查核日"))
+            elif age > STALE_DAYS:
+                issues.append(("warn", f"{age} 天沒有查核"))
+            if n.get("audience") != "內部" and n.get("source_level") != "官網":
+                issues.append(("warn", "來源不是官網，待複核"))
+            if n.get("audience") != "內部" and not n.get("source"):
+                issues.append(("bad", "沒有來源"))
+        broken = [l for l in links(n) if l.lower() not in names]
+        if broken:
+            issues.append(("warn", "連結找不到：" + "、".join(broken)))
+        if issues:
+            out.append({"id": n["id"], "title": n["title"], "issues": [{"level": a, "text": b} for a, b in issues]})
+    return out
+
+
+# ---------------------------------------------------------------- 檢索
+
+def toks(s):
+    s = s.lower()
+    out = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", s)
+    for run in re.findall(r"[一-鿿]+", s):
+        out += [run[i:i + 2] for i in range(len(run) - 1)] or [run]
+    return out
+
+
+def mentions(cfg, text, channel="cust"):
+    """問題裡直接提到哪些筆記的名稱或別名。"""
+    low, today, hit = text.lower().replace(" ", ""), cfg["settings"]["business"]["today"], []
+    for n in cfg.get("notes", {}).values():
+        if not usable(n, today, channel):
+            continue
+        names = sorted([n["title"]] + list(n.get("aliases", [])), key=len, reverse=True)
+        if any(len(x) >= 2 and x.lower().replace(" ", "") in low for x in names):
+            hit.append(n["id"])
+    return hit
+
+
+def search(cfg, query, U=None, channel="cust", k=3):
+    """回傳 {found, top, also, passages, nearest}。found=False 表示沒有夠相關的內容，不要硬答。"""
+    today = cfg["settings"]["business"]["today"]
+    docs = []
+    for n in cfg.get("notes", {}).values():
+        if not usable(n, today, channel):
+            continue
+        for head, body in sections(n):
+            text = " ".join([n["title"]] * 2 + list(n.get("aliases", [])) + [head] * 3 + body)
+            docs.append({"note": n, "head": head, "body": body, "tf": _tf(toks(text)), "len": 0})
+    if not docs:
+        return {"found": False, "top": None, "also": [], "passages": [], "nearest": None}
+    for d in docs:
+        d["len"] = sum(d["tf"].values())
+    avg = sum(d["len"] for d in docs) / len(docs)
+    df = {}
+    for d in docs:
+        for t in d["tf"]:
+            df[t] = df.get(t, 0) + 1
+    N = len(docs)
+
+    def idf(t):
+        return math.log(1 + (N - df.get(t, 0) + 0.5) / (df.get(t, 0) + 0.5))
+
+    qtext = query
+    for h in (U or {}).get("hits", []):  # 詞庫裡標成「純問法」的概念（刷哪張、花多少…）不是內容，先拿掉
+        said = h.get("said") or ""
+        if said and cfg.get("glossary", {}).get(h["id"], {}).get("ask"):
+            qtext = qtext.replace(said, " ")
+    for w in STOP:
+        qtext = qtext.replace(w, " ")
+    qtext = re.sub(r"[嗎呢啊吧呀喔耶了]", " ", qtext).lower()
+    q = [t for t in toks(qtext) if len(t) > 1 or t.isascii()]
+    runs = [r for r in re.findall(r"[\u4e00-\u9fff]+", qtext) if len(r) > 1]
+    words = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", qtext)
+
+    def char_cover(tf):
+        """問題的內容有多少比例被這一段涵蓋（以字為單位）。沒涵蓋到的字多，代表問的是這段沒寫的事。"""
+        total = covered = 0
+        for r in runs:
+            mark = [False] * len(r)
+            for i in range(len(r) - 1):
+                if r[i:i + 2] in tf:
+                    mark[i] = mark[i + 1] = True
+            total, covered = total + len(r), covered + sum(mark)
+        for w in words:
+            total, covered = total + 2, covered + (2 if w in tf else 0)
+        return covered / total if total else 0.0
+    extra = []
+    for h in (U or {}).get("hits", []):  # 語意層：把客戶的說法擴充成概念名稱與同義詞
+        g = cfg.get("glossary", {}).get(h["id"], {})
+        extra += toks(g.get("name", "")) + [t for s in g.get("synonyms", []) for t in toks(s)]
+    weights = {t: 1.0 for t in q}
+    for t in extra:
+        weights.setdefault(t, 0.35)
+    named = set(mentions(cfg, query, channel))
+    qset = set(q)
+    for d in docs:
+        s = 0.0
+        for t, w in weights.items():
+            f = d["tf"].get(t)
+            if f:
+                s += w * idf(t) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * d["len"] / avg))
+        d["cover"] = char_cover(d["tf"])
+        head_hit = len(set(toks(d["head"])) & qset)
+        d["score"] = s * (1.6 if d["note"]["id"] in named else 1.0) + 1.5 * head_hit
+    docs.sort(key=lambda d: -d["score"])
+
+    def sure(d):
+        return bool(qset) and d["score"] >= 3.0 and (d["cover"] >= 0.8 or (d["note"]["id"] in named and d["cover"] >= 0.5))
+
+    top = docs[0]
+    in_named = [d for d in docs if d["note"]["id"] in named]
+    if in_named and sure(in_named[0]):  # 點名了哪篇筆記，就優先只在那篇裡找
+        docs, top = in_named + [d for d in docs if d["note"]["id"] not in named], in_named[0]
+    confident = sure(top)
+    near = {"title": top["note"]["title"], "heading": top["head"], "score": round(top["score"], 2)}
+    if not confident:
+        return {"found": False, "top": None, "also": [], "passages": [], "nearest": near if top["score"] > 0 else None}
+    n = top["note"]
+    name_toks = set(toks(" ".join([n["title"]] + list(n.get("aliases", [])))))
+    body_tf = _tf(toks(" ".join([top["head"]] + top["body"])))
+    more = ""
+    if n["id"] in named and not (set(toks(top["head"])) & qset) and not any(t in body_tf for t in qset - name_toks):
+        # 只說了筆記名稱、沒問到特定段落 → 回這篇的概要，並列出還有哪些段落
+        first = next((d for d in docs if d["note"]["id"] == n["id"] and d["head"] == sections(n)[0][0]), top)
+        heads = [h for h, _ in sections(n) if h != first["head"]]
+        top, more = first, ("這篇還有：" + "、".join(heads[:8]) + "。") if heads else ""
+    picks = [top] + [d for d in docs if d is not top and d["score"] >= top["score"] * 0.55][:k - 1]
+    lines = top["body"]
+    if len(lines) > 7:  # 段落太長就挑最相關的幾行，維持原順序
+        scored = sorted(range(len(lines)), key=lambda i: -len(set(toks(lines[i])) & qset))[:5]
+        lines = [lines[i] for i in sorted(scored)]
+    answer = "\n".join(re.sub(r"^\s*[-*]\s+", "・", l) for l in lines) + ("\n" + more if more else "")
+    return {"found": True, "nearest": near,
+            "top": {"id": n["id"], "title": n["title"], "heading": top["head"], "answer": answer, "source": n.get("source", ""),
+                    "checked": n.get("checked", ""), "level": n.get("source_level", ""), "score": round(top["score"], 2)},
+            "also": [{"id": d["note"]["id"], "title": d["note"]["title"], "heading": d["head"]} for d in picks[1:]],
+            "passages": [{"title": d["note"]["title"], "heading": d["head"], "text": "\n".join(d["body"])} for d in picks]}
+
+
+def _tf(tokens):
+    tf = {}
+    for t in tokens:
+        tf[t] = tf.get(t, 0) + 1
+    return tf

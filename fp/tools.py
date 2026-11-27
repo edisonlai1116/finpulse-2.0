@@ -4,7 +4,7 @@
 情境（Skill）只能組合這裡註冊、且在後台啟用並授權給該 Agent 的工具。
 呼叫一律經過 call()：檢查權限、執行、把資料存取寫進執行軌跡。
 """
-from . import expr, reco
+from . import knowledge, expr, reco
 
 REGISTRY = {}
 
@@ -310,3 +310,22 @@ def fx_quote(ctx):
     q = ctx.cfg["settings"]["business"]["fx"].get(code)
     ctx.access("匯率系統（模擬）", f"{code} 牌告", f"{q['rate']}（{q['trend']}）")
     return dict(q, code=code)
+
+
+@tool("search_knowledge")
+def search_knowledge(ctx):
+    """從知識庫找答案。只看已發布、在有效期內、且這個通路可以看的筆記。"""
+    r = knowledge.search(ctx.cfg, ctx.text, ctx.U, channel=ctx.channel)
+    r["optional"] = len(ctx.skills) > 1  # 與其他情境一起執行時，找不到就不說話
+    if r["found"]:
+        t = r["top"]
+        ctx.access("知識庫", "引用筆記", f"《{t['title']}》〈{t['heading']}〉・{t['level']}・{expr.fmt_md(t['checked']) if t['checked'] else '未查核'} 查核")
+        for a in r["also"]:
+            ctx.access("知識庫", "相關段落", f"《{a['title']}》〈{a['heading']}〉")
+        ctx.kb = r
+    else:
+        near = r.get("nearest")
+        ctx.access("知識庫", "搜尋結果", "沒有夠相關的筆記" + (f"（最接近：《{near['title']}》〈{near['heading']}〉）" if near else ""))
+        if not r["optional"]:
+            ctx.kb_miss = near or {}
+    return r

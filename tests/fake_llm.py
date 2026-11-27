@@ -38,6 +38,11 @@ def make(port=0, mode="good", key="", model="gemma4:e4b"):
             seen["bodies"].append(body)
             if key and key not in seen["auth"][-1]:
                 return self._send(401, {"error": {"message": "invalid api key"}})
+            user = body["messages"][-1]["content"]
+            if "問題：" in user and "資料：" in user:  # 知識問答：照抄資料的前兩行（bad 模式偷加一個數字）
+                src = [l for l in user.split("問題：")[0].split("\n") if l.strip() and not l.startswith(("資料", "《"))][:2]
+                ans = "根據資料：" + "".join(src) + ("另外年利率 9.99%。" if mode == "bad" else "")
+                return self._send(200, {"choices": [{"message": {"role": "assistant", "content": ans}}], "usage": {"total_tokens": 77}})
             lines = []
             for m in re.finditer(r"^\[(\d+)\]\s*(.+)$", body["messages"][-1]["content"], flags=re.M):
                 n, t = m.group(1), m.group(2).rstrip("。")

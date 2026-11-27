@@ -10,14 +10,14 @@ import json
 import time
 import uuid
 
-from . import expr, guards, llm, reco, semantic, tools
+from . import expr, guards, knowledge, llm, reco, semantic, tools
 from .connectors import MockBank
 from .store import now
 
 RISK_ORDER = {"低": 0, "中": 1, "高": 2}
 
 
-def route(cfg, U, channel, session):
+def route(cfg, U, channel, session, text="", held_notes=()):
     """Host 路由：依問題命中的概念，從已上架 Agent 的情境裡選出要執行的。"""
     agents = [a for a in cfg["agents"].values() if a["status"] == "已上架" and channel in a["channels"]]
     owner = {}
@@ -37,17 +37,37 @@ def route(cfg, U, channel, session):
     chosen = sorted(keep.values(), key=lambda s: s.get("order", 99))
     resumed = None
     unavailable = [s for s in triggered if s["id"] not in owner] if not chosen else []
+    # 知識庫：先看這個問題在知識庫有沒有夠貼切的答案，再決定要不要讓它取代或補充情境
+    kb = next((cfg["skills"][sid] for sid in owner if cfg["skills"][sid].get("fallback")), None)
+    kb_ok = bool(kb and text and knowledge.search(cfg, text, U, channel)["found"])
+    named = set(knowledge.mentions(cfg, text, channel)) if kb and text else set()
+    why = ""
+    if chosen and kb_ok and all(s["risk"] != "高" for s in chosen):
+        n0 = len(chosen)
+        # 情境需要的關鍵資訊（例如地區）沒出現 → 觸發詞可能只是巧合，改由知識庫回答
+        chosen = [s for s in chosen if not (s.get("entity_kind") and s["entity_kind"] not in U["kinds"])]
+        # 問的是客戶沒有持有的商品 → 查個人資料的情境答非所問，拿掉
+        if named and not named <= set(held_notes):
+            chosen = [s for s in chosen if not s.get("info")]
+        if len(chosen) < n0:
+            why = "問題較像在問商品或制度的內容，改由知識庫回答"
     if not chosen and not unavailable:
         aw = session.get("await")
         if aw and aw["skill"] in owner and U.get(aw["slot"]) is not None:
             chosen, resumed = [cfg["skills"][aw["skill"]]], aw
+        elif kb_ok:
+            chosen = [kb]
         else:  # 沒有明確意圖，但提到地區或消費類別 → 用對應的預設情境
             for sid in owner:
                 s = cfg["skills"][sid]
                 if set(s.get("weak_kinds", [])) & set(U["kinds"]):
                     chosen = [s]
                     break
-    return {"plan": [(owner[s["id"]], s) for s in chosen], "unavailable": unavailable, "resumed": resumed,
+            if not chosen and kb:
+                chosen = [kb]  # 最後一道：知識庫也沒有，就老實說不知道並記成知識缺口
+    elif chosen and kb_ok and named and kb not in chosen and not resumed and all(s["risk"] != "高" for s in chosen):
+        chosen = chosen + [kb]  # 點名了某個商品或活動 → 補上知識庫的正式內容
+    return {"plan": [(owner[s["id"]], s) for s in chosen], "unavailable": unavailable, "resumed": resumed, "kb_reason": why,
             "agents_online": [a["name"] for a in agents]}
 
 
@@ -136,7 +156,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     else:
         # 3 路由
         ts = time.perf_counter()
-        plan = route(cfg, U, channel, session)
+        plan = route(cfg, U, channel, session, safe_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)])
         skills_run = [s["id"] for _, s in plan["plan"]]
         agents_run = list(dict.fromkeys(a["name"] for a, _ in plan["plan"]))
         ctx.skills = skills_run
@@ -177,6 +197,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             else:
                 out["blocks"].append({"kind": "p", "text": host["fallback_reply"], "agent": "Host", "skill": ""})
                 unknown = U["unknown"] or [safe_text]
+
+        kb_gap = getattr(ctx, "kb_miss", None)
 
         # 5 個人化
         ts = time.perf_counter()
@@ -223,20 +245,32 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     prompt = (agent0 or {}).get("prompt", {}).get("text", "")
     # 有接模型時，只把一般段落交給模型潤飾語氣；備註、合規說明、推薦文案與高風險情境一律不改寫。
     live, provider_used = None, "mock"
-    idx = [i for i, b in enumerate(out["blocks"]) if b["kind"] in ("p", "followup")]
-    if polish and idx and not blocked and not handoff and risk != "高":
+    kb = getattr(ctx, "kb", None)
+    kb_i = next((i for i, b in enumerate(out["blocks"]) if kb and b["skill"] == "知識問答" and b["kind"] == "p"), None)
+    idx = [i for i, b in enumerate(out["blocks"]) if b["kind"] in ("p", "followup") and i != kb_i and "\n" not in b["text"]]
+    if polish and (idx or kb_i is not None) and not blocked and not handoff and risk != "高":
         p = llm.CONN.resolve()
         if p:
+            temp, banned = cfg["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg)
             mask = llm.CONN.state["mask_name"] and customer.get("name")
-            drafts = [out["blocks"][i]["text"] for i in idx]
-            sent = [d.replace(customer["name"], llm.NAME_TOKEN) for d in drafts] if mask else drafts
+            reports = []
             try:
-                got, live = llm.polish(p, prompt, customer.get("tone", "簡潔"), sent, cfg["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg))
-                for i, t in zip(idx, got):
-                    out["blocks"][i]["text"] = t.replace(llm.NAME_TOKEN, customer["name"]) if mask else t
+                if kb_i is not None:  # 知識問答：模型只能根據檢索到的筆記段落回答
+                    txt, rep = llm.grounded(p, prompt, customer.get("tone", "簡潔"), safe_text, kb["passages"], temp, banned)
+                    reports.append(rep)
+                    if txt:
+                        out["blocks"][kb_i]["text"] = txt
+                if idx:
+                    drafts = [out["blocks"][i]["text"] for i in idx]
+                    sent = [d.replace(customer["name"], llm.NAME_TOKEN) for d in drafts] if mask else drafts
+                    got, rep = llm.polish(p, prompt, customer.get("tone", "簡潔"), sent, temp, banned)
+                    reports.append(rep)
+                    for i, t in zip(idx, got):
+                        out["blocks"][i]["text"] = t.replace(llm.NAME_TOKEN, customer["name"]) if mask else t
+                live = llm.merge(reports)
                 provider_used = p.source
                 for r in live["rejected"]:
-                    out["guards"].append(f"模型改寫第 {r['no']} 段未採用（{r['why']}）→ 保留規則草稿")
+                    out["guards"].append(f"模型輸出第 {r['no']} 段未採用（{r['why']}）→ 保留原內容")
             except llm.LLMError as e:  # 模型不可用時退回規則產生的草稿，服務不中斷
                 live = {"source": p.source, "label": p.label, "model": p.model, "error": str(e)}
                 out["guards"].append(f"{p.label} {p.model} 無法使用（{e}）→ 退回規則草稿")
@@ -257,9 +291,10 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         out["blocks"].insert(0, {"kind": "greet", "text": f"{customer['name']}您好，", "agent": "", "skill": ""})
 
     actions = [a for a in out["actions"] if not proactive or a != proactive["cta"]]
-    ok = bool(skills_run) and not unknown and not blocked and not bad
+    kb_gap = locals().get("kb_gap")
+    ok = bool(skills_run) and not unknown and not blocked and not bad and kb_gap is None
     trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for _, s in plan["plan"]],
-                        "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"])},
+                        "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", "")},
                  accesses=ctx.accesses, calcs=out["calcs"], guards=out["guards"], usage=usage, unknown=unknown)
     trace["reco"]["picked"] = proactive and {"offer": proactive["offer"], "rule": proactive["rule"], "why": proactive["why"]}
     reasons = []
@@ -269,6 +304,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         reasons.append("未命中情境")
     elif unknown:
         reasons.append("有對不到的詞")
+    if kb_gap is not None:
+        reasons.append("知識庫沒有答案")
     if risk == "高":
         reasons.append("高風險")
 
@@ -292,6 +329,12 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         store.x("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)", (session_id, cid, channel, json.dumps(session, ensure_ascii=False), now()))
         if proactive:
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "reco_shown", json.dumps({"offer": proactive["offer"], "rule": proactive["rule"]}, ensure_ascii=False)))
+        if kb_gap is not None and not simulated:
+            near = f"《{kb_gap['title']}》〈{kb_gap['heading']}〉" if kb_gap else ""
+            if store.q("SELECT 1 FROM kb_gaps WHERE question=?", (safe_text,)):
+                store.x("UPDATE kb_gaps SET count=count+1, at=?, status='待處理' WHERE question=?", (now(), safe_text))
+            else:
+                store.x("INSERT INTO kb_gaps VALUES(?,?,?,?,?,?,?)", (safe_text, customer["name"], channel, near, 1, now(), "待處理"))
         for w in unknown:
             row = store.q("SELECT count FROM unmatched WHERE term=?", (w,))
             if row:
