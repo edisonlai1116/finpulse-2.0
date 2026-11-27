@@ -55,7 +55,8 @@ function blocksHtml(blocks) {
   return blocks.map(b => `<p class="${b.kind === 'note' ? 'nt' : b.kind === 'followup' ? 'fq' : ''}">${rich(b.text)}</p>`).join('');
 }
 function renderFront() {
-  const c = S.boot.customers.find(k => k.id === S.cust), p = S.prof, f = p.features, staff = S.chan === 'staff', top = S.home.top;
+  const p = S.prof, f = p.features, staff = S.chan === 'staff', top = S.home.top;
+  const c = S.boot.customers.find(k => k.id === S.cust) || {id: S.cust, name: p.profile.name, age: p.profile.age, segment: f.segment, personas: f.personas, samples: ['這期卡費多少？', '上個月刷了多少？', '額度還剩多少？可以調高嗎？', '有沒有更適合我的卡？', '下週去東京，刷哪張卡最划算？', '幣倍卡機場貴賓室可以用幾次']};
   const cl = S.boot.customers.map(k => `<div class="card cu${k.id === S.cust ? ' on' : ''}" onclick="A.cust('${k.id}')"><b>${k.name}<span class="mut sm">　${k.age} 歲</span></b><div class="syn">${[k.segment, ...k.personas].map(t => `<span class="tag">${t}</span>`).join('')}</div></div>`).join('');
   const msgs = S.msgs.map((m, mi) => {
     if (m.u) return `<div class="m u">${esc(m.u)}</div>`;
@@ -71,7 +72,8 @@ function renderFront() {
   <div class="fl">
     <div class="seg2"><button class="${staff ? '' : 'on'}" onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" onclick="A.chan('staff')">行員助理</button></div>
     <div class="note b">${staff ? '行內同仁（客服・理專・櫃員）先用：同一個引擎，回覆改為建議話術，並顯示客戶重點與市場話題。' : '客戶通路規劃在內部驗證穩定後才開放。'}</div>
-    <div class="h2">選擇示範客戶<small>示意資料</small></div>${cl}
+    <div class="h2">選擇示範客戶<small>模擬資料</small></div>${cl}
+    <div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 S00001–S${String(S.boot.population).padStart(5, '0')}" value="${S.cust[0] === 'S' ? S.cust : ''}" onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" onclick="A.cust($('cq').value)">載入</button></div>
     <div class="card pf">
       <div class="h2">${c.name}的輪廓<small>Agent 看得到的</small></div>
       <div class="r"><label>客群</label><span><span class="tag g">${f.segment}</span> 資產約 ${wan(f.aum)}</span></div>
@@ -399,7 +401,7 @@ const P = {
           <div class="abox gold"><b>資料庫：SQLite 單一檔案</b><span class="mono sm" style="word-break:break-all">${esc(a.db.path)}</span><span>${a.db.size_kb} KB${a.hosted ? '・雲端主機重啟後會回到初始資料' : ''}</span></div>
           <div class="abox gold"><b>知識庫：Markdown 資料夾</b><span class="mono sm" style="word-break:break-all">${esc(a.vault.path)}</span><span>${a.vault.files} 個檔案；已生效的版本同時存在資料庫</span></div>
           <div class="abox dash"><b>模型：${esc(L.label)} ${esc(L.model)}</b><span>端點：${esc(a.llm.cloud_url || '未設定')}（金鑰${a.llm.key}${a.llm.key_file ? '，記在本機檔案' : '，只在記憶體'}）</span><span>地端：${esc(a.llm.local_url)}（${a.llm.local_ok ? '已連上' : '未偵測到'}）</span></div>
-          <div class="abox dash"><b>行內系統：未連接</b><span>客戶、交易、資產全部是模擬資料</span></div></div>
+          <div class="abox dash"><b>行內系統：未連接</b><span>客戶、交易、資產全部是模擬資料（3 位示範客戶＋${t.population.toLocaleString()} 位模擬母體）</span></div></div>
         <div class="card dt"><div class="h2">三、布建｜搬進行內的建議<small>待與資訊處確認，非現況</small></div>
           <div class="abox"><b>對外區</b><span>App／網銀既有閘道 → 對話 API（只收問題、回覆）</span><span>沿用既有的身分驗證與裝置綁定</span></div>
           <div class="abox"><b>內部應用區</b><span>Agent Platform 執行服務（可水平擴充，無狀態）</span><span>管理平台（接行內單一登入，角色對應行內職務）</span><span>工具閘道 → 各系統的 API 或 MCP Server</span></div>
@@ -417,7 +419,7 @@ const P = {
         ${row('對話與執行軌跡', 'SQLite：conversations、traces、sessions', '系統自動', yes, `${t.conversations}・${t.traces}`, '行內資料庫，加密、遮蔽後保存；軌跡送監控平台')}
         ${row('回饋與事件、知識缺口、新說法', 'SQLite：events、kb_gaps、unmatched', '系統自動', may, `${t.events}・${t.kb_gaps}・${t.unmatched}`, '行內資料庫')}
         ${row('評測題庫與結果', 'SQLite：docs（tests）、evalruns', '數據團隊', no, `${c.tests}・${t.evalruns}`, '行內資料庫；納入上線前檢核')}
-        ${row('客戶、交易、資產', '模擬資料（docs：mock_customers）', '—', yes, c.mock_customers, '<b>不複製</b>：經工具閘道即時查行內系統，只取用必要欄位')}
+        ${row('客戶、交易、資產', '模擬資料：3 位示範客戶（docs）＋一萬位模擬母體（由編號當場產生，SQLite：population 只存索引）', '—', yes, `${c.mock_customers}＋${t.population.toLocaleString()}`, '<b>不複製</b>：經工具閘道即時查行內系統，只取用必要欄位')}
         ${row('模型金鑰', '伺服器記憶體；勾選才寫本機檔案', '數據團隊', no, a.llm.key, '金鑰管理系統')}
       </table></div>`;
   },
@@ -467,19 +469,29 @@ const P = {
     blank: {name: '', type: 'reco_exclude', when: '', desc: '', enabled: true}}),
 
   async c360() {
-    const id = S.sel.c360 || S.cust, p = await api('GET', '/api/customer/' + id), f = p.features, c = p.profile, top = Object.entries(f.by).sort((a, b) => b[1] - a[1]);
-    return head('客戶 360', 'Agent 用來個人化的資料：資產、交易、往來與偏好。全部是示意資料', `<div class="seg2" style="width:300px">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" onclick="A.sel('c360','${k.id}')">${k.name}</button>`).join('')}</div>`)
+    const id = S.sel.c360 || S.cust, p = await api('GET', '/api/customer/' + id), f = p.features, c = p.profile, top = Object.entries(f.by).sort((a, b) => b[1] - a[1]), sim = id[0] === 'S';
+    const F = S.tab.pop || {}, qs = Object.entries(F).filter(e => e[1]).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+    const [pop, found] = await Promise.all([api('GET', '/api/population'), api('GET', '/api/customers?limit=12&' + qs)]);
+    const opt = (key, label, list) => `<select class="f" style="width:150px" onchange="A.pop('${key}',this.value)"><option value="">${label}</option>${list.map(x => `<option value="${esc(x[0])}"${F[key] === x[0] ? ' selected' : ''}>${esc(x[1])}</option>`).join('')}</select>`;
+    await need('products');
+    const cardName = k => byId('products', k)?.short || k;
+    return head('客戶 360', 'Agent 用來個人化的資料：資產、交易、往來與偏好。三位示範客戶之外，另有一萬位模擬客戶可以查', `<div class="seg2" style="width:300px">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" onclick="A.sel('c360','${k.id}')">${k.name}</button>`).join('')}</div>`)
+      + `<div class="card dt"><div class="h2">模擬客戶母體<small>${pop.total.toLocaleString()} 位・全部虛構，由編號產生</small>${pop.state.building ? `<span class="r tag g">建立索引中 ${pop.state.done}／${pop.state.total}</span>` : ''}</div>
+        ${pop.total ? `<div class="kv2"><input type="text" placeholder="編號或姓氏，例如 S00042、林" value="${esc(F.q || '')}" onchange="A.pop('q',this.value)" style="width:220px">${opt('tier', '所有等級', pop.by_tier.map(x => [x.name, x.name + '（' + x.n + '）']))}${opt('segment', '所有客群', pop.by_segment.map(x => [x.name, x.name + '（' + x.n + '）']))}${opt('card', '所有持卡', pop.by_card.map(x => [x.name, cardName(x.name) + '（' + x.n + '）']))}${opt('offer', '首選推薦不限', pop.by_offer.filter(x => x.name !== '（無）').map(x => [x.name, x.name + '（' + x.n + '）']))}<span class="mut sm">符合 <b class="navy">${found.count.toLocaleString()}</b> 位，顯示前 ${found.items.length} 位</span></div>
+        <div style="max-height:190px;overflow:auto"><table><tr><th>編號</th><th>客戶</th><th>年齡</th><th>等級</th><th>客群</th><th>資產</th><th>持卡</th><th>首選推薦</th></tr>${found.items.map(x => `<tr class="c${x.id === id ? ' sel' : ''}" onclick="A.sel('c360','${x.id}')"><td class="mono">${x.id}</td><td><b>${esc(x.name)}</b></td><td>${x.age}</td><td><span class="tag">${x.tier}</span></td><td>${esc(x.segment)}</td><td>${wan(x.aum)}</td><td class="sm">${x.cards.split('、').map(cardName).join('、')}</td><td class="sm">${x.offer ? `<span class="tag g">${esc(x.offer)}</span>` : '<span class="mut">無</span>'}</td></tr>`).join('')}</table></div>` : '<div class="mut sm">索引還沒建立。</div>'}
+        <div class="syn"><button class="b l s" onclick="A.popRebuild()">重新試算名單</button><span class="mut sm">改了推薦規則或 Persona 之後按這個，各推薦會打到多少人才會更新。${pop.state.seconds ? '上次花了 ' + pop.state.seconds + ' 秒。' : ''}</span></div></div>
+      <div class="h2" style="margin:2px 0 -4px">${esc(c.name)}（${id}）${sim ? '<small>模擬母體，唯讀</small>' : '<small>示範客戶，可切換語氣、行銷同意與任務狀態</small>'}<span class="r"><button class="b l s" onclick="S.view='front';A.cust('${id}')">用這位客戶對話 ›</button></span></div>`
       + `<div class="grid" style="grid-template-columns:1fr 1fr 1fr">
         <div class="card dt"><div class="h2">資產<small>${f.segment}</small></div><b style="font:900 26px Arial;color:var(--navy)">${wan(f.aum)}</b>${Object.entries(c.assets).map(a => `<div><div class="kv2 sm"><span>${a[0]}</span><span class="mut">${wan(a[1])}</span></div><div class="bar"><i style="width:${a[1] / f.aum * 100}%"></i></div></div>`).join('')}<div class="mut sm">Agent 只取用資產級距，不取用明細。</div></div>
         <div class="card dt"><div class="h2">往來與偏好</div>
           <div class="fr"><label>往來</label><span>${c.years} 年${c.salary ? '・薪轉戶' : ''}${c.fx_account ? '・有外幣帳戶' : '・無外幣帳戶'}</span></div>
           <div class="fr"><label>理專</label><span>${c.rm || '無'}</span></div><div class="fr"><label>偏好通路</label><span>${c.channel_pref}</span></div><div class="fr"><label>興趣</label><span>${c.interests.join('、')}</span></div>
-          <div class="fr"><label>語氣偏好</label><span><select class="f" onchange="A.demo('${id}',{tone:this.value})"><option${c.tone === '簡潔' ? ' selected' : ''}>簡潔</option><option${c.tone === '親切' ? ' selected' : ''}>親切</option></select></span></div>
-          <div class="fr"><label>行銷同意</label><span>${sw(c.consent, `A.demo('${id}',{consent:${!c.consent}})`)} ${c.consent ? '已同意' : '未同意（不主動推薦）'}</span></div>
+          <div class="fr"><label>語氣偏好</label><span><select class="f" ${sim ? 'disabled' : ''} onchange="A.demo('${id}',{tone:this.value})"><option${c.tone === '簡潔' ? ' selected' : ''}>簡潔</option><option${c.tone === '親切' ? ' selected' : ''}>親切</option></select></span></div>
+          <div class="fr"><label>行銷同意</label><span>${sim ? '' : sw(c.consent, `A.demo('${id}',{consent:${!c.consent}})`)} ${c.consent ? '已同意' : '未同意（不主動推薦）'}</span></div>
           <div class="fr"><label>Persona</label><div class="syn"><span class="tag g">${f.segment}</span>${f.personas.map(t => `<span class="tag">${t}</span>`).join('')}</div></div></div>
         <div class="card dt"><div class="h2">持卡與活動</div>${p.cards.map(k => `<div><div class="kv2 sm"><b class="navy">${esc(k.name)}</b><span class="mut">已用 ${nt(k.used)}／${nt(k.limit)}</span></div><div class="bar"><i style="width:${k.used / k.limit * 100}%;background:${k.used / k.limit > .75 ? 'var(--gold)' : 'var(--navy)'}"></i></div></div>`).join('')}
-          ${p.campaigns.map(k => `<div class="fr" style="grid-template-columns:1fr auto"><span>${esc(k.name)}</span><span>${sw(k.registered, `A.demo('${id}',{toggle_register:'${k.id}'})`)} ${k.registered ? '已登錄' : '未登錄'}</span></div>`).join('')}
-          <div class="mut sm">語氣、行銷同意、登錄狀態可切換，用來示範回覆與推薦如何跟著改變（只影響示意資料）。</div></div></div>
+          ${p.campaigns.map(k => `<div class="fr" style="grid-template-columns:1fr auto"><span>${esc(k.name)}</span><span>${sim ? '' : sw(k.registered, `A.demo('${id}',{toggle_register:'${k.id}'})`)} ${k.registered ? '已完成' : '未完成'}</span></div>`).join('')}
+          ${sim ? '' : '<div class="mut sm">語氣、行銷同意、任務狀態可切換，用來示範回覆與推薦如何跟著改變（只影響模擬資料）。</div>'}</div></div>
       <div class="grid" style="grid-template-columns:1fr 1.3fr">
         <div class="card dt"><div class="h2">近兩個月消費結構</div>${bars(top, t => t[0], t => t[1], t => nt(t[1]) + '・' + Math.round(t[1] / f.total * 100) + '%')}
           <div class="h2" style="margin-top:6px">這位客戶會被推薦什麼</div>${p.reco.list.map((x, n) => `<div class="stp${n ? '' : ' hi'}"><div class="sh"><i>${n + 1}</i>${esc(x.offer)}<span class="md">${esc(x.rule)}</span></div><div class="sb"><div>${esc(x.text)}</div><div class="mut">原因：${esc(x.why)}</div></div></div>`).join('') || '<div class="mut sm">沒有符合的推薦</div>'}
@@ -492,11 +504,12 @@ const P = {
     const tab = S.tab.reco || 'r', biz = byId('settings', 'business');
     const tabs = `<div class="seg2" style="width:360px">${[['r', '推薦規則'], ['o', '推薦內容與文案']].map(t => `<button class="${tab === t[0] ? 'on' : ''}" onclick="A.tabs('reco','${t[0]}')">${t[1]}</button>`).join('')}</div>`;
     const banned = D.guardrails.filter(g => g.type === 'output_banned' && g.enabled).flatMap(g => g.words);
-    const sim = async () => { const id = S.sel.rc || S.cust, p = await api('GET', '/api/customer/' + id);
+    const sim = async () => { const id = S.sel.rc || S.cust, p = await api('GET', '/api/customer/' + id), pop = await api('GET', '/api/population');
       return `<div class="card dt"><div class="h2">模擬：這位客戶會看到什麼<small>為什麼推、為什麼不推</small><span class="r"><div class="seg2">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" onclick="A.sel('rc','${k.id}')">${k.name}</button>`).join('')}</div></span></div>
         <div class="syn"><span class="tag g">${p.features.segment}</span>${p.features.personas.map(t => `<span class="tag">${t}</span>`).join('')}<span class="tag m">語氣${p.profile.tone}</span>${p.profile.consent ? '' : '<span class="tag bad">未同意行銷</span>'}</div>
         <div class="grid" style="grid-template-columns:repeat(3,1fr)">${p.reco.list.map((x, n) => `<div class="stp${n ? '' : ' hi'}"><div class="sh"><i>${n + 1}</i>${esc(x.offer)}<span class="md">${esc(x.rule)}</span></div><div class="sb"><div>${esc(x.text)}</div><div class="mut">原因：${esc(x.why)}</div></div></div>`).join('') || '<div class="mut">沒有符合的推薦</div>'}</div>
-        ${p.reco.excluded.map(x => `<div class="kv2 sm"><span class="tag bad">排除</span><b>${esc(x.offer)}</b><span class="mut">${esc(x.reason)}</span></div>`).join('')}</div>`; };
+        ${p.reco.excluded.map(x => `<div class="kv2 sm"><span class="tag bad">排除</span><b>${esc(x.offer)}</b><span class="mut">${esc(x.reason)}</span></div>`).join('')}</div>
+        <div class="card dt"><div class="h2">名單試算<small>${pop.total.toLocaleString()} 位模擬客戶裡，各推薦是多少人首頁的第一則</small><span class="r"><button class="b l s" onclick="A.popRebuild()">重新試算</button></span></div>${pop.total ? bars(pop.by_offer, r => r.name === '（無）' ? '沒有適合的推薦（含未同意行銷）' : r.name, r => r.n, r => r.n.toLocaleString() + ' 位・' + Math.round(r.n / pop.total * 100) + '%') : '<div class="mut sm">索引建立中，稍後重新整理。</div>'}<div class="mut sm">改了規則、優先序或護欄之後按「重新試算」，可以在送出前先看名單大小有沒有合理。到「客戶 360」可以依推薦篩出名單。</div></div>`; };
     if (tab === 'r') {
       const page = await collPage({coll: 'rules', title: '推薦與文案', desc: '結合資產、交易、往來與偏好，決定推什麼、怎麼說；被護欄排除的也會說明原因', wide: true, del: true,
         cols: [['優先', r => `<b>${r.priority}</b>`], ['規則', r => `<b>${esc(r.name)}</b>`], ['白話條件', r => `<span class="mut sm">${esc(r.desc || '')}</span>`], ['推什麼', r => `<span class="tag g">${esc(byId('offers', r.offer)?.name || r.offer)}</span>`], ['啟用', r => r.enabled ? '<span class="tag ok">啟用</span>' : '<span class="tag">停用</span>']],
@@ -596,7 +609,8 @@ const A = {
   view(v) { S.view = v; $('drawer').classList.remove('on'); guard(render); },
   open(p) { S.page = p; S.view = 'back'; $('drawer').classList.remove('on'); guard(render); },
   user(id) { S.uid = id; guard(async () => { S.boot = await api('GET', '/api/bootstrap'); await render(); }); },
-  cust(id) { S.cust = id; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
+  cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
+    render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S00001 到 S' + String(S.boot.population).padStart(5, '0') + '）', 'r'); await render(); }); },
   chan(c) { S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
   sel(k, v) { S.sel[k] = v; delete S.draft[k]; guard(renderBack); },
   tabs(k, v) { S.tab[k] = v; guard(renderBack); },
@@ -615,6 +629,8 @@ const A = {
   agentGrant() { const a = agentRead(); a.skills.forEach(s => (byId('skills', s)?.steps || []).forEach(x => { if (!a.tools.includes(x.tool)) a.tools.push(x.tool); })); S.draft.agents = a; renderBack(); },
   async agentSave(id) { await guard(async () => { const a = agentRead(); const isNew = !id; if (isNew) { id = a._newId; if (!id) throw new Error('請填代號'); a.identity = 'agent:' + id; }
     delete a._newId; const old = byId('agents', id); if (old && old.prompt.text !== a.prompt.text) a.prompt.version = (old.prompt.version || 1) + 1; await saveDoc('agents', id, a); }); },
+  pop(k, v) { S.tab.pop = Object.assign({}, S.tab.pop, {[k]: v}); guard(renderBack); },
+  async popRebuild() { await guard(async () => { await api('POST', '/api/population/rebuild', {}); toast('正在重新試算一萬位模擬客戶，約需數秒…', 'w'); setTimeout(() => guard(renderBack), 7000); }); },
   async kbSync() { await guard(async () => { const r = await api('POST', '/api/kb/sync', {}); const p = r.items.filter(i => i.status === '待覆核').length, bad = r.items.filter(i => i.error);
     toast(r.items.length ? `已同步 ${r.items.length} 篇：${p} 篇待覆核${bad.length ? '；' + bad.length + ' 篇不合規定（' + bad[0].title + '：' + bad[0].error + '）' : ''}` : '資料夾與目前版本相同，沒有需要同步的', r.items.length ? 'w' : ''); await renderBack(); }); },
   async kbTry() { await guard(async () => { const r = await api('POST', '/api/kb/search', {text: $('kbq').value, channel: $('kbc').value});

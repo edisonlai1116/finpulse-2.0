@@ -124,5 +124,37 @@ class GovernanceAndVaultTest(unittest.TestCase):
         self.assertIn("內文：新增 1 行、移除 1 行", json.dumps(governance.list_changes(self.s), ensure_ascii=False))
 
 
+
+
+class PopulationTest(unittest.TestCase):
+    def setUp(self):
+        self.s = server.make_store(":memory:", reset=True)
+        self.addCleanup(self.s.close)
+
+    def test_same_id_always_gives_the_same_customer_and_agent_can_serve_them(self):
+        from fp import population
+        biz = self.s.snapshot()["settings"]["business"]
+        a = population.build("S00042", biz)
+        population._cache.clear()
+        self.assertEqual(json.dumps(a, ensure_ascii=False, sort_keys=True), json.dumps(population.build("S00042", biz), ensure_ascii=False, sort_keys=True))
+        self.assertFalse(population.valid("S10001") or population.valid("S00000") or population.valid("X00001"))
+        for cid in ("S00001", "S05000", "S10000"):
+            c = population.build(cid, biz)
+            if any(k["id"] == "B" for k in c["cards"]):
+                self.assertTrue(c["fx_account"], "持有幣倍卡一定要有外幣帳戶")
+            r = runtime.turn(self.s, cid, "這期卡費多少？", log=False)
+            self.assertIn("本期應繳", runtime.reply_text(r))
+
+    def test_index_supports_search_and_audience_counts(self):
+        from fp import population
+        population.index(self.s, n=400)
+        st = population.stats(self.s)
+        self.assertEqual((st["total"], sum(x["n"] for x in st["by_tier"])), (400, 400))
+        self.assertTrue(any(x["name"] == "幣倍卡推薦" for x in st["by_offer"]))
+        hit = population.search(self.s, tier="大戶Plus", card="A", limit=5)
+        self.assertTrue(hit["count"] > 0 and all(x["tier"] == "大戶Plus" and "A" in x["cards"] for x in hit["items"]))
+        self.assertEqual(population.search(self.s, q="s00042")["items"][0]["id"], "S00042")
+
+
 if __name__ == "__main__":
     unittest.main()

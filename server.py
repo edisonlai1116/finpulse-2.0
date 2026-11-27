@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import __version__, auth, evals, governance, knowledge, llm, metrics, reco, runtime, seed, semantic, tools
+from fp import __version__, auth, evals, governance, knowledge, llm, metrics, population, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -55,7 +55,7 @@ def bootstrap(req):
         customers.append({"id": c["id"], "name": c["name"], "age": c["age"], "samples": c["samples"], "segment": f["segment"], "personas": f["personas"]})
     return {"user": req.user, "users": [governance.user_of(STORE, u) for u in cfg["users"]], "policies": list(cfg["policies"].values()),
             "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers,
-            "version": __version__, "gate": GATE.enabled, "llm": llm.CONN.public()["active"]}
+            "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"]}
 
 
 @route("GET", "/api/cfg/([a-z_]+)")
@@ -364,7 +364,7 @@ def arch(req):
             "llm": {"active": conn["active"], "cloud_url": conn["cloud"]["base_url"], "local_url": conn["local"]["base_url"], "local_ok": conn["local"]["reachable"],
                     "key": "已輸入" if conn["cloud"]["has_key"] else "未輸入", "key_file": bool(conn["cloud"]["remember"])},
             "config": {k: len(v) for k, v in cfg.items()},
-            "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "evalruns")}}
+            "tables": {t: count(t) for t in ("population", "versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "evalruns")}}
 
 
 # ---------------------------------------------------------------- 個人化
@@ -386,6 +386,8 @@ def customer(req, cid):
 def demo_customer(req, cid):
     """示範用：切換示意客戶的行銷同意、語氣偏好、活動登錄狀態。只影響模擬資料。"""
     cfg = STORE.snapshot()
+    if population.valid(cid):
+        raise Http(400, "模擬母體的客戶是由編號產生的，不能修改；請用三位示範客戶操作")
     c = dict(cfg["mock_customers"][cid])
     b = req.body
     if "consent" in b:
@@ -399,6 +401,26 @@ def demo_customer(req, cid):
     STORE.put("mock_customers", cid, c, req.user["name"], "示範操作")
     STORE.audit(req.user, "示範操作：調整示意客戶", c["name"], json.dumps(b, ensure_ascii=False))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- 模擬客戶母體
+
+@route("GET", "/api/population")
+def population_get(req):
+    return population.stats(STORE)
+
+
+@route("POST", "/api/population/rebuild")
+def population_rebuild(req):
+    population.index_async(STORE)
+    STORE.audit(req.user, "重新試算客戶名單", f"{population.N} 位模擬客戶")
+    return {"ok": True}
+
+
+@route("GET", "/api/customers")
+def customers_search(req):
+    q = req.query
+    return population.search(STORE, q.get("q", ""), q.get("tier", ""), q.get("segment", ""), q.get("card", ""), q.get("offer", ""), q.get("limit", 30))
 
 
 # ---------------------------------------------------------------- 品質與監控
@@ -471,6 +493,7 @@ def reset(req):
         raise Http(400, "需要確認字串")
     STORE.reset(seed.CONFIG)
     STORE.audit(req.user, "重置示範資料", "載入初始設定，清空營運資料")
+    population.index_async(STORE)
     return {"ok": True}
 
 
@@ -645,6 +668,7 @@ def main():
     make_store(a.db, a.reset)
     if a.simulate:
         metrics.simulate(STORE, a.simulate)
+    population.index_async(STORE)  # 背景建立一萬位模擬客戶的索引（約數秒），不擋住啟動
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}"
     print(f"FinPulse Agent Platform 已啟動：{url}　（Ctrl+C 結束）")

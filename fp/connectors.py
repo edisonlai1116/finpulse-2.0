@@ -5,7 +5,7 @@
 """
 
 
-from . import expr
+from . import expr, population
 
 
 class MockBank:
@@ -19,6 +19,8 @@ class MockBank:
 
     def customer(self, cid):
         c = self.cfg.get("mock_customers", {}).get(cid)
+        if not c and population.valid(cid):  # 模擬母體：由客戶編號當場產生，不存明細
+            c = population.build(cid, self.cfg["settings"]["business"])
         if not c:
             raise KeyError(f"找不到客戶 {cid}")
         return c
