@@ -23,7 +23,10 @@ import urllib.request
 DEFAULT_LOCAL_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_LOCAL_MODEL = "gemma4:e4b"
 DEFAULT_AZURE_API_VERSION = "2024-10-21"
-MODES = {"auto": "自動（有金鑰用端點，否則地端模型，再否則規則草稿）", "cloud": "只用雲端或行內端點", "local": "只用地端模型", "off": "不使用模型（規則草稿）"}
+# 免費線上模型（示範用）：Pollinations 的 OpenAI 相容端點，匿名可用、不需金鑰。內容會送到第三方，只能用在模擬資料。
+DEFAULT_FREE_URL = "https://text.pollinations.ai/openai"
+DEFAULT_FREE_MODEL = "openai-fast"
+MODES = {"auto": "自動（有金鑰用端點，否則地端模型，再否則免費線上模型（有開啟時），最後規則草稿）", "cloud": "只用雲端或行內端點", "local": "只用地端模型", "off": "不使用模型（規則草稿）"}
 KINDS = {"openai_compat": "OpenAI 相容端點（LiteLLM、OpenAI、vLLM 等）", "azure_openai": "Azure OpenAI"}
 NAME_TOKEN = "〔客戶〕"
 # 只存在於簡體的常用字；地端小模型偶爾會輸出簡體，出現就退回草稿
@@ -34,10 +37,30 @@ class LLMError(Exception):
     pass
 
 
+class RateLimited(LLMError):
+    """免費額度用完，要等一下。"""
+
+
+_COOLDOWN = {}  # 免費端點網址 → 可以再呼叫的時間
+
+
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _open(req, timeout):
+    """送出請求。公司內網的端點若被系統 Proxy 攔走，設 FP_LLM_NO_PROXY=1 改成直連。"""
+    if isinstance(req, urllib.request.Request) and not req.has_header("User-agent"):
+        req.add_header("User-Agent", "FinPulse-Agent-Platform/0.3")
+    if os.environ.get("FP_LLM_NO_PROXY") == "1":
+        return _DIRECT.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def _default_state():
     return {"mode": "auto", "timeout": 30, "mask_name": True,
             "cloud": {"kind": "openai_compat", "base_url": "", "model": "", "api_version": DEFAULT_AZURE_API_VERSION},
-            "local": {"base_url": DEFAULT_LOCAL_URL, "model": DEFAULT_LOCAL_MODEL}}
+            "local": {"base_url": DEFAULT_LOCAL_URL, "model": DEFAULT_LOCAL_MODEL},
+            "free": {"enabled": False, "base_url": DEFAULT_FREE_URL, "model": DEFAULT_FREE_MODEL}}
 
 
 class Provider:
@@ -46,9 +69,12 @@ class Provider:
     def __init__(self, source, kind, base_url, model, key="", api_version="", timeout=30):
         self.source, self.kind, self.base_url, self.model = source, kind, base_url.rstrip("/"), model
         self.key, self.api_version, self.timeout = key, api_version, timeout
-        self.label = "地端模型" if source == "local" else KINDS.get(kind, kind).split("（")[0]
+        self.label = {"local": "地端模型", "free": "免費線上模型"}.get(source) or KINDS.get(kind, kind).split("（")[0]
 
     def _request(self, body, _retry=False):
+        wait = _COOLDOWN.get(self.base_url, 0) - time.time()
+        if self.source == "free" and wait > 0:
+            raise RateLimited(f"免費額度冷卻中，約 {int(wait) + 1} 秒後可再使用")
         if self.kind == "azure_openai":
             url = f"{self.base_url}/openai/deployments/{self.model}/chat/completions?api-version={self.api_version or DEFAULT_AZURE_API_VERSION}"
             headers = {"api-key": self.key}
@@ -58,13 +84,18 @@ class Provider:
         headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with _open(req, self.timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
             if e.code == 404 and self.kind != "azure_openai" and not self.base_url.endswith("/v1") and not _retry:
                 self.base_url += "/v1"  # 網址少填 /v1（LiteLLM、OpenAI 都常見）：補上再試一次
                 return self._request(body, _retry=True)
+            if self.source == "free" and e.code in (402, 429):  # 匿名免費額度：依對方回報的秒數冷卻，期間不再送出請求
+                m = re.search(r"[Rr]etry after (\d+)s", detail)
+                secs = int(m.group(1)) if m else int(e.headers.get("Retry-After") or 45) if str(e.headers.get("Retry-After") or "45").isdigit() else 45
+                _COOLDOWN[self.base_url] = time.time() + min(max(secs, 5), 300)
+                raise RateLimited(f"免費額度用完了（匿名每隔一段時間才能用一次），約 {min(max(secs, 5), 300)} 秒後可再使用")
             raise LLMError(f"模型回應 HTTP {e.code}：{self._redact(detail)}")
         except (urllib.error.URLError, OSError) as e:
             raise LLMError(f"連不到模型（{self._redact(str(getattr(e, 'reason', e)))}）")
@@ -82,7 +113,7 @@ class Provider:
         for base in ([self.base_url] if self.base_url.endswith("/v1") else [self.base_url, self.base_url + "/v1"]):
             req = urllib.request.Request(base + "/models", headers={"Authorization": f"Bearer {self.key}"} if self.key else {})
             try:
-                with urllib.request.urlopen(req, timeout=min(self.timeout, 10)) as r:
+                with _open(req, min(self.timeout, 10)) as r:
                     data = json.loads(r.read().decode("utf-8"))
                 return sorted({m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")})
             except urllib.error.HTTPError as e:
@@ -128,6 +159,14 @@ class Connection:
             self.state["local"]["base_url"] = env["FP_LOCAL_LLM_URL"]
         if env.get("FP_LOCAL_LLM_MODEL"):
             self.state["local"]["model"] = env["FP_LOCAL_LLM_MODEL"]
+        # 免費線上模型：雲端示範站（Render）預設開啟，其他環境（本機、公司電腦）預設關閉；FP_FREE_LLM=1／0 可明確指定
+        hosted = bool(env.get("RENDER") or env.get("FP_HOSTED"))
+        self.state["free"]["enabled"] = env.get("FP_FREE_LLM", "1" if hosted else "0") == "1"
+        if env.get("FP_FREE_LLM_URL"):
+            self.state["free"]["base_url"] = env["FP_FREE_LLM_URL"]
+        if env.get("FP_FREE_LLM_MODEL"):
+            self.state["free"]["model"] = env["FP_FREE_LLM_MODEL"]
+        self.health = None  # 最近一次實際呼叫模型的結果（給 /healthz 與畫面看）
         self._load()
 
     # ---- 保存
@@ -142,7 +181,7 @@ class Connection:
         for k in ("mode", "timeout", "mask_name"):
             if k in saved:
                 self.state[k] = saved[k]
-        for part in ("cloud", "local"):
+        for part in ("cloud", "local", "free"):
             self.state[part].update(saved.get(part) or {})
         if saved.get("api_key"):
             self.key, self.remember, self.from_env = saved["api_key"], True, False
@@ -174,9 +213,11 @@ class Connection:
                 st["timeout"] = max(3, min(120, int(body["timeout"] or 30)))
             if "mask_name" in body:
                 st["mask_name"] = bool(body["mask_name"])
-            for part in ("cloud", "local"):
+            if "enabled" in (body.get("free") or {}):
+                st["free"]["enabled"] = bool(body["free"]["enabled"])
+            for part in ("cloud", "local", "free"):
                 for k, v in (body.get(part) or {}).items():
-                    if k in st[part]:
+                    if k in st[part] and k != "enabled":
                         st[part][k] = str(v or "").strip()
                 url = st[part]["base_url"]
                 if url and not re.match(r"^https?://[^\s/]+", url):
@@ -189,6 +230,8 @@ class Connection:
                 st["local"]["base_url"] = DEFAULT_LOCAL_URL
             if not st["local"]["model"]:
                 st["local"]["model"] = DEFAULT_LOCAL_MODEL
+            st["free"]["base_url"] = st["free"]["base_url"] or DEFAULT_FREE_URL
+            st["free"]["model"] = st["free"]["model"] or DEFAULT_FREE_MODEL
             self.state = st
             if body.get("clear_key"):
                 self.key, self.remember, self.from_env = "", False, False
@@ -208,7 +251,7 @@ class Connection:
             return ok, models
         ok, models = False, []
         try:
-            with urllib.request.urlopen(url + "/models", timeout=1.5) as r:
+            with _open(urllib.request.Request(url + "/models"), 1.5) as r:
                 data = json.loads(r.read().decode("utf-8"))
             models = [m.get("id") for m in data.get("data", []) if m.get("id")]
             ok = True
@@ -248,7 +291,13 @@ class Connection:
             p = self._cloud()
             if p or mode == "cloud":
                 return p
-        return self._local(force)
+        p = self._local(force)
+        if p or mode == "local":
+            return p
+        fr = self.state["free"]
+        if fr["enabled"]:  # 逾時設短一點：免費服務慢的時候寧可退回規則草稿，不讓使用者久等
+            return Provider("free", "openai_compat", fr["base_url"], fr["model"], timeout=min(self.state["timeout"], 20))
+        return None
 
     def public(self, probe=False):
         """給畫面與稽核用的狀態。不含金鑰本身。"""
@@ -262,12 +311,12 @@ class Connection:
         return {"mode": self.state["mode"], "modes": MODES, "kinds": KINDS, "timeout": self.state["timeout"], "mask_name": self.state["mask_name"],
                 "cloud": dict(self.state["cloud"], has_key=bool(self.key), key_hint=("…" + self.key[-4:]) if len(self.key) >= 8 else ("已輸入" if self.key else ""),
                               remember=self.remember, from_env=self.from_env),
-                "local": dict(loc, reachable=ok, models=models, note=note), "active": active}
+                "local": dict(loc, reachable=ok, models=models, note=note), "free": dict(self.state["free"]), "health": self.health, "active": active}
 
     def summary(self):
         s, a = self.state, self.public()["active"]
         return (f"使用順序：{s['mode']}；端點：{s['cloud']['base_url'] or '未設定'}／{s['cloud']['model'] or '—'}／金鑰{'已輸入' if self.key else '未輸入'}"
-                f"{'（記在本機）' if self.remember else ''}；地端：{s['local']['base_url']}／{s['local']['model']}；目前生效：{a['label']} {a['model']}")
+                f"{'（記在本機）' if self.remember else ''}；地端：{s['local']['base_url']}／{s['local']['model']}；免費線上模型：{'開' if s['free']['enabled'] else '關'}；目前生效：{a['label']} {a['model']}")
 
 
 CONN = Connection()
@@ -337,7 +386,8 @@ def grounded(provider, system, tone, question, passages, temperature=0.2, banned
                   "你是永豐銀行的客服助理。只能根據「資料」回答客戶的「問題」。\n規則：\n"
                   "1. 資料沒有寫的事不要回答、不要推測；資料不足就只回答查得到的部分。\n"
                   "2. 數字、金額、日期、百分比、條件要與資料完全一致，不可增加資料沒有的數字或承諾。\n"
-                  f"3. 只用繁體中文（臺灣用語），語氣{tone}，直接回答，最多 6 行，不要重複問題。")
+                  "3. 與問題有關的條件、金額、次數、期限要完整寫出來，不要用「符合條件」「依規定」這類說法帶過。\n"
+                  f"4. 只用繁體中文（臺灣用語），語氣{tone}，直接回答，最多 6 行，不要重複問題。")
     text, use = provider.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": f"資料：\n{src}\n\n問題：{question}"}], temperature)
     allowed, why = set(_nums(src)) | set(_nums(question)), None
     if not text.strip():
@@ -395,7 +445,9 @@ def self_test(conn, temperature=0.2, banned=()):
     try:
         out, rep = polish(p, "", "親切", SAMPLE, temperature, banned)
     except LLMError as e:
+        conn.health = {"ok": False, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "source": p.source, "model": p.model, "error": str(e)[:160]}
         return {"ok": False, "error": str(e), "label": p.label, "model": p.model}
+    conn.health = {"ok": True, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "source": p.source, "model": p.model, "ms": rep["ms"], "accepted": rep["accepted"], "total": rep["total"]}
     rej = {r["no"]: r for r in rep["rejected"]}
     rep["rows"] = [{"draft": d, "output": rej[i + 1]["output"] if i + 1 in rej else out[i], "accepted": i + 1 not in rej, "why": rej.get(i + 1, {}).get("why", "")}
                    for i, d in enumerate(SAMPLE)]

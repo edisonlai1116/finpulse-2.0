@@ -247,7 +247,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     live, provider_used = None, "mock"
     kb = getattr(ctx, "kb", None)
     kb_i = next((i for i, b in enumerate(out["blocks"]) if kb and b["skill"] == "知識問答" and b["kind"] == "p"), None)
-    idx = [i for i, b in enumerate(out["blocks"]) if b["kind"] in ("p", "followup") and i != kb_i and "\n" not in b["text"]]
+    approved = {cfg["skills"][k]["name"] for k in ("reco",) if k in cfg.get("skills", {})}  # 推薦文案是核准過的內容，不改寫（舊資料庫的情境沒有 offer 標記時也擋得住）
+    idx = [i for i, b in enumerate(out["blocks"]) if b["kind"] in ("p", "followup") and i != kb_i and "\n" not in b["text"] and b["skill"] not in approved]
     if polish and (idx or kb_i is not None) and not blocked and not handoff and risk != "高":
         p = llm.CONN.resolve()
         if p:
@@ -260,7 +261,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                     reports.append(rep)
                     if txt:
                         out["blocks"][kb_i]["text"] = txt
-                if idx:
+                if idx and not (p.source == "free" and reports):  # 免費額度很少：知識問答已經用掉一次，就不再另外潤飾
                     drafts = [out["blocks"][i]["text"] for i in idx]
                     sent = [d.replace(customer["name"], llm.NAME_TOKEN) for d in drafts] if mask else drafts
                     got, rep = llm.polish(p, prompt, customer.get("tone", "簡潔"), sent, temp, banned)
@@ -271,9 +272,16 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                 provider_used = p.source
                 for r in live["rejected"]:
                     out["guards"].append(f"模型輸出第 {r['no']} 段未採用（{r['why']}）→ 保留原內容")
+                if log:
+                    llm.CONN.health = {"ok": True, "at": now(), "source": p.source, "model": p.model, "ms": live["ms"], "accepted": live["accepted"], "total": live["total"]}
+            except llm.RateLimited as e:  # 免費額度冷卻中：這一則用規則草稿，不算故障
+                live = {"source": p.source, "label": p.label, "model": p.model, "error": str(e), "limited": True}
+                out["guards"].append(f"{p.label}：{e} → 這一則用規則草稿")
             except llm.LLMError as e:  # 模型不可用時退回規則產生的草稿，服務不中斷
                 live = {"source": p.source, "label": p.label, "model": p.model, "error": str(e)}
                 out["guards"].append(f"{p.label} {p.model} 無法使用（{e}）→ 退回規則草稿")
+                if log:
+                    llm.CONN.health = {"ok": False, "at": now(), "source": p.source, "model": p.model, "error": str(e)[:160]}
     chars = len(text) + sum(len(b["text"]) for b in out["blocks"]) + len(ctx.accesses) * 40 + len(prompt) // 2
     u_gen, u_int, u_grd = llm.estimate(m_gen, chars), llm.estimate(m_int, len(text) + 200), llm.estimate(m_grd, chars // 2)
     called = bool(live and "error" not in live)

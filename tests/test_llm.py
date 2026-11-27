@@ -13,7 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fake_llm  # noqa: E402
-import server  # noqa: E402
+import server
+from fp import runtime  # noqa: E402  # noqa: E402
 from fp import auth, llm  # noqa: E402
 
 DEAD = "http://127.0.0.1:9/v1"  # 沒有服務的連接埠
@@ -148,7 +149,56 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class FreeModelTest(unittest.TestCase):
+    def test_free_model_is_on_only_for_hosted_demo_and_comes_last(self):
+        self.assertFalse(llm.Connection(env={}).state["free"]["enabled"])                      # 本機、公司電腦：預設不送到第三方
+        self.assertTrue(llm.Connection(env={"RENDER": "true"}).state["free"]["enabled"])       # 雲端示範站：預設開
+        self.assertFalse(llm.Connection(env={"RENDER": "true", "FP_FREE_LLM": "0"}).state["free"]["enabled"])
+        c = llm.Connection(env={"FP_FREE_LLM": "1", "FP_LOCAL_LLM_URL": DEAD})
+        self.assertEqual(c.resolve().source, "free")
+        c.update({"cloud": {"base_url": "http://127.0.0.1:9/v1", "model": "m"}, "api_key": "k"})
+        self.assertEqual(c.resolve().source, "cloud")                                          # 有金鑰就不用免費的
+        c.update({"clear_key": True, "free": {"enabled": False}})
+        self.assertIsNone(c.resolve())
+
+    def test_free_quota_cools_down_without_hammering_and_chat_keeps_working(self):
+        srv, seen = fake_llm.make(mode="limit")
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+        st = server.make_store(":memory:", reset=True)
+        self.addCleanup(st.close)
+        llm.CONN = llm.Connection(env={"FP_FREE_LLM": "1", "FP_FREE_LLM_URL": url, "FP_LOCAL_LLM_URL": DEAD})
+        self.addCleanup(lambda: llm._COOLDOWN.clear())
+        a = runtime.turn(st, "C001", "這期卡費多少？", polish=True)
+        self.assertEqual((a["trace"]["usage"]["provider"], llm.CONN.health["ok"]), ("free", True))
+        b = runtime.turn(st, "C001", "這期卡費多少？", polish=True)                           # 額度用完：退回規則草稿，照樣回答
+        self.assertTrue(b["trace"]["usage"]["live"]["limited"])
+        self.assertIn("18,450", runtime.reply_text(b))
+        runtime.turn(st, "C001", "這期卡費多少？", polish=True)
+        self.assertEqual(seen["calls"], 2)                                                    # 冷卻期間不再送出請求
+        self.assertTrue(llm.CONN.health["ok"])                                                # 額度用完不算故障
+
+
 class LlmApiTest(Api):
+    def test_approved_offer_copy_is_never_sent_to_the_model(self):
+        srv, seen = fake_llm.make()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.call("PUT", "/api/llm", {"local": {"base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1"}})
+        code, r = self.call("POST", "/api/chat", {"customer": "C003", "text": "有沒有更適合我的卡？"})
+        sent = " ".join(m["content"] for b in seen["bodies"] for m in b["messages"])
+        self.assertNotIn("機場貴賓室禮遇", sent)
+        self.assertIn("機場貴賓室禮遇", json.dumps(r["reply"], ensure_ascii=False))
+
+    def test_healthz_reports_which_model_is_in_use_without_secrets(self):
+        code, h = self.call("GET", "/healthz")
+        self.assertEqual((code, h["llm"]["source"]), (200, "rules"))
+        self.call("PUT", "/api/llm", {"cloud": {"base_url": "http://127.0.0.1:9/v1", "model": "m"}, "api_key": "sk-secret-123456"})
+        code, h = self.call("GET", "/healthz")
+        self.assertEqual(h["llm"]["source"], "cloud")
+        self.assertNotIn("sk-secret", json.dumps(h))
+
     def test_litellm_style_endpoint_base_url_without_v1_and_model_list(self):
         srv, seen = fake_llm.make(key="sk-team", model="gpt-team", strict=True)
         self.addCleanup(srv.server_close)

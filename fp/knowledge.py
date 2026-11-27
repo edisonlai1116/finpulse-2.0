@@ -207,9 +207,27 @@ def _days(a, b):
         return None
 
 
+LONG_SECTION = 500
+
+
+def _title_sim(a, b):
+    if min(len(a), len(b)) >= 4 and (a in b or b in a):  # 「永豐幣倍卡」與「永豐幣倍卡（舊版）」
+        return 1.0
+    ga, gb = {a[i:i + 2] for i in range(len(a) - 1)}, {b[i:i + 2] for i in range(len(b) - 1)}
+    return len(ga & gb) / max(1, len(ga | gb))
+
+
 def health(cfg):
     """哪些筆記需要人處理：過期、快到期、太久沒查核、來源不是官網、連結斷掉。"""
     today, names, out = cfg["settings"]["business"]["today"], by_name(cfg), []
+    pub = [m for m in cfg.get("notes", {}).values() if m.get("status") == "已發布"]
+    covered = set()  # 題庫裡的問題實際會引用到哪些筆記
+    for t in cfg.get("tests", {}).values():
+        for q in t.get("turns", []):
+            from . import semantic  # 與實際對話相同：先經過語意層再檢索
+            hit = search(cfg, q, semantic.understand(cfg, q), channel=t.get("channel", "cust"))
+            if hit.get("found"):
+                covered.add(hit["top"]["id"])
     for n in cfg.get("notes", {}).values():
         issues = []
         if n.get("status") == "已發布":
@@ -229,6 +247,15 @@ def health(cfg):
         broken = [l for l in links(n) if l.lower() not in names]
         if broken:
             issues.append(("warn", "連結找不到：" + "、".join(broken)))
+        if n.get("status") == "已發布":
+            long = [h for h, body in sections(n) if sum(len(x) for x in body) > LONG_SECTION]
+            if long:  # 檢索以小節為單位：太長的小節會把不相關的內容一起帶給模型
+                issues.append(("warn", f"〈{'、'.join(long[:2])}〉超過 {LONG_SECTION} 字，建議拆成小節"))
+            twins = [m["title"] for m in pub if m["id"] != n["id"] and m.get("type") == n.get("type") and _title_sim(m["title"], n["title"]) >= 0.6]
+            if twins:  # 新舊版本並存時，檢索會兩篇都撈到
+                issues.append(("warn", f"與《{twins[0]}》標題相近，確認是否新舊版本並存"))
+            if n.get("audience") != "內部" and n["id"] not in covered:
+                issues.append(("info", "題庫沒有任何一題會引用這篇，建議加 1–3 題已知答案的問題"))
         if issues:
             out.append({"id": n["id"], "title": n["title"], "issues": [{"level": a, "text": b} for a, b in issues]})
     return out

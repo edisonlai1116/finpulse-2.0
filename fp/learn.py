@@ -285,6 +285,8 @@ def _run(store, by, use_model):
     cfg = store.snapshot()
     st = settings(cfg)
     provider = llm.CONN.resolve() if use_model else None
+    if provider and provider.source == "free":  # 匿名免費額度很少，留給對話用；學習改用規則比對
+        provider = None
     existing = {r["key"]: _row(r) for r in store.q("SELECT * FROM suggestions")}
     out = {"new": 0, "auto": 0, "skipped": 0, "model": f"{provider.label} {provider.model}" if provider else "", "model_calls": 0, "model_errors": 0}
     base_eval = {}

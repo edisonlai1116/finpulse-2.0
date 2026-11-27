@@ -111,6 +111,15 @@ class LearnTest(unittest.TestCase):
         sent = " ".join(m["content"] for b in seen["bodies"] for m in b["messages"])
         self.assertNotIn("林先生", sent)                                             # 不把客戶姓名送給模型
 
+    def test_free_model_quota_is_left_for_chat(self):
+        srv, seen = fake_llm.make(learn={"熊貓": "C_FOOD"})
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        llm.CONN = llm.Connection(env={"FP_FREE_LLM": "1", "FP_FREE_LLM_URL": f"http://127.0.0.1:{srv.server_address[1]}/v1", "FP_LOCAL_LLM_URL": DEAD})
+        self.ask("上個月熊貓花多少", 3)
+        out = learn.run(self.st)
+        self.assertEqual((out["auto"], out["model_calls"], seen["calls"]), (1, 0, 0))
+
     def test_model_failure_falls_back_to_rules(self):
         srv, _ = fake_llm.make(key="need-key")
         self.addCleanup(srv.server_close)

@@ -147,7 +147,7 @@ SKILLS = [
      "examples": ["有沒有適合網購的卡？"], "rule": "依消費型態、資產與持卡推薦，揭露年費與條件", "action_note": "導向申辦頁",
      "steps": [{"tool": "recommend_card", "as": "rc"}],
      "reply": [
-         {"when": "rc.found", "action": "{rc.cta}", "text": "{rc.text}"},
+         {"when": "rc.found", "action": "{rc.cta}", "text": "{rc.text}", "kind": "offer"},  # offer：核准過的文案，不交給模型改寫
          {"when": "not rc.found", "text": "依您的消費型態，目前持有的卡已經符合主要需求，暫時不需要再辦新卡。"}]},
     {"id": "dispute", "name": "交易疑問", "risk": "高", "order": 12, "triggers": ["DISPUTE"],
      "examples": ["這筆不是我刷的"], "rule": "不自行判定；標示後一律轉真人專員", "action_note": "轉真人",

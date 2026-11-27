@@ -586,7 +586,8 @@ class Handler(BaseHTTPRequestHandler):
         authed = GATE.valid(self._cookie())
         self.secret_ok = (local and not GATE.enabled) or (authed and (https or local))
         if path == "/healthz":
-            self._send(200, {"ok": True, "version": __version__})
+            pub = llm.CONN.public()
+            self._send(200, {"ok": True, "version": __version__, "llm": dict(pub["active"], health=pub["health"])})
             return True
         if GATE.locked:
             self._html(503, auth.LOCKED_PAGE)
@@ -718,6 +719,10 @@ def main():
         if AUTOLEARN:
             learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
     population.index_async(STORE)  # 背景建立一萬位模擬客戶的索引（約數秒），不擋住啟動
+    p0 = llm.CONN.resolve()
+    if p0 and p0.source == "free":  # 用到免費線上模型時，啟動後先自我測試一次，/healthz 看得到結果
+        cfg0 = STORE.snapshot()
+        threading.Thread(target=lambda: llm.self_test(llm.CONN, cfg0["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg0)), daemon=True).start()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}"
     print(f"FinPulse Agent Platform 已啟動：{url}　（Ctrl+C 結束）")

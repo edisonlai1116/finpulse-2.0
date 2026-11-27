@@ -35,6 +35,30 @@ class FormatTest(unittest.TestCase):
             self.assertTrue(n["source"] and n["checked"], n["title"])
 
 
+class HealthTest(unittest.TestCase):
+    """知識管理的健檢：太長的小節、新舊版本並存、沒有題目把關。"""
+
+    def setUp(self):
+        self.s = server.make_store(":memory:", reset=True)
+        self.addCleanup(self.s.close)
+
+    def issues(self, nid):
+        return [i["text"] for h in knowledge.health(self.s.snapshot()) if h["id"] == nid for i in h["issues"]]
+
+    def test_long_sections_duplicates_and_untested_notes_are_flagged(self):
+        base = self.s.snapshot()["notes"]["card-dual"]
+        self.assertFalse([t for t in self.issues("card-dual") if "超過" in t or "相近" in t or "題庫" in t])
+        self.s.put("notes", "card-dual", dict(base, text=base["text"] + "\n\n## 其他說明\n\n" + "這是一段很長的說明。" * 60), "test")
+        self.assertTrue(any("〈其他說明〉超過 500 字" in t for t in self.issues("card-dual")))
+        self.s.put("notes", "card-dual-old", dict(base, id="card-dual-old", title="永豐幣倍卡（舊版）"), "test")
+        self.assertTrue(any("《永豐幣倍卡》標題相近" in t for t in self.issues("card-dual-old")))
+        self.s.put("notes", "n-pickup", dict(base, id="n-pickup", title="機場接送禮遇", aliases=[], type="常見問題", text="# 機場接送禮遇\n\n## 次數\n\n每年可使用機場接送 2 次。"), "test")
+        self.assertTrue(any("題庫沒有任何一題" in t for t in self.issues("n-pickup")))
+        tests = self.s.snapshot()["tests"]
+        self.s.put("tests", "kx1", dict(tests["k01"], id="kx1", turns=["機場接送禮遇可以用幾次"], expect_contains=["2 次"]), "test")
+        self.assertFalse(any("題庫沒有任何一題" in t for t in self.issues("n-pickup")))
+
+
 class SearchTest(unittest.TestCase):
     def setUp(self):
         self.s = server.make_store(":memory:", reset=True)

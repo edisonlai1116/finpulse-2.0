@@ -45,6 +45,8 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
             seen["bodies"].append(body)
             if key and key not in seen["auth"][-1]:
                 return self._send(401, {"error": {"message": "invalid api key"}})
+            if mode == "limit" and seen["calls"] > 1:  # 像匿名免費服務：第一次成功，之後要等
+                return self._send(402, {"error": {"code": "FREE_LIMIT", "message": "Free limit reached: 1 reply every 45 seconds per IP. Retry after 44s"}})
             user = body["messages"][-1]["content"]
             system = body["messages"][0]["content"]
             if "語意層維護助手" in system:  # 新詞歸類

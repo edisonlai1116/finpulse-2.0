@@ -136,7 +136,7 @@ async function renderBack() {
   if (seq === renderSeq) $('main').innerHTML = html;
 }
 function llmChip() { const l = S.boot.llm || {source: 'rules'}, c = $('llmchip'); if (!c) return;
-  c.innerHTML = l.source === 'rules' ? '<i class="dot w"></i>模型：未連線' : `<i class="dot"></i>${l.source === 'local' ? '地端' : '金鑰'}：${esc(l.model)}`; }
+  c.innerHTML = l.source === 'rules' ? '<i class="dot w"></i>模型：未連線' : `<i class="dot"></i>${l.source === 'local' ? '地端' : l.source === 'free' ? '免費' : '金鑰'}：${esc(l.model)}`; }
 async function render() {
   llmChip();
   $('front').classList.toggle('on', S.view === 'front'); $('back').classList.toggle('on', S.view === 'back');
@@ -404,7 +404,7 @@ const P = {
     const top = () => `<div class="grid" style="grid-template-columns:1.25fr 1fr 1fr">
       <div class="card dt" style="${K.gaps.length ? 'border-color:var(--gold)' : ''}"><div class="h2">知識缺口<small>客戶問了、但知識庫答不出來的問題</small></div>
         ${K.gaps.map((g, n) => `<div class="fr" style="grid-template-columns:1fr auto"><span><b>${esc(g.question)}</b><div class="mut sm">${esc(g.customer)}・${g.count} 次${g.nearest ? '・最接近 ' + esc(g.nearest) : ''}</div></span><span class="kv2"><button class="b g s" data-q="${esc(g.question)}" onclick="A.kbNew(this.dataset.q)">寫一篇</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'已補充')">已補充</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'忽略')">忽略</button></span></div>`).join('') || '<div class="mut sm">目前沒有缺口。到「對話體驗」問一個知識庫沒有的問題（例如「房貸利率現在多少」），它會出現在這裡。</div>'}</div>
-      <div class="card dt"><div class="h2">需要處理的筆記<small>${K.health.length} 篇</small></div><div style="max-height:150px;overflow:auto">${K.health.map(h => `<div class="kv2 sm" style="cursor:pointer" onclick="A.sel('notes','${h.id}')"><b class="navy">${esc(h.title)}</b>${h.issues.map(i => `<span class="tag ${i.level === 'bad' ? 'bad' : 'g'}">${esc(i.text)}</span>`).join('')}</div>`).join('') || '<div class="mut sm">全部正常</div>'}</div>
+      <div class="card dt"><div class="h2">需要處理的筆記<small>${K.health.length} 篇</small></div><div style="max-height:150px;overflow:auto">${K.health.map(h => `<div class="kv2 sm" style="cursor:pointer" onclick="A.sel('notes','${h.id}')"><b class="navy">${esc(h.title)}</b>${h.issues.map(i => `<span class="tag ${i.level === 'bad' ? 'bad' : i.level === 'info' ? '' : 'g'}">${esc(i.text)}</span>`).join('')}</div>`).join('') || '<div class="mut sm">全部正常</div>'}</div>
         <div class="mut sm">共 ${K.stats.total} 篇，${K.stats.usable} 篇目前可被引用，${K.stats.official} 篇來源為官網。</div></div>
       <div class="card dt"><div class="h2">Obsidian 資料夾</div>${v ? `<div class="mono sm" style="word-break:break-all">${esc(v.path)}</div>
         <div class="kv2 sm"><span class="tag ok">相同 ${v.same}</span><span class="tag ${v.changed.length ? 'g' : ''}">已修改 ${v.changed.length}</span><span class="tag ${v.new.length ? 'g' : ''}">新檔 ${v.new.length}</span></div>
@@ -418,7 +418,7 @@ const P = {
         <div class="fr tp"><label>連到</label><div class="syn">${(K.links[n.id] || []).map(l => l.id ? `<span class="tag b" style="cursor:pointer" onclick="A.sel('notes','${l.id}')">${esc(l.name)}</span>` : `<span class="tag bad">${esc(l.name)}（找不到）</span>`).join('') || '<span class="mut sm">沒有</span>'}</div></div>
         <div class="fr tp"><label>被連到</label><div class="syn">${(K.backlinks[n.id] || []).map(l => `<span class="tag b" style="cursor:pointer" onclick="A.sel('notes','${l.id}')">${esc(l.title)}</span>`).join('') || '<span class="mut sm">沒有</span>'}</div></div>
         <div class="fr"><label>被引用</label><span>近期對話引用 <b>${K.cited[n.title] || 0}</b> 次</span></div>
-        <div class="fr tp"><label>狀態</label><div>${(hz[n.id] || []).map(i => `<div class="sm"><span class="tag ${i.level === 'bad' ? 'bad' : 'g'}">${esc(i.text)}</span></div>`).join('') || '<span class="tag ok">正常</span>'}</div></div>
+        <div class="fr tp"><label>狀態</label><div>${(hz[n.id] || []).map(i => `<div class="sm"><span class="tag ${i.level === 'bad' ? 'bad' : i.level === 'info' ? '' : 'g'}">${esc(i.text)}</span></div>`).join('') || '<span class="tag ok">正常</span>'}</div></div>
         ${/^https?:/.test(n.source || '') ? `<div class="fr"><label>來源</label><a href="${esc(n.source)}" target="_blank" rel="noopener" class="sm" style="word-break:break-all;color:var(--navy)">${esc(n.source)}</a></div>` : ''}</div></div>`;
     return collPage({coll: 'notes', title: '知識庫', desc: '業務與分析師維護的筆記，是 Agent 回答的依據。只有已發布、在有效期內、經過覆核的內容會被引用，回答時附上來源', wide: true, del: true,
       filter: n => (!ft || n.type === ft) && (!q || (n.title + ' ' + (n.aliases || []).join(' ')).toLowerCase().includes(q)), top, bottom,
@@ -685,9 +685,12 @@ const A = {
   kbNew(q) { S.tab.kbnew = q; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
   async kbGap(q, status) { await guard(async () => { await api('POST', '/api/kb/gaps', {question: q, status}); await renderBack(); }); },
   async llmQuick(msg) { await guard(async () => { const L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, a = L.active; S.boot.llm = a; llmChip();
-    const now = a.source === 'cloud' ? `<span class="tag ok">金鑰模型</span> <b class="navy">${esc(a.model)}</b>` : a.source === 'local' ? `<span class="tag ok">地端模型</span> <b class="navy">${esc(a.model)}</b>` : '<span class="tag g">規則草稿</span> 尚未連上任何模型';
+    const now = a.source === 'cloud' ? `<span class="tag ok">金鑰模型</span> <b class="navy">${esc(a.model)}</b>` : a.source === 'local' ? `<span class="tag ok">地端模型</span> <b class="navy">${esc(a.model)}</b>` : a.source === 'free' ? `<span class="tag g">免費線上模型</span> <b class="navy">${esc(a.model)}</b>` : '<span class="tag g">規則草稿</span> 尚未連上任何模型';
+    const PRE = {litellm: ['公司 LiteLLM', '', '向公司 AI 平台的管理者要網址與金鑰；要在公司網路內才連得到'], groq: ['Groq', 'https://api.groq.com/openai/v1', '到 console.groq.com 註冊後建立金鑰（免費、不用信用卡）'], gemini: ['Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', '到 aistudio.google.com 用 Google 帳號取得金鑰（有免費額度）'], openrouter: ['OpenRouter', 'https://openrouter.ai/api/v1', '到 openrouter.ai/keys 建立金鑰；名稱結尾是 :free 的模型免費']};
+    A._pre = k => { if (PRE[k][1]) $('lq_url').value = PRE[k][1]; $('lq_model').value = ''; $('lq_hint').textContent = PRE[k][2] + '。貼上金鑰後按「讀取清單」選模型。'; };
     drawer(closeBtn('模型連線') + `<div class="g"><b>目前回覆使用</b>${now}</div>${msg || ''}
       <div class="g"><b>① 有金鑰：填公司的端點</b><div class="mut sm" style="margin-bottom:6px">LiteLLM、OpenAI 或任何 OpenAI 相容端點。填了就優先用這個模型。</div>
+        <div class="kv2" style="margin-bottom:6px"><span class="mut sm">快速帶入</span>${Object.entries(PRE).map(([k, v]) => `<button class="b l s" onclick="A._pre('${k}')">${v[0]}</button>`).join('')}</div><div class="mut sm" id="lq_hint" style="margin-bottom:6px;color:#A3621A"></div>
         <div class="fr"><label>Base URL</label><input type="text" id="lq_url" value="${esc(c.base_url)}" placeholder="https://litellm.公司網域/v1" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
         <div class="fr"><label>金鑰</label><input type="password" id="lq_key" autocomplete="off" placeholder="${c.has_key ? (c.key_hint === '已輸入' ? '已輸入' : '已輸入（' + esc(c.key_hint) + '）') + '，留空表示不變' : 'sk-…'}" ${L.can_enter_key ? '' : 'disabled'}></div>
         <div class="fr"><label>模型名稱</label><div class="kv2"><input type="text" id="lq_model" list="lq_list" value="${esc(c.model)}" placeholder="LiteLLM 上設定的模型名稱" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1;width:auto"><datalist id="lq_list"></datalist><button class="b l s" onclick="A.llmModels()">讀取清單</button></div></div>
@@ -695,8 +698,12 @@ const A = {
         <div class="syn"><button class="b g" onclick="A.llmQuickSave()">儲存並測試</button>${c.has_key ? '<button class="b l" onclick="A.llmQuickSave(true)">清除金鑰</button>' : ''}</div>
         ${L.can_enter_key ? '' : '<div class="note r" style="margin-top:6px">目前的連線方式不能輸入金鑰：請用 HTTPS 並先以存取密碼登入，或在執行伺服器的那台電腦上開啟。</div>'}</div>
       <div class="g"><b>② 沒有金鑰：自動用免費的地端模型</b>${lo.reachable ? `<span class="tag ok">已連上</span> ${esc(lo.model)}` : `<span class="tag">這台主機上沒有偵測到</span><div class="mut sm">在執行平台的那台電腦安裝 Ollama 並下載模型（<span class="mono">ollama pull ${esc(lo.model)}</span>），平台會自動使用。<b style="display:inline;color:#A3621A">雲端示範站（Render）的主機跑不動地端模型</b>，所以線上版沒填金鑰時是第 ③ 種。</div>`}</div>
-      <div class="g"><b>③ 都沒有：規則草稿</b><div class="mut sm">平台照樣回答，內容由情境、知識庫與規則組成，只是語氣沒有經過模型潤飾。</div></div>
+      <div class="g"><b>③ 免費線上模型（不用金鑰，示範用）</b><div class="kv2"><span class="sw${L.free.enabled ? ' on' : ''}" id="lq_free" onclick="this.classList.toggle('on');A.llmFree(this.classList.contains('on'))"></span><span>${L.free.enabled ? '已開啟' : '已關閉'}</span><span class="mut sm">${esc(L.free.model)}・Pollinations</span></div>
+        <div class="mut sm">前兩種都沒有時才會用。匿名免費額度<b style="display:inline;color:#A3621A">大約每 45 秒只能用一次</b>，額度用完的那幾則自動改用規則草稿。對話內容會送到第三方服務，<b style="display:inline;color:#A3621A">只能用在模擬資料</b>；雲端示範站預設開啟，本機與公司電腦預設關閉。</div>
+        ${L.health && L.health.source === 'free' ? `<div class="mut sm">最近一次呼叫：${L.health.ok ? `成功，${(L.health.ms / 1000).toFixed(1)} 秒，${L.health.accepted}／${L.health.total} 段通過檢查` : esc(L.health.error)}（${L.health.at.slice(5, 16)}）</div>` : ''}</div>
+      <div class="g"><b>④ 都沒有：規則草稿</b><div class="mut sm">平台照樣回答，內容由情境、知識庫與規則組成，只是語氣沒有經過模型潤飾。</div></div>
       <div class="note b">金鑰只放在伺服器記憶體，不進設定庫、稽核紀錄與匯出檔，也不會顯示回畫面。進階設定（Azure OpenAI、逾時、地端網址）在「管理平台 → 模型」。</div>`); }); },
+  async llmFree(on) { await guard(async () => { const L = await api('PUT', '/api/llm', {free: {enabled: on}}); S.boot.llm = L.active; llmChip(); toast(on ? '已開啟免費線上模型' : '已關閉免費線上模型', on ? '' : 'w'); await A.llmQuick(); }); },
   async llmModels() { await guard(async () => { const r = await api('POST', '/api/llm/models', {base_url: $('lq_url').value, api_key: $('lq_key').value});
     $('lq_list').innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join(''); if (!$('lq_model').value && r.models.length) $('lq_model').value = r.models[0];
     toast(r.models.length ? `✓ 端點有 ${r.models.length} 個模型，點「模型名稱」可以選` : '端點沒有回報任何模型', r.models.length ? '' : 'w'); }); },
