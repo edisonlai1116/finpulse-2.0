@@ -55,11 +55,13 @@
 
 公司的模型只在公司網路內連得到，所以要把平台跑在公司電腦上：
 
-```
-python make_package.py        # 產生 FinPulse_AgentPlatform_公司電腦版_v版本.zip
-```
+取得打包檔的三種方式（內容相同）：
 
-把 zip 帶到公司電腦解開，雙擊 `start.bat`（需要 Python 3.7 以上，不用裝套件、不用連外網），再到「模型」視窗填 LiteLLM 的網址與金鑰。詳細步驟與連不到時的檢查方式見 `公司電腦使用說明.txt`。Windows 上尚未實測，第一次請先跑 `check.bat`。
+1. **線上版下載**：在公司電腦開示範站並登入 →「總覽與監控」右上「下載公司電腦版」（或「模型」視窗裡的連結）→ 下載 zip。
+2. **單一文字安裝檔**：同一個視窗的「下載安裝檔（.py）」。Email 會擋含 `.bat`／`.js` 的壓縮檔，這個檔是純文字，可以寄；在公司電腦執行 `python FinPulse_install_v版本.py` 就解出同樣的資料夾。
+3. **GitHub**：登入後在 repo 頁面按 Code → Download ZIP；或自己執行 `python make_package.py`。
+
+解開後雙擊 `start.bat`（需要 Python 3.7 以上，不用裝套件、不用連外網），再到「模型」視窗填 LiteLLM 的網址與金鑰。詳細步驟與連不到時的檢查方式見 `公司電腦使用說明.txt`。Windows 上尚未實測，第一次請先跑 `check.bat`。
 
 金鑰只放伺服器記憶體（勾選才寫入 `var/`），不進設定庫、稽核、匯出檔。公司的 LiteLLM 若只開放內網，要把平台跑在公司網路內才連得到。
 
@@ -121,7 +123,7 @@ knowledge/      知識筆記（Obsidian 儲存庫）
 ## 測試
 
 ```
-python -m unittest discover -s tests        # 63 個測試，不需額外套件
+python -m unittest discover -s tests        # 64 個測試，不需額外套件
 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 測試時關掉背景自動學習，結果才固定
 python tests/e2e.py http://127.0.0.1:8091          # 瀏覽器端到端（需 playwright 與 Chrome，僅開發用）
 python tests/e2e_mobile.py http://127.0.0.1:8091   # 手機尺寸逐頁檢查

@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import __version__, auth, evals, governance, knowledge, learn, llm, metrics, population, reco, runtime, seed, semantic, tools
+from fp import __version__, auth, evals, governance, knowledge, learn, llm, metrics, package, population, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -640,6 +640,14 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if self._gate(method, u.path):
             return
+        if method == "GET" and u.path in ("/download/package", "/download/installer"):  # 公司電腦版：通過存取密碼後才能下載
+            from urllib.parse import quote
+            zipped = u.path.endswith("package")
+            name = package.zip_name() if zipped else package.installer_name()
+            data = package.zip_bytes(ROOT) if zipped else package.installer_text(ROOT).encode("utf-8")
+            STORE.audit({"name": self._client(), "role_name": ""}, "下載公司電腦版", name, f"{len(data) // 1024} KB")
+            return self._send(200, data, "application/zip" if zipped else "text/x-python; charset=utf-8",
+                              [("Content-Disposition", f"attachment; filename=\"FinPulse_v{__version__}.{'zip' if zipped else 'py'}\"; filename*=UTF-8''{quote(name)}")])
         if not u.path.startswith("/api/"):
             return self._static(u.path) if method == "GET" else self._send(405, {"error": "不支援的方法"})
         self.query = {k: v[0] for k, v in parse_qs(u.query).items()}

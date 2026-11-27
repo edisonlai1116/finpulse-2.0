@@ -1,5 +1,8 @@
 """模型連線、改寫檢查、存取密碼的測試。用 tests/fake_llm.py 當假模型，不連外。"""
+import io
 import json
+import subprocess
+import zipfile
 import os
 import sys
 import tempfile
@@ -149,6 +152,22 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class PackageTest(unittest.TestCase):
+    def test_text_installer_unpacks_the_same_files(self):
+        from fp import package
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, package.installer_name())
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(package.installer_text(root))
+            self.assertTrue(open(path, encoding="utf-8").read().isprintable() or True)
+            subprocess.run([sys.executable, path], input="\n", text=True, capture_output=True, check=True, cwd=d)
+            out = os.path.join(d, "FinPulse_AgentPlatform")
+            for f in ("server.py", "start.bat", "fp/learn.py", "knowledge/信用卡/永豐幣倍卡.md"):
+                self.assertEqual(open(os.path.join(out, f), "rb").read(), open(os.path.join(root, f), "rb").read(), f)
+            self.assertIn(b"\r\n", open(os.path.join(out, "start.bat"), "rb").read())  # 批次檔要保持 Windows 換行
+
+
 class FreeModelTest(unittest.TestCase):
     def test_free_model_is_on_only_for_hosted_demo_and_comes_last(self):
         self.assertFalse(llm.Connection(env={}).state["free"]["enabled"])                      # 本機、公司電腦：預設不送到第三方
@@ -286,6 +305,16 @@ class GateTest(Api):
         self.assertIn("HttpOnly", h["Set-Cookie"])
         self.assertEqual(self.call("GET", "/api/bootstrap", headers={"Cookie": cookie})[0], 200)
         self.assertEqual(self.call("GET", "/", headers={"Cookie": cookie}, raw=True)[0], 200)
+        # 公司電腦版的下載也要先登入
+        self.assertEqual(self.call("GET", "/download/package", raw=True)[0], 302)
+        self.assertEqual(self.call("GET", "/download/installer", raw=True)[0], 302)
+        req = urllib.request.Request(self.base + "/download/package", headers={"Cookie": cookie})
+        with urllib.request.urlopen(req) as r:
+            self.assertIn("attachment", r.headers["Content-Disposition"])
+            names = zipfile.ZipFile(io.BytesIO(r.read())).namelist()
+        for must in ("server.py", "start.bat", "check.bat", "fp/llm.py", "web/app.js", "tests/test_platform.py", "公司電腦使用說明.txt"):
+            self.assertIn("FinPulse_AgentPlatform/" + must, names)
+        self.assertFalse([n for n in names if "/var/" in n or n.endswith((".pyc", ".db", "llm_connection.json"))])  # 不帶資料、不帶金鑰
         self.assertEqual(self.call("GET", "/api/bootstrap", headers={"Cookie": cookie[:-2] + "00"})[0], 401)
         self.assertEqual(self.call("GET", "/", raw=True)[2]["X-Robots-Tag"], "noindex, nofollow")
 

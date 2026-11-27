@@ -269,7 +269,7 @@ const P = {
   },
   async dash() {
     const m = D.metrics, ev = m.last_eval;
-    return head('總覽與監控', '營運指標全部由對話、事件與覆核紀錄即時算出', `<button class="b l" onclick="A.simulate()">產生 60 則模擬流量</button><button class="b l" onclick="A.exportCfg()">匯出設定（JSON）</button>`)
+    return head('總覽與監控', '營運指標全部由對話、事件與覆核紀錄即時算出', `<button class="b l" onclick="A.simulate()">產生 60 則模擬流量</button><button class="b l" onclick="A.exportCfg()">匯出設定（JSON）</button><button class="b l" onclick="A.pkg()">下載公司電腦版</button>`)
       + `<div class="grid" style="grid-template-columns:repeat(6,1fr)">
         <div class="card kpi"><b>${m.conversations}</b><span>對話數</span><i>${m.simulated ? '其中模擬 ' + m.simulated : ''}</i></div>
         <div class="card kpi"><b>${m.answer_rate}%</b><span>答得出來</span><i>未命中 ${m.fallback_rate}%</i></div>
@@ -690,6 +690,7 @@ const A = {
     A._pre = k => { if (PRE[k][1]) $('lq_url').value = PRE[k][1]; $('lq_model').value = ''; $('lq_hint').textContent = PRE[k][2] + '。貼上金鑰後按「讀取清單」選模型。'; };
     drawer(closeBtn('模型連線') + `<div class="g"><b>目前回覆使用</b>${now}</div>${msg || ''}
       <div class="g"><b>① 有金鑰：填公司的端點</b><div class="mut sm" style="margin-bottom:6px">LiteLLM、OpenAI 或任何 OpenAI 相容端點。填了就優先用這個模型。</div>
+        <div class="mut sm" style="margin-bottom:6px">公司的模型只在公司網路內連得到？<a href="javascript:A.pkg()" style="color:var(--navy);font-weight:900">下載公司電腦版</a>，在公司電腦上跑。</div>
         <div class="kv2" style="margin-bottom:6px"><span class="mut sm">快速帶入</span>${Object.entries(PRE).map(([k, v]) => `<button class="b l s" onclick="A._pre('${k}')">${v[0]}</button>`).join('')}</div><div class="mut sm" id="lq_hint" style="margin-bottom:6px;color:#A3621A"></div>
         <div class="fr"><label>Base URL</label><input type="text" id="lq_url" value="${esc(c.base_url)}" placeholder="https://litellm.公司網域/v1" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
         <div class="fr"><label>金鑰</label><input type="password" id="lq_key" autocomplete="off" placeholder="${c.has_key ? (c.key_hint === '已輸入' ? '已輸入' : '已輸入（' + esc(c.key_hint) + '）') + '，留空表示不變' : 'sk-…'}" ${L.can_enter_key ? '' : 'disabled'}></div>
@@ -703,6 +704,11 @@ const A = {
         ${L.health && L.health.source === 'free' ? `<div class="mut sm">最近一次呼叫：${L.health.ok ? `成功，${(L.health.ms / 1000).toFixed(1)} 秒，${L.health.accepted}／${L.health.total} 段通過檢查` : esc(L.health.error)}（${L.health.at.slice(5, 16)}）</div>` : ''}</div>
       <div class="g"><b>④ 都沒有：規則草稿</b><div class="mut sm">平台照樣回答，內容由情境、知識庫與規則組成，只是語氣沒有經過模型潤飾。</div></div>
       <div class="note b">金鑰只放在伺服器記憶體，不進設定庫、稽核紀錄與匯出檔，也不會顯示回畫面。進階設定（Azure OpenAI、逾時、地端網址）在「管理平台 → 模型」。</div>`); }); },
+  pkg() { drawer(closeBtn('下載公司電腦版') + `<div class="g"><b>為什麼要下載</b>公司的模型（LiteLLM）只在公司網路內連得到，這個網站連不到。把同一套系統放到公司電腦上跑，就能接公司的模型。內容與這個網站目前的版本（v${esc(S.boot.version || '')}）相同，全部是模擬資料。</div>
+      <div class="g"><b>① 壓縮檔</b><div class="mut sm" style="margin-bottom:6px">在公司電腦開這個網站登入後直接下載，解開雙擊 start.bat。</div><a class="b g" style="display:inline-block;text-decoration:none;border-radius:5px;padding:7px 14px;font-weight:900;background:var(--gold);color:#fff" href="/download/package">下載 zip</a></div>
+      <div class="g"><b>② 單一文字安裝檔（可以用 Email 寄）</b><div class="mut sm" style="margin-bottom:6px">Email 會擋含 .bat 的壓縮檔。這個 .py 是純文字，裡面帶著同一份內容；在公司電腦執行 <span class="mono">python 檔名.py</span> 就會解出資料夾。</div><a class="b l" style="display:inline-block;text-decoration:none;border-radius:5px;padding:7px 14px;font-weight:900;border:1px solid var(--line);color:var(--navy)" href="/download/installer">下載安裝檔（.py）</a></div>
+      <div class="g"><b>③ 從 GitHub</b><div class="mut sm">在公司電腦登入 GitHub，到私有 repo 按 Code → Download ZIP，內容相同。</div></div>
+      <div class="note b">需要 Python 3.7 以上，不用裝套件、不用連外網。公司電腦版預設不會把任何內容送到公司外面。啟動後按右上角「模型」填公司 LiteLLM 的網址與金鑰。</div>`); },
   async llmFree(on) { await guard(async () => { const L = await api('PUT', '/api/llm', {free: {enabled: on}}); S.boot.llm = L.active; llmChip(); toast(on ? '已開啟免費線上模型' : '已關閉免費線上模型', on ? '' : 'w'); await A.llmQuick(); }); },
   async llmModels() { await guard(async () => { const r = await api('POST', '/api/llm/models', {base_url: $('lq_url').value, api_key: $('lq_key').value});
     $('lq_list').innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join(''); if (!$('lq_model').value && r.models.length) $('lq_model').value = r.models[0];
