@@ -8,15 +8,18 @@
 登入是示範用的：前端以 X-User 標頭帶使用者代號，沒有密碼。正式環境要換成行內單一登入。
 """
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
 import re
 import sys
+import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import evals, governance, metrics, reco, runtime, seed, semantic, tools
+from fp import __version__, evals, governance, metrics, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -169,6 +172,47 @@ def conversation(req, cid):
     return c
 
 
+@route("GET", "/api/conversations/(\\d+)/otlp")
+def conversation_otlp(req, cid):
+    """把一則對話的執行軌跡轉成 OTLP/JSON（OpenTelemetry 標準格式），可直接送進任何支援 OTLP 的監控後端。"""
+    c = conversation(req, cid)
+    try:
+        t0 = int(datetime.fromisoformat(c["at"]).timestamp() * 1e9)
+    except ValueError:
+        t0 = 0
+    trace_id = hashlib.md5(f"fp-conv-{cid}".encode()).hexdigest()
+    sid = lambda n: hashlib.md5(f"{trace_id}-{n}".encode()).hexdigest()[:16]
+
+    def attrs(d):
+        out = []
+        for k, v in d.items():
+            if isinstance(v, bool):
+                val = {"boolValue": v}
+            elif isinstance(v, int):
+                val = {"intValue": str(v)}
+            elif isinstance(v, float):
+                val = {"doubleValue": v}
+            else:
+                val = {"stringValue": v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}
+            out.append({"key": k, "value": val})
+        return out
+
+    root = {"traceId": trace_id, "spanId": sid("root"), "name": "agent.turn", "kind": 2,
+            "startTimeUnixNano": str(t0), "endTimeUnixNano": str(t0 + int(c.get("wall_ms", 0) * 1e6)),
+            "attributes": attrs({"fp.conversation_id": c["id"], "fp.channel": c["channel"], "fp.agents": c["agents"], "fp.skills": c["skills"],
+                                 "fp.risk": c["risk"], "fp.answered": bool(c["ok"]), "fp.handoff": bool(c["handoff"]),
+                                 "gen_ai.usage.total_tokens": c["tokens"], "fp.simulated": bool(c["simulated"])})}
+    spans, cur = [root], t0
+    for i, sp in enumerate(c.get("spans", [])):
+        dur = int(sp["ms"] * 1e6)
+        spans.append({"traceId": trace_id, "spanId": sid(i), "parentSpanId": root["spanId"], "name": sp["name"], "kind": 1,
+                      "startTimeUnixNano": str(cur), "endTimeUnixNano": str(cur + dur),
+                      "attributes": attrs(dict({"fp.kind": sp["kind"]}, **{f"fp.{k}": v for k, v in sp["attrs"].items()}))})
+        cur += dur
+    return {"resourceSpans": [{"resource": {"attributes": attrs({"service.name": "finpulse-agent-platform", "service.version": __version__})},
+                               "scopeSpans": [{"scope": {"name": "finpulse.runtime", "version": __version__}, "spans": spans}]}]}
+
+
 @route("POST", "/api/conversations/(\\d+)/review")
 def review(req, cid):
     if not req.user["review"]:
@@ -309,6 +353,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _static(self, path):
+        if path == "/favicon.ico":
+            return self._send(204, b"", "image/x-icon")
         rel = "index.html" if path in ("/", "") else path.lstrip("/")
         full = os.path.normpath(os.path.join(WEB, rel))
         if not full.startswith(WEB) or not os.path.isfile(full):
@@ -381,12 +427,22 @@ def main():
     ap.add_argument("--db", default=os.path.join(ROOT, "var", "finpulse.db"))
     ap.add_argument("--reset", action="store_true", help="清空並載入初始示意資料")
     ap.add_argument("--simulate", type=int, default=0, help="啟動時產生 N 則模擬流量")
+    ap.add_argument("--open", action="store_true", help="啟動後自動開啟瀏覽器")
     a = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):  # Windows 主控台不是 UTF-8 時避免印中文出錯
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     make_store(a.db, a.reset)
     if a.simulate:
         metrics.simulate(STORE, a.simulate)
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    print(f"FinPulse Agent Platform 已啟動：http://{a.host}:{a.port}　（Ctrl+C 結束）")
+    url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}"
+    print(f"FinPulse Agent Platform 已啟動：{url}　（Ctrl+C 結束）")
+    if a.open:
+        import webbrowser
+        threading.Timer(0.6, webbrowser.open, (url,)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

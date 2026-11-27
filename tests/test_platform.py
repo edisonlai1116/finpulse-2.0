@@ -309,6 +309,23 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call("POST", f"/api/conversations/{r['conv_id']}/review", {"status": "合格"}, user="u_pm")[0], 403)
         self.assertEqual(self.call("POST", f"/api/conversations/{r['conv_id']}/review", {"status": "合格"}, user="u_mgr")[0], 200)
         self.assertEqual(self.call("GET", "/api/nope")[0], 404)
+        code, otlp = self.call("GET", f"/api/conversations/{r['conv_id']}/otlp")
+        spans = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        self.assertEqual(spans[0]["name"], "agent.turn")
+        self.assertTrue(all(len(sp["traceId"]) == 32 and len(sp["spanId"]) == 16 for sp in spans))
+        self.assertTrue(all(sp["parentSpanId"] == spans[0]["spanId"] for sp in spans[1:]))
+
+    def test_static_files_and_path_traversal(self):
+        for path, needle in (("/", "FinPulse"), ("/app.js", "/api/bootstrap"), ("/style.css", "--navy")):
+            with urllib.request.urlopen(self.base + path) as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn(needle, r.read().decode("utf-8"))
+        for path in ("/../server.py", "/..%2Fserver.py", "/nope.html"):
+            try:
+                urllib.request.urlopen(self.base + path)
+                self.fail(path)
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 404)
 
 
 if __name__ == "__main__":

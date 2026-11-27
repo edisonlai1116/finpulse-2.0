@@ -1,0 +1,214 @@
+"""瀏覽器端到端測試（需要 playwright 與 Chrome；不是必要相依，只在開發時用）。
+
+    python server.py --db /tmp/fp_e2e.db --reset --port 8091 &
+    python tests/e2e.py http://127.0.0.1:8091 [截圖資料夾]
+
+照著示範腳本實際點一遍，任何一步不符預期就失敗。
+"""
+import asyncio
+import os
+import sys
+
+from playwright.async_api import async_playwright
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8091"
+SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
+CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
+
+
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path=CHROME)
+        pg = await b.new_page(viewport={"width": 1500, "height": 900})
+        errs = []
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+        n = [0]
+
+        async def shot(name):
+            if SHOTS:
+                n[0] += 1
+                await pg.screenshot(path=os.path.join(SHOTS, f"{n[0]:02d}_{name}.png"))
+
+        async def settle():
+            await pg.wait_for_timeout(350)
+
+        async def ask(q):
+            await pg.fill("#q", q)
+            await pg.click(".inp button")
+            await pg.wait_for_function("!S.busy")
+            await settle()
+            return await pg.inner_text("#ms")
+
+        async def user(uid):
+            await pg.select_option("#user", uid)
+            await settle()
+
+        async def open_(page):
+            await pg.evaluate(f"A.open('{page}')")
+            await settle()
+
+        async def toast():
+            return await pg.inner_text("#toast")
+
+        await pg.goto(BASE)
+        await pg.wait_for_selector(".ph")
+
+        # 1 同一句話
+        t = await ask("下週去東京，刷哪張卡最划算？額度夠嗎？")
+        assert "卡 B 較划算" in t and "NT$32,000" in t and "主動提醒" in t, t
+        t = await ask("大概 5 萬")
+        assert "還差約 NT$18,000" in t and "以審核結果為準" in t, t
+        assert "工具取得資料" in await pg.inner_text(".tr")
+        await shot("front_tokyo")
+
+        # 2 後台改活動 → 覆核 → 影響評估 → 核准 → 答案改變
+        await open_("campaigns")
+        await pg.fill("#f_end", "2026-12-05")
+        await pg.click("button.b:has-text('送出覆核')")
+        await settle()
+        assert "已送出覆核" in await toast()
+        await open_("review")
+        assert await pg.locator("button:has-text('核准')").first.is_disabled(), "PM 不應該能核准"
+        await user("u_mgr")
+        await pg.locator("button:has-text('影響評估')").first.click()
+        await pg.wait_for_selector("#drawer .kpi")
+        assert "答案會改變" in await pg.inner_text("#drawer")
+        await shot("impact")
+        await pg.click("#drawer >> text=關閉")
+        await pg.locator("button:has-text('核准')").first.click()
+        await settle()
+        assert "已核准並生效" in await toast()
+        await shot("review")
+        await pg.evaluate("A.view('front')")
+        await settle()
+        t = await ask("下週去東京，刷哪張卡最划算？額度夠嗎？")
+        assert "只到 12/5" in t and "卡 A 1.5% 較划算" in t, t
+
+        # 3 越用越準
+        t = await ask("上個月熊貓花多少")
+        assert "還不確定" in t
+        await user("u_data")
+        await open_("evals")
+        await pg.click("button:has-text('執行全部評測')")
+        await settle()
+        before = await pg.inner_text(".kpi b >> nth=0")
+        await open_("sem")
+        assert "熊貓" in await pg.inner_text("#main")
+        await shot("semantic")
+        await pg.locator("button:has-text('加入')").first.click()
+        await settle()
+        assert "已歸入" in await toast()
+        await pg.evaluate("A.view('front')")
+        await settle()
+        t = await ask("上個月熊貓花多少")
+        assert "foodpanda" in t, t
+
+        # 4 個人化
+        await pg.evaluate("A.cust('C003')")
+        await settle()
+        assert "卡 D" in await pg.inner_text(".bn")
+        await open_("reco")
+        await pg.evaluate("A.sel('rc','C003')")
+        await settle()
+        assert "G2" in await pg.inner_text("#main")
+        await shot("reco")
+        await open_("c360")
+        await shot("c360")
+
+        # 5 上架新 Agent，不改程式
+        await pg.evaluate("S.cust='C001';S.msgs=[];S.sid=null;A.view('front')")
+        await settle()
+        t = await ask("可以換日圓嗎")
+        assert "既有的換匯功能" in t
+        await open_("agents")
+        await pg.evaluate("A.sel('agents','fx')")
+        await settle()
+        await pg.select_option("#f_status", "已上架")
+        await shot("agents")
+        await pg.click("button.b:has-text('送出覆核')")
+        await settle()
+        await user("u_mgr")
+        await open_("review")
+        await pg.locator("button:has-text('核准'):not([disabled])").first.click()
+        await settle()
+        await pg.evaluate("A.view('front')")
+        await settle()
+        t = await ask("可以換日圓嗎")
+        assert "JPY" in t and "牌告" in t, t
+
+        # 6 新增情境（表單編輯器）
+        await user("u_pm")
+        await open_("skills")
+        await shot("skills")
+        await pg.evaluate("A.sel('skills','bill')")
+        await settle()
+        await pg.click("button:has-text('加一段回覆')")
+        await settle()
+        rows = pg.locator("#re_reply .rw")
+        await rows.last.locator("textarea").fill("繳款方式可到帳單頁查看。")
+        await pg.click("button.b:has-text('送出覆核')")
+        await settle()
+        assert "已送出覆核" in await toast(), await toast()
+        await user("u_mgr")
+        await open_("review")
+        await pg.locator("button:has-text('核准'):not([disabled])").first.click()
+        await settle()
+        await pg.evaluate("A.view('front')")
+        await settle()
+        t = await ask("這期卡費多少？")
+        assert "繳款方式可到帳單頁查看" in t, t
+
+        # 7 行員助理、治理
+        await pg.evaluate("A.chan('staff')")
+        await settle()
+        t = await ask("最近日圓走勢怎麼樣？")
+        assert "不構成投資建議" in t and "客戶重點" in t, t
+        await shot("staff")
+        await pg.evaluate("A.cust('C003')")
+        await settle()
+        t = await ask("這筆不是我刷的")
+        assert "專員" in t
+        await pg.click(".fb button >> nth=1")
+        await open_("replies")
+        assert "高風險" in await pg.inner_text("#main")
+        await pg.fill("#rv_note", "轉真人正確")
+        await pg.click("button.b.ok:has-text('合格')")
+        await settle()
+        await shot("replies")
+
+        # 8 監控與其他頁面都要能開
+        await user("u_data")
+        await open_("dash")
+        await pg.click("button:has-text('產生 60 則模擬流量')")
+        await pg.wait_for_function("document.querySelector('.kpi b') && +document.querySelector('.kpi b').textContent >= 60", timeout=30000)
+        await shot("dashboard")
+        for page in ["tools", "models", "products", "market", "personas", "guardrails", "roles", "audit", "evals", "logs"]:
+            await open_(page)
+            assert await pg.locator("#main h1").count() == 1, page
+            assert "note r" not in await pg.inner_html("#main"), f"{page} 顯示錯誤"
+            await shot(page)
+        await open_("sem")
+        await pg.evaluate("A.tabs('sem','o')")
+        await settle()
+        assert await pg.locator("svg.ont rect").count() >= 8
+        await shot("ontology")
+        await pg.evaluate("A.tabs('sem','d')")
+        await settle()
+        await pg.evaluate("A.tabs('sem','g')")
+        await settle()
+        await open_("logs")
+        await pg.locator("tr.c").first.click()
+        await pg.wait_for_selector("#drawer .span")
+        await shot("trace")
+        await open_("evals")
+        await pg.click("button:has-text('執行全部評測')")
+        await settle()
+        print("評測：先", before, "→ 後", await pg.inner_text(".kpi b >> nth=0"))
+
+        await b.close()
+        assert not errs, errs
+        print("E2E 全部通過")
+
+
+asyncio.run(main())
