@@ -1,0 +1,358 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FinPulse Agent Platform｜系統架構圖</title><style>
+:root{--navy:#13294B;--gold:#D4892A;--goldbg:#FDF4E7;--goldln:#EBC88F;--gray:#EEF1F5;--gray2:#F6F7F9;--line:#E2E6EC;--mut:#6B7685;--txt:#1F2937;--navybg:#E9EEF6}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Microsoft JhengHei","PingFang TC","Noto Sans CJK TC","Noto Sans TC",Arial,sans-serif;color:var(--txt);background:#EEF1F5;line-height:1.55}
+.wrap{max-width:1460px;margin:0 auto;padding:22px 24px 40px}
+header{background:var(--navy);color:#fff;border-radius:12px;padding:20px 26px;border-left:8px solid var(--gold)}
+header h1{font-size:26px;font-weight:900}header h1 em{font-style:normal;color:var(--gold)}
+header p{font-size:14px;font-weight:700;color:#C8D3E3;margin-top:4px}
+.meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.meta span{font-size:12.5px;font-weight:800;background:rgba(255,255,255,.12);border-radius:4px;padding:2px 10px}
+.meta span.w{background:var(--gold);color:#fff}
+section{background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px 20px 20px;margin-top:16px}
+h2{font-size:19px;font-weight:900;color:var(--navy);border-left:5px solid var(--gold);padding-left:10px}
+h2 small{font-size:13px;font-weight:700;color:var(--mut);margin-left:8px}
+.lg{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0 8px;font-size:12.5px;font-weight:800;color:#4F5B6B}
+.lg i{display:inline-block;width:34px;height:0;border-top:3px solid var(--navy);vertical-align:middle;margin-right:6px}
+.lg i.g{border-top:3px dashed var(--gold)}.lg i.m{border-top:3px dashed #8E9BAE}.lg b{display:inline-block;width:14px;height:14px;border:1.5px dashed #8E9BAE;border-radius:3px;vertical-align:-2px;margin-right:6px}
+svg{width:100%;height:auto;display:block}svg text{font-family:inherit}
+.dep{display:grid;grid-template-columns:1fr 1fr 1.25fr;gap:14px;margin-top:12px}
+.dc{border:1px solid var(--line);border-top:5px solid var(--navy);border-radius:10px;padding:13px 15px 15px;background:var(--gray2);display:flex;flex-direction:column;gap:8px}
+.dc.g{border-top-color:var(--gold)}.dc.p{border-top-color:#8E9BAE;border-style:dashed;border-top-style:solid}
+.dc h3{font-size:16px;font-weight:900;color:var(--navy);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.st{font-size:11.5px;font-weight:900;border-radius:4px;padding:1px 8px;white-space:nowrap}
+.st.ok{background:#E3F4EA;color:#1E7A4D}.st.wt{background:var(--goldbg);color:#A3621A;border:1px dashed var(--gold)}.st.pl{background:#EEF1F5;color:#4F5B6B;border:1px dashed #8E9BAE}
+.zone{border:1.5px solid #C9D5E8;border-radius:8px;background:#fff;padding:8px 10px}.zone.d{border-style:dashed}
+.zone>b{display:block;font-size:12px;font-weight:900;color:var(--mut);letter-spacing:.5px;margin-bottom:5px}
+.nd{border:1px solid var(--line);border-left:4px solid var(--navy);border-radius:5px;background:#fff;padding:5px 9px;font-size:12.5px;font-weight:700;margin-top:5px}
+.nd b{color:var(--navy);font-weight:900}.nd.g{border-left-color:var(--gold);background:var(--goldbg)}.nd code,td code,li code{font-family:Consolas,Menlo,monospace;font-size:12px;background:#EEF1F5;border-radius:3px;padding:0 4px}
+.ar{text-align:center;font-size:12px;font-weight:900;color:var(--navy);line-height:1.2}
+.dc ul{margin-left:16px;font-size:12.5px;font-weight:700;color:#4F5B6B}.dc li{margin-top:2px}
+table{width:100%;border-collapse:collapse;margin-top:12px;font-size:13px}
+th{background:var(--navy);color:#fff;font-weight:900;text-align:left;padding:7px 10px;font-size:12.5px}
+td{border-bottom:1px solid var(--line);padding:7px 10px;vertical-align:top;font-weight:600}
+td:first-child{font-weight:900;color:var(--navy);white-space:nowrap}tr:nth-child(even) td{background:#FAFBFC}
+.tg{display:inline-block;font-size:11.5px;font-weight:900;border-radius:3px;padding:0 7px;white-space:nowrap}
+.tg.y{background:#FBE9E7;color:#C0392B}.tg.n{background:#E3F4EA;color:#1E7A4D}.tg.m{background:var(--goldbg);color:#A3621A}
+.swap{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.sw{border:1px solid var(--goldln);background:var(--goldbg);border-radius:8px;padding:11px 14px}
+.sw b{display:block;font-size:15px;font-weight:900;color:var(--navy)}.sw span{display:block;font-size:13px;font-weight:700;color:#4F5B6B;margin-top:3px}
+.sw i{font-style:normal;font-weight:900;color:#A3621A}
+.note{margin-top:12px;background:var(--navy);border-left:6px solid var(--gold);border-radius:8px;padding:10px 16px;color:#fff;font-size:14px;font-weight:800}.note b{color:var(--gold)}
+footer{margin-top:14px;font-size:12px;font-weight:700;color:var(--mut)}
+@media print{body{background:#fff}.wrap{padding:0;max-width:none}section,header{break-inside:avoid}@page{size:A3 landscape;margin:10mm}}
+@media(max-width:1100px){.dep,.swap{grid-template-columns:1fr}}
+</style></head><body><div class="wrap">
+<header><h1>FinPulse Agent Platform｜<em>系統架構圖</em></h1>
+<p>前台、中台、後台的資料流，三種布建方式，以及每一種資料放在哪裡</p>
+<div class="meta"><span>依程式碼現況繪製：2026/11/28・commit ef3dc03</span><span>程式庫：GitHub edisonlai1116/finpulse-2.0（私有）</span><span class="w">PoC：客戶資料全部模擬，未連接行內系統</span><span class="w">行內布建為建議，待與資訊處確認</span></div></header>
+
+<section><h2>一、邏輯架構與資料流<small>客戶問一句話怎麼走；後台改一筆內容怎麼生效</small></h2>
+<div class="lg"><span><i></i>對話流：問題 → 回覆</span><span><i class="g"></i>維護流：修改 → 覆核 → 生效</span><span><i class="m"></i>尚未連接／匯出</span><span><b></b>虛線框：PoC 尚未連接或屬規劃</span></div>
+<svg viewBox="0 0 1400 830" role="img" aria-label="邏輯架構與資料流"><defs>
+<marker id="aN" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#13294B"/></marker>
+<marker id="aG" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#D4892A"/></marker>
+<marker id="aM" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8E9BAE"/></marker></defs>
+<rect x="10" y="10" width="1380" height="118" rx="10" fill="#F6F7F9" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="34" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">使用者</text>
+<text x="26" y="52" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">誰在用</text>
+<rect x="10" y="138" width="1380" height="96" rx="10" fill="#F6F7F9" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="162" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">接入層</text>
+<text x="26" y="180" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">server.py</text>
+<text x="26" y="195" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">單一 Python 程式</text>
+<rect x="10" y="244" width="1380" height="262" rx="10" fill="#E9EEF6" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="268" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">中台</text>
+<text x="26" y="286" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">Agent Platform</text>
+<text x="26" y="301" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">fp/ 模組</text>
+<rect x="10" y="516" width="1380" height="158" rx="10" fill="#FDF4E7" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="540" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">資料存放</text>
+<text x="26" y="558" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">PoC：一個 SQLite 檔</text>
+<text x="26" y="573" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">＋一個資料夾</text>
+<rect x="10" y="684" width="1380" height="136" rx="10" fill="#F6F7F9" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="708" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">外部</text>
+<text x="26" y="726" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">PoC 之外的系統</text>
+<rect x="160" y="30" width="235" height="80" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="160" y="30" width="235" height="4" rx="2" fill="#13294B"/>
+<text x="169" y="51" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">客戶 App／網銀</text>
+<text x="169" y="68.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">規劃中</text>
+<text x="169" y="83.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">內部驗證穩定後才開放</text>
+<rect x="410" y="30" width="235" height="80" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="410" y="30" width="235" height="4" rx="2" fill="#13294B"/>
+<text x="419" y="51" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">行員助理</text>
+<text x="419" y="68.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">先上線：客服・理專・櫃員</text>
+<text x="419" y="83.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">同一個引擎，回覆為建議話術</text>
+<rect x="940" y="24" width="435" height="92" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="940" y="24" width="435" height="4" rx="2" fill="#D4892A"/>
+<text x="949" y="45" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">管理平台（21 頁）</text>
+<text x="949" y="62.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">業務 PM：知識、商品、活動、文案、情境、推薦規則</text>
+<text x="949" y="77.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">數據團隊：Agent、工具、模型連線、語意層、評測題庫</text>
+<text x="949" y="93.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">主管・風控法遵：覆核變更、回覆審核、護欄、稽核</text>
+<rect x="160" y="148" width="1215" height="20" rx="4" fill="#13294B" stroke="#13294B" stroke-width="1.2"/>
+<text x="170" y="162" font-size="11.5" font-weight="800" fill="#fff" text-anchor="start">存取密碼閘門（環境變數 FP_PASSWORD）：設定後，所有頁面與 API 都要先登入；雲端主機未設密碼則整站不開放</text>
+<rect x="160" y="176" width="485" height="50" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="160" y="176" width="485" height="4" rx="2" fill="#13294B"/>
+<text x="169" y="197" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">對話 API</text>
+<text x="169" y="214.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">POST /api/chat・GET /api/home・POST /api/events（點擊、👍👎）</text>
+<rect x="660" y="176" width="230" height="50" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="660" y="176" width="230" height="4" rx="2" fill="#13294B"/>
+<text x="669" y="197" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">靜態網頁 web/</text>
+<text x="669" y="214.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">index.html・app.js・style.css</text>
+<rect x="940" y="176" width="435" height="50" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="940" y="176" width="435" height="4" rx="2" fill="#D4892A"/>
+<text x="949" y="197" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">管理 API</text>
+<text x="949" y="214.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">/api/cfg・/api/changes・/api/kb・/api/llm・/api/evals・/api/audit …</text>
+<rect x="150" y="270" width="745" height="226" rx="9" fill="#fff" stroke="#C9D5E8" stroke-width="1.2"/>
+<text x="222" y="291" font-size="13.5" font-weight="900" fill="#13294B" text-anchor="start">對話執行　fp/*.py</text>
+<text x="372" y="291" font-size="11.5" font-weight="700" fill="#6B7685" text-anchor="start">一則問題依序經過 8 步；每一步留下一筆 span（OpenTelemetry 格式）；框內第三行是模組名稱</text>
+<rect x="160.0" y="304" width="84" height="90" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="160.0" y="304" width="84" height="4" rx="2" fill="#13294B"/>
+<text x="169.0" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">① 輸入護欄</text>
+<text x="169.0" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">遮蔽個資</text>
+<text x="169.0" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">攔截改寫指令</text>
+<text x="169.0" y="373.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start" font-family="Consolas,Menlo,monospace">guards</text>
+<rect x="251.5" y="304" width="84" height="90" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="251.5" y="304" width="84" height="4" rx="2" fill="#D4892A"/>
+<text x="260.5" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">② 語意層</text>
+<text x="260.5" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">詞庫比對</text>
+<text x="260.5" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">解析時地金額</text>
+<text x="260.5" y="373.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start" font-family="Consolas,Menlo,monospace">semantic</text>
+<path d="M244.0,349 L251.0,349" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="343.0" y="304" width="84" height="90" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="343.0" y="304" width="84" height="4" rx="2" fill="#13294B"/>
+<text x="352.0" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">③ Host 路由</text>
+<text x="352.0" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">選 Agent、情境</text>
+<text x="352.0" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">或交給知識庫</text>
+<text x="352.0" y="373.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start" font-family="Consolas,Menlo,monospace">runtime</text>
+<path d="M335.5,349 L342.5,349" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="434.5" y="304" width="84" height="90" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="434.5" y="304" width="84" height="4" rx="2" fill="#13294B"/>
+<text x="443.5" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">④ 情境／知識</text>
+<text x="443.5" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">宣告式情境</text>
+<text x="443.5" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">筆記分段檢索</text>
+<text x="443.5" y="373.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start" font-family="Consolas,Menlo,monospace">knowledge</text>
+<path d="M427.0,349 L434.0,349" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="526.0" y="304" width="84" height="90" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="526.0" y="304" width="84" height="4" rx="2" fill="#13294B"/>
+<text x="535.0" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">⑤ 工具閘道</text>
+<text x="535.0" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">授權檢查</text>
+<text x="535.0" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">唯一取數口</text>
+<text x="535.0" y="373.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start" font-family="Consolas,Menlo,monospace">tools</text>
+<path d="M518.5,349 L525.5,349" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="617.5" y="304" width="84" height="90" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="617.5" y="304" width="84" height="4" rx="2" fill="#D4892A"/>
+<text x="626.5" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">⑥ 個人化</text>
+<text x="626.5" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">推薦規則</text>
+<text x="626.5" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">護欄排除</text>
+<text x="626.5" y="373.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start" font-family="Consolas,Menlo,monospace">reco</text>
+<path d="M610.0,349 L617.0,349" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="709.0" y="304" width="84" height="90" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="709.0" y="304" width="84" height="4" rx="2" fill="#13294B"/>
+<text x="718.0" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">⑦ 模型接入</text>
+<text x="718.0" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">潤飾或依筆記</text>
+<text x="718.0" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">逐段檢查數字</text>
+<text x="718.0" y="373.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start" font-family="Consolas,Menlo,monospace">llm</text>
+<path d="M701.5,349 L708.5,349" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="800.5" y="304" width="84" height="90" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="800.5" y="304" width="84" height="4" rx="2" fill="#13294B"/>
+<text x="809.5" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">⑧ 輸出護欄</text>
+<text x="809.5" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">禁用詞檢查</text>
+<text x="809.5" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">高風險轉真人</text>
+<text x="809.5" y="373.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start" font-family="Consolas,Menlo,monospace">guards</text>
+<path d="M793.0,349 L800.0,349" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<text x="162" y="420" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start">回流（給後台的人處理）</text>
+<text x="162" y="438" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">・知識庫答不出來 → 知識缺口　　・詞庫對不到 → 待歸入的新說法</text>
+<text x="162" y="455" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">・護欄觸發、高風險、客戶按 👎、隨機抽檢 → 回覆審核</text>
+<text x="162" y="480" font-size="11.5" font-weight="800" fill="#A3621A" text-anchor="start">模型不可用或改寫沒通過檢查 → 自動退回規則草稿，服務不中斷</text>
+<rect x="930" y="270" width="450" height="226" rx="9" fill="#fff" stroke="#EBC88F" stroke-width="1.2"/>
+<text x="942" y="291" font-size="13.5" font-weight="900" fill="#13294B" text-anchor="start">治理　fp/governance.py・evals.py</text>
+<rect x="940" y="304" width="136" height="74" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="940" y="304" width="136" height="4" rx="2" fill="#D4892A"/>
+<text x="949" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">變更單</text>
+<text x="949" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">任何修改都先成單</text>
+<text x="949" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">風險分級 低／中／高</text>
+<rect x="1090" y="304" width="136" height="74" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="1090" y="304" width="136" height="4" rx="2" fill="#D4892A"/>
+<text x="1099" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">覆核</text>
+<text x="1099" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">中：主管｜高：風控法遵</text>
+<text x="1099" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">送審人不能自己核准</text>
+<rect x="1240" y="304" width="132" height="74" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="1240" y="304" width="132" height="4" rx="2" fill="#D4892A"/>
+<text x="1249" y="325" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">生效＋版本</text>
+<text x="1249" y="342.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">每次生效留一版</text>
+<text x="1249" y="357.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">可復原</text>
+<path d="M1076,341 L1089,341" fill="none" stroke="#D4892A" stroke-width="1.6" marker-end="url(#aG)"/>
+<path d="M1226,341 L1239,341" fill="none" stroke="#D4892A" stroke-width="1.6" marker-end="url(#aG)"/>
+<rect x="940" y="392" width="136" height="92" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="940" y="392" width="136" height="4" rx="2" fill="#13294B"/>
+<text x="949" y="413" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">評測・影響評估</text>
+<text x="949" y="430.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">27 題固定題庫</text>
+<text x="949" y="445.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">核准前先看哪幾題</text>
+<text x="949" y="461.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">答案會變</text>
+<rect x="1090" y="392" width="136" height="92" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="1090" y="392" width="136" height="4" rx="2" fill="#13294B"/>
+<text x="1099" y="413" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">知識同步</text>
+<text x="1099" y="430.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">資料夾 ↔ 筆記</text>
+<text x="1099" y="445.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">修改＝變更單</text>
+<text x="1099" y="461.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">核准後寫回檔案</text>
+<rect x="1240" y="392" width="132" height="92" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="1240" y="392" width="132" height="4" rx="2" fill="#13294B"/>
+<text x="1249" y="413" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">回覆審核・稽核</text>
+<text x="1249" y="430.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">人工判定合格與否</text>
+<text x="1249" y="445.5" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">不合格可轉成題目</text>
+<text x="1249" y="461.0" font-size="10.5" font-weight="700" fill="#4F5B6B" text-anchor="start">稽核只增不改</text>
+<rect x="160" y="542" width="168" height="120" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="160" y="542" width="168" height="4" rx="2" fill="#13294B"/>
+<text x="169" y="563" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">營運紀錄</text>
+<text x="169" y="580.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">conversations</text>
+<text x="169" y="595.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">traces（執行軌跡）</text>
+<text x="169" y="611.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">sessions・events</text>
+<text x="169" y="626.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">含對話內容</text>
+<rect x="338" y="542" width="142" height="120" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="338" y="542" width="142" height="4" rx="2" fill="#13294B"/>
+<text x="347" y="563" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">回流佇列</text>
+<text x="347" y="580.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">kb_gaps</text>
+<text x="347" y="595.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">（知識缺口）</text>
+<text x="347" y="611.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">unmatched</text>
+<text x="347" y="626.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">（新說法）</text>
+<rect x="490" y="542" width="200" height="120" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="490" y="542" width="200" height="4" rx="2" fill="#13294B"/>
+<text x="499" y="563" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">客戶資料（全部模擬）</text>
+<text x="499" y="580.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">docs：mock_customers 3 位</text>
+<text x="499" y="595.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">population：10,000 位索引</text>
+<text x="499" y="611.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">明細由客戶編號當場產生</text>
+<text x="499" y="626.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">不落地</text>
+<rect x="700" y="542" width="190" height="120" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="700" y="542" width="190" height="4" rx="2" fill="#13294B"/>
+<text x="709" y="563" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">模型連線設定</text>
+<text x="709" y="580.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">var/llm_connection.json</text>
+<text x="709" y="595.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">端點網址、模型名稱</text>
+<text x="709" y="611.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">金鑰：預設只在記憶體</text>
+<text x="709" y="626.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">勾選才寫入本機檔</text>
+<rect x="940" y="542" width="150" height="120" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="940" y="542" width="150" height="4" rx="2" fill="#D4892A"/>
+<text x="949" y="563" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">設定庫</text>
+<text x="949" y="580.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">docs＋versions</text>
+<text x="949" y="595.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">Agent・情境・語意層</text>
+<text x="949" y="611.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">商品・活動・規則</text>
+<text x="949" y="626.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">護欄・角色・題庫</text>
+<rect x="1098" y="542" width="142" height="120" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="1098" y="542" width="142" height="4" rx="2" fill="#D4892A"/>
+<text x="1107" y="563" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">知識庫</text>
+<text x="1107" y="580.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">knowledge/*.md</text>
+<text x="1107" y="595.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">（Markdown 資料夾）</text>
+<text x="1107" y="611.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">＋ docs：notes</text>
+<text x="1107" y="626.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">（已生效版本）</text>
+<rect x="1248" y="542" width="127" height="120" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="1248" y="542" width="127" height="4" rx="2" fill="#D4892A"/>
+<text x="1257" y="563" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">治理紀錄</text>
+<text x="1257" y="580.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">changes</text>
+<text x="1257" y="595.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">audit</text>
+<text x="1257" y="611.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">evalruns</text>
+<rect x="160" y="708" width="168" height="96" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="160" y="708" width="168" height="4" rx="2" fill="#8E9BAE"/>
+<text x="169" y="729" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">監控工具</text>
+<text x="169" y="746.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">尚未連接</text>
+<text x="169" y="761.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">軌跡可匯出 OTLP/JSON</text>
+<text x="169" y="777.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">任何 OpenTelemetry 工具</text>
+<rect x="338" y="708" width="352" height="96" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="338" y="708" width="352" height="4" rx="2" fill="#8E9BAE"/>
+<text x="347" y="729" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">行內系統（唯讀）</text>
+<text x="347" y="746.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">發卡、帳務、活動登錄、客戶 360</text>
+<text x="347" y="761.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">尚未連接：PoC 由 connectors.py 的模擬資料代替</text>
+<text x="347" y="777.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">正式環境改接行內 API 或 MCP，Agent 與情境不用改</text>
+<rect x="700" y="708" width="190" height="96" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="700" y="708" width="190" height="4" rx="2" fill="#8E9BAE"/>
+<text x="709" y="729" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">模型端點</text>
+<text x="709" y="746.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">雲端／行內：HTTPS＋金鑰</text>
+<text x="709" y="761.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">（OpenAI 相容、Azure OpenAI）</text>
+<text x="709" y="777.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">地端：Ollama 127.0.0.1:11434</text>
+<rect x="1050" y="708" width="238" height="96" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="1050" y="708" width="238" height="4" rx="2" fill="#D4892A"/>
+<text x="1059" y="729" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">Obsidian（選用）</text>
+<text x="1059" y="746.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">直接開啟 knowledge/ 資料夾編輯</text>
+<text x="1059" y="761.5" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">改完到管理平台按「從資料夾同步」</text>
+<path d="M277,110 L277,175" fill="none" stroke="#13294B" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#aN)"/>
+<path d="M527,110 L527,175" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<path d="M190,226 L190,303" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="196" y="258" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">問題</text>
+<path d="M843,304 L843,250 L600,250 L600,227" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="612" y="245" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">回覆（文字＋導向既有功能的按鈕）</text>
+<path d="M245,496 L245,541" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="251" y="524" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">寫入</text>
+<path d="M409,496 L409,541" fill="none" stroke="#13294B" stroke-width="1.5" marker-end="url(#aN)"/>
+<path d="M568.0,394 L568.0,541" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="574.0" y="524" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">查詢（唯讀）</text>
+<path d="M751.0,394 L751.0,541" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="757.0" y="524" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">讀連線</text>
+<path d="M590,662 L590,707" fill="none" stroke="#8E9BAE" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#aM)"/>
+<text x="596" y="690" font-size="11.5" font-weight="900" fill="#8E9BAE" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">正式環境改接</text>
+<path d="M795,662 L795,707" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="801" y="690" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">呼叫</text>
+<path d="M245,662 L245,707" fill="none" stroke="#8E9BAE" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#aM)"/>
+<text x="251" y="690" font-size="11.5" font-weight="900" fill="#8E9BAE" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">匯出</text>
+<path d="M940,600 L913,600 L913,440 L896,440" fill="none" stroke="#13294B" stroke-width="1.5" marker-end="url(#aN)"/>
+<text x="913" y="524" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="middle" paint-order="stroke" stroke="#fff" stroke-width="5">讀取已生效的</text><text x="913" y="538" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="middle" paint-order="stroke" stroke="#fff" stroke-width="5">設定與知識</text>
+<path d="M1157,116 L1157,175" fill="none" stroke="#D4892A" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<path d="M1157,226 L1157,269" fill="none" stroke="#D4892A" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<text x="1163" y="252" font-size="11.5" font-weight="900" fill="#D4892A" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">修改</text>
+<path d="M1306,378 L1306,385 L1233,385 L1233,510 L1015,510 L1015,541" fill="none" stroke="#D4892A" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<text x="1021" y="530" font-size="11.5" font-weight="900" fill="#D4892A" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">生效</text>
+<path d="M1306,484 L1306,541" fill="none" stroke="#D4892A" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<text x="1312" y="524" font-size="11.5" font-weight="900" fill="#D4892A" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">留紀錄</text>
+<path d="M1180,484 L1180,541" fill="none" stroke="#D4892A" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<text x="1186" y="524" font-size="11.5" font-weight="900" fill="#D4892A" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">寫回</text>
+<path d="M1140,541 L1140,485" fill="none" stroke="#D4892A" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<path d="M1169,707 L1169,663" fill="none" stroke="#D4892A" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<text x="1175" y="690" font-size="11.5" font-weight="900" fill="#D4892A" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">編輯檔案</text></svg>
+<div class="note">兩條線分開走：<b>對話流</b>只讀取「已生效」的設定與知識；<b>維護流</b>的任何修改都先成為變更單，覆核通過才生效。所以後台改到一半的內容，不會被拿去回答客戶。</div>
+</section>
+
+<section><h2>二、布建<small>同一份程式的三種放法</small></h2>
+<div class="dep">
+ <div class="dc"><h3>A　本機<span class="st ok">現況・已測試</span></h3>
+  <div class="zone"><b>一台電腦</b>
+   <div class="nd"><b>瀏覽器</b>　http://127.0.0.1:8080</div><div class="ar">⇅ HTTP（只在本機）</div>
+   <div class="nd"><b>python server.py</b>　單一程式，只用 Python 標準函式庫</div><div class="ar">⇅ 讀寫檔案</div>
+   <div class="nd g"><b>var/finpulse.db</b>　SQLite，全部資料表</div>
+   <div class="nd g"><b>knowledge/</b>　知識筆記資料夾（Obsidian 可開）</div>
+   <div class="nd g"><b>var/llm_connection.json</b>　模型連線設定</div></div>
+  <div class="zone d"><b>選用</b><div class="nd"><b>Ollama</b>　127.0.0.1:11434，地端模型（平台自動偵測）</div></div>
+  <ul><li>不需要網路、不用安裝套件</li><li>未設密碼時只接受本機連線輸入金鑰</li><li>已驗證：Linux＋Python 3.11／3.13；Windows 尚未實測</li></ul></div>
+ <div class="dc g"><h3>B　雲端示範（Render）<span class="st wt">設定已備妥・尚未部署</span></h3>
+  <div class="zone"><b>網際網路</b><div class="nd"><b>瀏覽器</b>　https://…onrender.com</div></div><div class="ar">⇅ HTTPS（Render 代管憑證）</div>
+  <div class="zone"><b>Render 容器（Dockerfile：python:3.12-slim）</b>
+   <div class="nd"><b>存取密碼</b>　<code>FP_PASSWORD</code> 必填，未設則整站不開放</div>
+   <div class="nd"><b>server.py</b>　啟動時載入初始資料＋60 則模擬對話</div>
+   <div class="nd g"><b>容器內磁碟</b>　SQLite 與 knowledge/；<b>重啟即回到初始</b></div></div>
+  <div class="ar">⇡ 推送後自動部署</div>
+  <div class="zone"><b>GitHub</b><div class="nd"><b>edisonlai1116/finpulse-2.0</b>　私有 repo，含 <code>render.yaml</code></div></div>
+  <ul><li>模型金鑰放 Render 環境變數，或登入後在「模型」頁輸入</li><li>連不到您電腦上的地端模型</li><li>公開網路：只放模擬資料與已公開資訊</li><li>映像檔尚未實際建置（開發環境沒有 Docker）</li></ul></div>
+ <div class="dc p"><h3>C　行內正式環境<span class="st pl">建議・待與資訊處確認</span></h3>
+  <div class="zone"><b>對外區</b><div class="nd"><b>App／網銀既有閘道</b>　→ 對話 API（只收問題、回傳回覆），沿用既有身分驗證</div></div><div class="ar">⇅</div>
+  <div class="zone"><b>內部應用區</b>
+   <div class="nd"><b>Agent Platform 執行服務</b>　無狀態，可水平擴充</div>
+   <div class="nd"><b>管理平台</b>　接行內單一登入，角色對應行內職務</div>
+   <div class="nd"><b>工具閘道</b>　→ 發卡、帳務、活動登錄、客戶 360 的 API 或 MCP Server（唯讀）</div></div><div class="ar">⇅</div>
+  <div class="zone"><b>資料區</b>
+   <div class="nd g"><b>行內關聯式資料庫</b>　設定庫、變更單、對話與營運紀錄（取代 SQLite）</div>
+   <div class="nd g"><b>文件庫＋向量索引</b>　知識筆記</div>
+   <div class="nd g"><b>日誌與監控平台</b>　稽核紀錄、執行軌跡（OTLP）</div>
+   <div class="nd g"><b>金鑰管理系統</b>　模型金鑰不落在應用程式</div></div><div class="ar">⇅</div>
+  <div class="zone d"><b>模型出口</b><div class="nd"><b>行內 AI 閘道</b>　統一出口；可接 Google、AWS、Microsoft 或地端模型；送出前去識別化</div></div></div>
+</div></section>
+
+<section><h2>三、每一種資料放在哪裡<small>PoC 的 SQLite 全部在同一個檔案 var/finpulse.db，共 12 張資料表</small></h2>
+<table><tr><th>資料</th><th>PoC 存放位置</th><th>誰維護</th><th>個資</th><th>正式環境建議</th></tr>
+<tr><td>Agent、情境、工具授權</td><td><code>docs</code>：agents、skills、tools</td><td>數據團隊</td><td><span class="tg n">無</span></td><td>行內資料庫；變更走覆核</td></tr><tr><td>語意層</td><td><code>docs</code>：glossary、ontology、dictionary</td><td>數據團隊、業務 PM</td><td><span class="tg n">無</span></td><td>行內資料庫；與全行資料治理對齊</td></tr><tr><td>知識筆記</td><td><code>knowledge/*.md</code> 資料夾 ＋ <code>docs</code>：notes（已生效版本）</td><td>業務 PM、分析師</td><td><span class="tg n">無</span></td><td>版本控管的文件庫＋向量索引；保留 Obsidian 編輯方式</td></tr><tr><td>商品、活動、文案、推薦規則、Persona</td><td><code>docs</code>：products、campaigns、offers、rules、personas</td><td>業務 PM</td><td><span class="tg n">無</span></td><td>行內資料庫；可與商品主檔同步</td></tr><tr><td>護欄、角色、變更政策</td><td><code>docs</code>：guardrails、roles、users、policies</td><td>風控法遵、主管</td><td><span class="tg n">無</span></td><td>行內資料庫；高風險變更雙人覆核</td></tr><tr><td>版本與變更單</td><td><code>versions</code>、<code>changes</code></td><td>系統自動</td><td><span class="tg n">無</span></td><td>行內資料庫；不可刪改</td></tr><tr><td>稽核紀錄</td><td><code>audit</code>（只增不改）</td><td>系統自動</td><td><span class="tg n">無</span></td><td>送行內稽核日誌平台，依規定年限保存</td></tr><tr><td>對話與執行軌跡</td><td><code>conversations</code>、<code>traces</code>、<code>sessions</code></td><td>系統自動</td><td><span class="tg y">含個資</span></td><td>加密、遮蔽後保存；軌跡以 OTLP 送監控平台</td></tr><tr><td>回饋事件、知識缺口、新說法</td><td><code>events</code>、<code>kb_gaps</code>、<code>unmatched</code></td><td>系統自動</td><td><span class="tg m">可能</span></td><td>行內資料庫</td></tr><tr><td>評測題庫與結果</td><td><code>docs</code>：tests、<code>evalruns</code></td><td>數據團隊</td><td><span class="tg n">無</span></td><td>行內資料庫；納入上線前檢核</td></tr><tr><td>客戶、交易、資產</td><td>模擬資料：<code>docs</code>：mock_customers（3 位）＋ <code>population</code> 索引（10,000 位，明細由編號當場產生）</td><td>—</td><td><span class="tg y">含個資</span></td><td><b>不複製</b>：經工具閘道即時查行內系統，只取必要欄位</td></tr><tr><td>模型連線與金鑰</td><td><code>var/llm_connection.json</code>（網址、模型名稱）；金鑰預設只在伺服器記憶體，勾選才寫入這個檔</td><td>數據團隊</td><td><span class="tg n">無</span></td><td>金鑰管理系統；連線設定納入覆核</td></tr><tr><td>登入狀態</td><td>瀏覽器 Cookie（簽章由存取密碼導出，12 小時）；角色切換為模擬</td><td>—</td><td><span class="tg n">無</span></td><td>行內單一登入，角色對應行內職務</td></tr>
+</table></section>
+
+<section><h2>四、從 PoC 到正式環境，程式上要換的三個接口</h2>
+<div class="swap">
+ <div class="sw"><b>① 資料連接器</b><span><code>fp/connectors.py</code>　<i>模擬資料 → 行內 API 或 MCP</i></span><span>工具與情境只認連接器的方法，不用改。</span></div>
+ <div class="sw"><b>② 模型連線</b><span><code>fp/llm.py</code>　<i>規則草稿／地端 → 行內 AI 閘道</i></span><span>已支援 OpenAI 相容與 Azure OpenAI 端點；真實模型尚未實測。</span></div>
+ <div class="sw"><b>③ 登入</b><span><code>fp/auth.py</code>　<i>共用密碼＋模擬角色 → 行內單一登入</i></span><span>角色與覆核權限的設定沿用。</span></div>
+</div>
+<div class="note">Agent、情境、語意層、知識、規則、護欄、題庫都是設定，<b>可以直接搬</b>。儲存層從 SQLite 換成行內資料庫，集中在 <b>fp/store.py</b> 一個檔案。</div>
+</section>
+<footer>本圖依 FinPulse Agent Platform 程式碼現況整理。標示「建議」「規劃」者不是現況；行內系統的名稱（發卡、帳務、客戶 360）為示意，實際對應待與資訊處盤點。</footer>
+</div></body></html>
