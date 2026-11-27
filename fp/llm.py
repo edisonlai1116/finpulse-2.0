@@ -1,84 +1,327 @@
 """模型接入層。
 
-執行流程只認得 Provider 介面，不認得任何廠商。預設用 MockProvider：不呼叫外部服務，
-回覆內容由宣告式情境產生，這裡只估算 tokens、延遲與成本，讓監控數字有東西可看。
+執行流程只認得這裡的介面，不認得任何廠商。使用順序（可在管理平台「模型」頁設定）：
 
-要接真實模型時：
-  1. 在 models 集合把該模型的 provider 改成 openai_compat／azure_openai／vertex／bedrock
-  2. 設定對應的環境變數（金鑰不進設定庫）
-  3. 模型只負責「潤飾語氣」，事實仍來自工具取得的資料，並通過輸出護欄
+  1. 雲端或行內端點：有輸入金鑰時使用（OpenAI 相容端點，或 Azure OpenAI）
+  2. 地端模型：沒有金鑰時，自動偵測本機的 OpenAI 相容服務（預設 Ollama + Gemma 4 E4B）
+  3. 規則草稿：兩者都沒有時，直接使用規則與樣板產生的回覆
+
+模型只做一件事：把已經確認正確的草稿改寫得更自然。改寫結果逐段檢查（數字不能變、不能有
+禁用詞、不能出現簡體字、長度合理），任何一段不通過就保留原草稿。事實永遠來自工具取得的資料。
+
+金鑰處理：只放在記憶體；使用者勾選「記在這台電腦」才寫進 var/ 下的本機檔案（已排除在版本庫
+之外）。金鑰不進設定庫、不進稽核紀錄、不出現在任何 API 回應或匯出檔。
 """
 import json
 import os
+import re
+import threading
+import time
+import urllib.error
 import urllib.request
 
+DEFAULT_LOCAL_URL = "http://127.0.0.1:11434/v1"
+DEFAULT_LOCAL_MODEL = "gemma4:e4b"
+DEFAULT_AZURE_API_VERSION = "2024-10-21"
+MODES = {"auto": "自動（有金鑰用端點，否則地端模型，再否則規則草稿）", "cloud": "只用雲端或行內端點", "local": "只用地端模型", "off": "不使用模型（規則草稿）"}
+KINDS = {"openai_compat": "OpenAI 相容端點", "azure_openai": "Azure OpenAI"}
+NAME_TOKEN = "〔客戶〕"
+# 只存在於簡體的常用字；地端小模型偶爾會輸出簡體，出現就退回草稿
+SIMPLIFIED = set("们这为国时来说对过还没问额费账户录积兑汇请询银贷优档级约馈笔张圆购网单实际应缴减预订机场贵宾记语气务转办边里费")
 
-class NotConfigured(Exception):
+
+class LLMError(Exception):
     pass
 
 
+def _default_state():
+    return {"mode": "auto", "timeout": 30, "mask_name": True,
+            "cloud": {"kind": "openai_compat", "base_url": "", "model": "", "api_version": DEFAULT_AZURE_API_VERSION},
+            "local": {"base_url": DEFAULT_LOCAL_URL, "model": DEFAULT_LOCAL_MODEL}}
+
+
 class Provider:
-    name = "base"
+    """一個可以呼叫的模型。kind：openai_compat／azure_openai；label：給人看的來源說明。"""
 
-    def __init__(self, model):
-        self.model = model
+    def __init__(self, source, kind, base_url, model, key="", api_version="", timeout=30):
+        self.source, self.kind, self.base_url, self.model = source, kind, base_url.rstrip("/"), model
+        self.key, self.api_version, self.timeout = key, api_version, timeout
+        self.label = "地端模型" if source == "local" else KINDS.get(kind, kind)
 
-    def polish(self, system, draft, facts):
-        """把草稿改寫成更自然的語氣。不得新增 facts 以外的數字或承諾。"""
-        raise NotImplementedError
+    def _request(self, body):
+        if self.kind == "azure_openai":
+            url = f"{self.base_url}/openai/deployments/{self.model}/chat/completions?api-version={self.api_version or DEFAULT_AZURE_API_VERSION}"
+            headers = {"api-key": self.key}
+        else:
+            url = f"{self.base_url}/chat/completions"
+            headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
+        headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:300]
+            raise LLMError(f"模型回應 HTTP {e.code}：{self._redact(detail)}")
+        except (urllib.error.URLError, OSError) as e:
+            raise LLMError(f"連不到模型（{self._redact(str(getattr(e, 'reason', e)))}）")
+        except ValueError:
+            raise LLMError("模型回應不是合法的 JSON")
 
+    def _redact(self, s):
+        return s.replace(self.key, "***") if self.key else s
 
-class MockProvider(Provider):
-    name = "mock"
-
-    def polish(self, system, draft, facts):
-        return draft
-
-
-class OpenAICompatProvider(Provider):
-    """任何 OpenAI 相容端點（含 Azure OpenAI、行內 AI Gateway、多數開源推論服務）。
-    需要環境變數 FP_LLM_BASE_URL 與 FP_LLM_API_KEY。未在本 PoC 實測。"""
-    name = "openai_compat"
-
-    def polish(self, system, draft, facts):
-        base, key = os.environ.get("FP_LLM_BASE_URL"), os.environ.get("FP_LLM_API_KEY")
-        if not base or not key:
-            raise NotConfigured("未設定 FP_LLM_BASE_URL／FP_LLM_API_KEY")
-        body = {"model": self.model.get("deployment") or self.model["id"], "temperature": self.model.get("temperature", 0.2),
-                "messages": [{"role": "system", "content": system + "\n只能改寫語氣，不得更動或新增任何數字、日期、費率與承諾。"},
-                             {"role": "user", "content": f"事實：{json.dumps(facts, ensure_ascii=False)}\n草稿：{draft}"}]}
-        req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "api-key": key})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read())["choices"][0]["message"]["content"]
-
-
-class _Stub(Provider):
-    hint = ""
-
-    def polish(self, system, draft, facts):
-        raise NotConfigured(self.hint)
-
-
-class VertexProvider(_Stub):
-    name = "vertex"
-    hint = "Google Vertex AI 轉接尚未實作：在此呼叫 generateContent，介面同 Provider.polish"
-
-
-class BedrockProvider(_Stub):
-    name = "bedrock"
-    hint = "AWS Bedrock 轉接尚未實作：在此呼叫 Converse API，介面同 Provider.polish"
+    def chat(self, messages, temperature=0.2):
+        """回傳 (文字, {"ms", "tokens"})。tokens 讀不到時為 None。"""
+        body = {"model": self.model, "messages": messages, "temperature": temperature, "stream": False}
+        t0 = time.perf_counter()
+        try:
+            data = self._request(body)
+        except LLMError as e:
+            if "temperature" not in str(e):  # 有些模型不接受 temperature 參數，拿掉再試一次
+                raise
+            body.pop("temperature")
+            data = self._request(body)
+        ms = int((time.perf_counter() - t0) * 1000)
+        try:
+            text = data["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError):
+            raise LLMError("模型回應缺少 choices[0].message.content")
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+        return text, {"ms": ms, "tokens": (data.get("usage") or {}).get("total_tokens")}
 
 
-PROVIDERS = {"mock": MockProvider, "openai_compat": OpenAICompatProvider, "azure_openai": OpenAICompatProvider,
-             "vertex": VertexProvider, "bedrock": BedrockProvider}
+class Connection:
+    """執行期的模型連線設定。整個伺服器共用一份。"""
+
+    def __init__(self, path=None, env=None):
+        self.path, self.lock = path, threading.Lock()
+        self.state, self.key, self.remember, self.from_env = _default_state(), "", False, False
+        self._probe = (0.0, None, False, [])
+        env = os.environ if env is None else env
+        if env.get("FP_LLM_BASE_URL"):
+            self.state["cloud"].update(base_url=env["FP_LLM_BASE_URL"], model=env.get("FP_LLM_MODEL", ""))
+            self.key, self.from_env = env.get("FP_LLM_API_KEY", ""), True
+        if env.get("FP_LOCAL_LLM_URL"):
+            self.state["local"]["base_url"] = env["FP_LOCAL_LLM_URL"]
+        if env.get("FP_LOCAL_LLM_MODEL"):
+            self.state["local"]["model"] = env["FP_LOCAL_LLM_MODEL"]
+        self._load()
+
+    # ---- 保存
+    def _load(self):
+        if not self.path or not os.path.isfile(self.path):
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            return
+        for k in ("mode", "timeout", "mask_name"):
+            if k in saved:
+                self.state[k] = saved[k]
+        for part in ("cloud", "local"):
+            self.state[part].update(saved.get(part) or {})
+        if saved.get("api_key"):
+            self.key, self.remember, self.from_env = saved["api_key"], True, False
+
+    def _save(self):
+        if not self.path:
+            return
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        data = dict(self.state)
+        if self.remember and self.key:
+            data["api_key"] = self.key
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
+
+    # ---- 設定
+    def update(self, body):
+        """body 來自管理平台。api_key 空字串＝不變；clear_key＝清除。不合法時丟 ValueError。"""
+        with self.lock:
+            st = json.loads(json.dumps(self.state))
+            if "mode" in body:
+                if body["mode"] not in MODES:
+                    raise ValueError("使用順序不正確")
+                st["mode"] = body["mode"]
+            if "timeout" in body:
+                st["timeout"] = max(3, min(120, int(body["timeout"] or 30)))
+            if "mask_name" in body:
+                st["mask_name"] = bool(body["mask_name"])
+            for part in ("cloud", "local"):
+                for k, v in (body.get(part) or {}).items():
+                    if k in st[part]:
+                        st[part][k] = str(v or "").strip()
+                url = st[part]["base_url"]
+                if url and not re.match(r"^https?://[^\s/]+", url):
+                    raise ValueError("網址必須以 http:// 或 https:// 開頭")
+            if st["cloud"]["kind"] not in KINDS:
+                raise ValueError("端點類型不正確")
+            if st["cloud"]["base_url"] and not st["cloud"]["model"]:
+                raise ValueError("請填雲端或行內端點的模型名稱（Azure 請填部署名稱）")
+            if not st["local"]["base_url"]:
+                st["local"]["base_url"] = DEFAULT_LOCAL_URL
+            if not st["local"]["model"]:
+                st["local"]["model"] = DEFAULT_LOCAL_MODEL
+            self.state = st
+            if body.get("clear_key"):
+                self.key, self.remember, self.from_env = "", False, False
+            elif body.get("api_key"):
+                self.key, self.from_env = str(body["api_key"]).strip(), False
+            if "remember" in body:
+                self.remember = bool(body["remember"]) and bool(self.key)
+            self._probe = (0.0, None, False, [])
+            self._save()
+
+    # ---- 狀態
+    def probe_local(self, force=False):
+        """地端服務是否連得上、有哪些模型。結果快取 20 秒，避免每則對話都去敲門。"""
+        url = self.state["local"]["base_url"].rstrip("/")
+        at, cached_url, ok, models = self._probe
+        if not force and cached_url == url and time.time() - at < 20:
+            return ok, models
+        ok, models = False, []
+        try:
+            with urllib.request.urlopen(url + "/models", timeout=1.5) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            models = [m.get("id") for m in data.get("data", []) if m.get("id")]
+            ok = True
+        except Exception:
+            pass
+        self._probe = (time.time(), url, ok, models)
+        return ok, models
+
+    def _cloud(self):
+        c = self.state["cloud"]
+        if c["base_url"] and c["model"] and self.key:
+            return Provider("cloud", c["kind"], c["base_url"], c["model"], self.key, c.get("api_version", ""), self.state["timeout"])
+        return None
+
+    def _local(self, force=False):
+        ok, models = self.probe_local(force)
+        if not ok:
+            return None
+        loc = self.state["local"]
+        return Provider("local", "openai_compat", loc["base_url"], loc["model"], timeout=max(self.state["timeout"], 60))
+
+    def resolve(self, force=False):
+        """依使用順序回傳可用的 Provider；都沒有就回傳 None（使用規則草稿）。"""
+        mode = self.state["mode"]
+        if mode == "off":
+            return None
+        if mode in ("auto", "cloud"):
+            p = self._cloud()
+            if p or mode == "cloud":
+                return p
+        return self._local(force)
+
+    def public(self, probe=False):
+        """給畫面與稽核用的狀態。不含金鑰本身。"""
+        ok, models = self.probe_local(force=probe)
+        p = self.resolve()
+        loc = self.state["local"]
+        note = ""
+        if ok and models and loc["model"] not in models:
+            note = f"地端服務已啟動，但沒有「{loc['model']}」這個模型。可用的有：{'、'.join(models[:6])}"
+        active = {"source": p.source, "label": p.label, "model": p.model} if p else {"source": "rules", "label": "規則草稿", "model": ""}
+        return {"mode": self.state["mode"], "modes": MODES, "kinds": KINDS, "timeout": self.state["timeout"], "mask_name": self.state["mask_name"],
+                "cloud": dict(self.state["cloud"], has_key=bool(self.key), key_hint=("…" + self.key[-4:]) if len(self.key) >= 8 else ("已輸入" if self.key else ""),
+                              remember=self.remember, from_env=self.from_env),
+                "local": dict(loc, reachable=ok, models=models, note=note), "active": active}
+
+    def summary(self):
+        s, a = self.state, self.public()["active"]
+        return (f"使用順序：{s['mode']}；端點：{s['cloud']['base_url'] or '未設定'}／{s['cloud']['model'] or '—'}／金鑰{'已輸入' if self.key else '未輸入'}"
+                f"{'（記在本機）' if self.remember else ''}；地端：{s['local']['base_url']}／{s['local']['model']}；目前生效：{a['label']} {a['model']}")
 
 
-def provider_for(model):
-    return PROVIDERS.get(model.get("provider", "mock"), MockProvider)(model)
+CONN = Connection()
+
+
+# ---------------------------------------------------------------- 潤飾與檢查
+
+_NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _nums(s):
+    return sorted({n.replace(",", "").rstrip(".") for n in _NUM.findall(s)})
+
+
+def check(draft, out):
+    """模型改寫的一段文字能不能用。回傳 None＝可以；否則回傳不採用的原因。"""
+    if not out.strip():
+        return "模型沒有輸出內容"
+    if len(out) > max(60, int(len(draft) * 2.2)):
+        return "改寫後長度超過草稿兩倍"
+    if _nums(draft) != _nums(out):
+        return "數字與草稿不一致"
+    if draft.count(NAME_TOKEN) != out.count(NAME_TOKEN):
+        return "客戶稱呼被改動"
+    extra = sorted(c for c in set(out) - set(draft) if c in SIMPLIFIED)
+    if extra:
+        return "輸出含簡體字（" + "".join(extra[:5]) + "）"
+    return None
+
+
+def polish(provider, system, tone, drafts, temperature=0.2, banned=()):
+    """一次呼叫潤飾多段草稿。回傳 (文字清單, 報告)。每段各自檢查，不通過的保留原草稿。"""
+    sys_prompt = (
+        (system + "\n\n" if system else "") +
+        "你是銀行客服的文字潤飾助手。下面每一行是一段已經確認正確的回覆草稿，行首有編號。"
+        f"請把每一段改寫得更自然、像真人客服說的話，語氣：{tone}。\n"
+        "規則：\n"
+        "1. 不可更動、增加或刪除任何數字、金額、日期、百分比、卡片名稱與活動名稱。\n"
+        "2. 不可加入草稿沒有的資訊、承諾、保證或建議。\n"
+        f"3. 保留 ** 粗體標記，以及「{NAME_TOKEN}」這個代稱（原樣保留，不要替換）。\n"
+        "4. 只用繁體中文（臺灣用語）。\n"
+        "5. 輸出格式與輸入相同：每段一行，行首保留 [編號]，不要輸出任何其他文字。")
+    user = "\n".join(f"[{i + 1}] {d}" for i, d in enumerate(drafts))
+    text, use = provider.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user}], temperature)
+    got = {int(m.group(1)): m.group(2).strip() for m in re.finditer(r"^\s*\[(\d+)\]\s*(.+?)\s*$", text, flags=re.M)}
+    out, rejected = [], []
+    for i, d in enumerate(drafts):
+        cand = got.get(i + 1)
+        why = "模型沒有回傳這一段" if cand is None else check(d, cand)
+        if not why:
+            hit = [w for w in banned if w in cand and w not in d]
+            why = ("含禁用詞「" + "、".join(hit) + "」") if hit else None
+        if why:
+            out.append(d)
+            rejected.append({"no": i + 1, "why": why, "output": cand or ""})
+        else:
+            out.append(cand.replace("****", "") if cand.count("**") % 2 == 0 else cand.replace("**", ""))
+    report = {"source": provider.source, "label": provider.label, "model": provider.model, "ms": use["ms"], "tokens": use["tokens"],
+              "total": len(drafts), "accepted": len(drafts) - len(rejected), "rejected": rejected}
+    return out, report
+
+
+SAMPLE = ["**卡 B 較划算**：日本實體消費加碼 3%，要先登錄，活動到 12/31。", f"{NAME_TOKEN}，卡 B 可用額度約 NT$32,000。", "這趟預計刷多少？我再幫您看額度夠不夠。"]
+
+
+def self_test(conn, temperature=0.2, banned=()):
+    """管理平台的「測試連線」：實際呼叫一次，回報用了哪個模型、多久、改寫有沒有通過檢查。"""
+    p = conn.resolve(force=True)
+    if not p:
+        st = conn.public()
+        why = {"off": "使用順序設為「不使用模型」。", "cloud": "尚未填妥端點網址、模型名稱與金鑰。",
+               "local": f"連不到地端模型服務（{st['local']['base_url']}）。"}.get(st["mode"], f"沒有輸入金鑰，也連不到地端模型服務（{st['local']['base_url']}）。")
+        return {"ok": False, "error": why + "目前回覆使用規則草稿。"}
+    try:
+        out, rep = polish(p, "", "親切", SAMPLE, temperature, banned)
+    except LLMError as e:
+        return {"ok": False, "error": str(e), "label": p.label, "model": p.model}
+    rej = {r["no"]: r for r in rep["rejected"]}
+    rep["rows"] = [{"draft": d, "output": rej[i + 1]["output"] if i + 1 in rej else out[i], "accepted": i + 1 not in rej, "why": rej.get(i + 1, {}).get("why", "")}
+                   for i, d in enumerate(SAMPLE)]
+    rep["ok"] = True
+    return rep
 
 
 def estimate(model, chars):
-    """估算用量（示意）。接真實模型後改讀回應裡的 usage。"""
+    """估算用量（示意）。實際呼叫模型時改用回應裡的用量。"""
     tokens = int(chars * 1.6)
     return {"tokens": tokens, "latency_ms": model.get("latency_ms", 0), "cost": round(tokens / 1000 * model.get("cost_per_1k", 0), 4)}

@@ -87,7 +87,7 @@ def _run_skill(ctx, agent, skill, env, funcs, out):
                 ctx.session["await"] = {"skill": skill["id"], "slot": item["await"]}
 
 
-def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None):
+def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False):
     t0 = time.perf_counter()
     cfg = cfg or store.snapshot()
     bank = MockBank(cfg)
@@ -221,24 +221,36 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     m_gen, m_int, m_grd = (cfg["models"][routes[k]] for k in ("回覆生成", "意圖判斷", "合規檢核"))
     agent0 = plan["plan"][0][0] if plan["plan"] else None
     prompt = (agent0 or {}).get("prompt", {}).get("text", "")
-    provider_used = m_gen.get("provider", "mock")
-    if provider_used != "mock" and out["blocks"] and not blocked:
-        try:
-            p = llm.provider_for(m_gen)
-            for b in out["blocks"]:
-                b["text"] = p.polish(prompt, b["text"], ctx.accesses)
-            if guards.banned_in(cfg, [b["text"] for b in out["blocks"]]):
-                raise llm.NotConfigured("模型改寫後含禁用詞")
-        except Exception as e:  # 模型不可用時退回規則產生的草稿，服務不中斷
-            provider_used = "mock"
-            out["guards"].append(f"模型 {m_gen['name']} 無法使用（{e}）→ 退回規則草稿")
+    # 有接模型時，只把一般段落交給模型潤飾語氣；備註、合規說明、推薦文案與高風險情境一律不改寫。
+    live, provider_used = None, "mock"
+    idx = [i for i, b in enumerate(out["blocks"]) if b["kind"] in ("p", "followup")]
+    if polish and idx and not blocked and not handoff and risk != "高":
+        p = llm.CONN.resolve()
+        if p:
+            mask = llm.CONN.state["mask_name"] and customer.get("name")
+            drafts = [out["blocks"][i]["text"] for i in idx]
+            sent = [d.replace(customer["name"], llm.NAME_TOKEN) for d in drafts] if mask else drafts
+            try:
+                got, live = llm.polish(p, prompt, customer.get("tone", "簡潔"), sent, cfg["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg))
+                for i, t in zip(idx, got):
+                    out["blocks"][i]["text"] = t.replace(llm.NAME_TOKEN, customer["name"]) if mask else t
+                provider_used = p.source
+                for r in live["rejected"]:
+                    out["guards"].append(f"模型改寫第 {r['no']} 段未採用（{r['why']}）→ 保留規則草稿")
+            except llm.LLMError as e:  # 模型不可用時退回規則產生的草稿，服務不中斷
+                live = {"source": p.source, "label": p.label, "model": p.model, "error": str(e)}
+                out["guards"].append(f"{p.label} {p.model} 無法使用（{e}）→ 退回規則草稿")
     chars = len(text) + sum(len(b["text"]) for b in out["blocks"]) + len(ctx.accesses) * 40 + len(prompt) // 2
     u_gen, u_int, u_grd = llm.estimate(m_gen, chars), llm.estimate(m_int, len(text) + 200), llm.estimate(m_grd, chars // 2)
+    called = bool(live and "error" not in live)
+    if called:  # 回覆生成改用實際用量；意圖判斷與合規檢核仍是估算
+        u_gen = {"tokens": live["tokens"] if live["tokens"] is not None else u_gen["tokens"], "latency_ms": live["ms"],
+                 "cost": 0.0 if live["source"] == "local" else round((live["tokens"] or u_gen["tokens"]) / 1000 * m_gen.get("cost_per_1k", 0), 4)}
     usage = {"tokens": u_gen["tokens"] + u_int["tokens"] + u_grd["tokens"],
              "latency_ms": u_gen["latency_ms"] + u_int["latency_ms"] + u_grd["latency_ms"] + len(ctx.accesses) * 120,
-             "cost": round(u_gen["cost"] + u_int["cost"] + u_grd["cost"], 4), "simulated": True,
-             "models": {"意圖判斷": m_int["name"], "回覆生成": m_gen["name"], "合規檢核": m_grd["name"]},
-             "provider": provider_used, "prompt_version": (agent0 or {}).get("prompt", {}).get("version")}
+             "cost": round(u_gen["cost"] + u_int["cost"] + u_grd["cost"], 4), "simulated": not called,
+             "models": {"意圖判斷": m_int["name"], "回覆生成": f"{live['label']} {live['model']}" if called else m_gen["name"], "合規檢核": m_grd["name"]},
+             "provider": provider_used, "live": live, "prompt_version": (agent0 or {}).get("prompt", {}).get("version")}
     span("model.generate", "llm", ts, model=m_gen["id"], provider=provider_used, tokens=usage["tokens"])
 
     if customer.get("tone") == "親切" and plan["plan"] and not plan["resumed"] and channel == "cust":

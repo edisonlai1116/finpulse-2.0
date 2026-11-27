@@ -19,13 +19,14 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import __version__, evals, governance, metrics, reco, runtime, seed, semantic, tools
+from fp import __version__, auth, evals, governance, llm, metrics, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 STORE = None
+GATE = auth.Gate()
 ROUTES = []
 
 
@@ -53,7 +54,7 @@ def bootstrap(req):
         customers.append({"id": c["id"], "name": c["name"], "age": c["age"], "samples": c["samples"], "segment": f["segment"], "personas": f["personas"]})
     return {"user": req.user, "users": [governance.user_of(STORE, u) for u in cfg["users"]], "policies": list(cfg["policies"].values()),
             "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers,
-            "version": __import__("fp").__version__}
+            "version": __version__, "gate": GATE.enabled, "llm": llm.CONN.public()["active"]}
 
 
 @route("GET", "/api/cfg/([a-z_]+)")
@@ -131,7 +132,7 @@ def chat(req):
     b = req.body
     if not (b.get("text") or "").strip():
         raise Http(400, "請輸入問題")
-    return runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"))
+    return runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True)
 
 
 @route("GET", "/api/home")
@@ -304,7 +305,46 @@ def demo_customer(req, cid):
 
 @route("POST", "/api/evals/run")
 def evals_run(req):
+    if req.body.get("polish"):
+        _need_data(req, "用題庫評測模型")
+        if not llm.CONN.resolve(force=True):
+            raise Http(400, "目前沒有連上任何模型，無法評測")
+        return evals.run(STORE, user=req.user, polish=True)
     return evals.run(STORE, user=req.user)
+
+
+# ---------------------------------------------------------------- 模型連線
+
+def _need_data(req, what):
+    if req.user["role"] != "data":
+        raise governance.Forbidden(f"{req.user['role_name']}不能{what}（需要數據團隊）")
+
+
+@route("GET", "/api/llm")
+def llm_get(req):
+    return dict(llm.CONN.public(probe=bool(req.query.get("probe"))), can_enter_key=req.secret_ok)
+
+
+@route("PUT", "/api/llm")
+def llm_put(req):
+    _need_data(req, "設定模型連線")
+    if req.body.get("api_key") and not req.secret_ok:
+        raise governance.Forbidden("金鑰只能在執行伺服器的這台電腦上輸入，或在已設定存取密碼的 HTTPS 環境輸入")
+    try:
+        llm.CONN.update(req.body)
+    except ValueError as e:
+        raise governance.Invalid(str(e))
+    STORE.audit(req.user, "更新模型連線", "模型連線", llm.CONN.summary())
+    return dict(llm.CONN.public(probe=True), can_enter_key=req.secret_ok)
+
+
+@route("POST", "/api/llm/test")
+def llm_test(req):
+    _need_data(req, "測試模型連線")
+    cfg = STORE.snapshot()
+    res = llm.self_test(llm.CONN, cfg["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg))
+    STORE.audit(req.user, "測試模型連線", res.get("model", ""), "成功" if res.get("ok") else res.get("error", ""))
+    return res
 
 
 @route("GET", "/api/evals/last")
@@ -343,14 +383,77 @@ class Handler(BaseHTTPRequestHandler):
         if os.environ.get("FP_ACCESS_LOG"):
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, code, payload, ctype="application/json; charset=utf-8"):
+    def _send(self, code, payload, ctype="application/json; charset=utf-8", headers=()):
         data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in headers:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+
+    def _html(self, code, page, headers=()):
+        self._send(code, page.encode("utf-8"), "text/html; charset=utf-8", headers)
+
+    def _client(self):
+        fwd = self.headers.get("X-Forwarded-For", "")
+        return fwd.split(",")[0].strip() if GATE.hosted and fwd else self.client_address[0]
+
+    def _cookie(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == auth.COOKIE:
+                return v
+        return ""
+
+    def _gate(self, method, path):
+        """存取密碼檢查。回傳 True 表示這個請求已經處理完（登入頁、被擋下）。"""
+        https = self.headers.get("X-Forwarded-Proto", "") == "https"
+        local = self.client_address[0] in ("127.0.0.1", "::1") and not GATE.hosted
+        authed = GATE.valid(self._cookie())
+        self.secret_ok = (local and not GATE.enabled) or (authed and (https or local))
+        if path == "/healthz":
+            self._send(200, {"ok": True, "version": __version__})
+            return True
+        if GATE.locked:
+            self._html(503, auth.LOCKED_PAGE)
+            return True
+        if not GATE.enabled:
+            return False
+        if path == "/api/login" and method == "POST":
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                pw = json.loads(self.rfile.read(n) or b"{}").get("password", "") if n and n < 4096 else ""
+            except (ValueError, AttributeError):
+                pw = ""
+            ok, msg = GATE.login(self._client(), pw)
+            if not ok:
+                self._send(401, {"error": msg})
+            else:
+                self._send(200, {"ok": True}, headers=[("Set-Cookie", f"{auth.COOKIE}={GATE.token()}; Path=/; HttpOnly; SameSite=Lax; Max-Age={auth.TTL}" + ("; Secure" if https else ""))])
+            return True
+        if path == "/api/logout":
+            self._send(200, {"ok": True}, headers=[("Set-Cookie", f"{auth.COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")])
+            return True
+        if path == "/login":
+            if authed:
+                self._send(302, b"", headers=[("Location", "/")])
+            else:
+                self._html(200, auth.LOGIN_PAGE)
+            return True
+        if authed:
+            return False
+        if path.startswith("/api/"):
+            self._send(401, {"error": "請先輸入存取密碼", "login": True})
+        else:
+            self._send(302, b"", headers=[("Location", "/login")])
+        return True
 
     def _static(self, path):
         if path == "/favicon.ico":
@@ -367,6 +470,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         u = urlparse(self.path)
+        if self._gate(method, u.path):
+            return
         if not u.path.startswith("/api/"):
             return self._static(u.path) if method == "GET" else self._send(405, {"error": "不支援的方法"})
         self.query = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -415,6 +520,7 @@ def make_store(path, reset=False):
     if path != ":memory:":
         os.makedirs(os.path.dirname(path), exist_ok=True)
     STORE = Store(path)
+    llm.CONN = llm.Connection(None if path == ":memory:" else os.path.join(os.path.dirname(path), "llm_connection.json"))
     if reset or STORE.is_empty():
         STORE.reset(seed.CONFIG)
     return STORE
@@ -422,8 +528,8 @@ def make_store(path, reset=False):
 
 def main():
     ap = argparse.ArgumentParser(description="FinPulse Agent Platform")
-    ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8080)))
+    ap.add_argument("--host", default="0.0.0.0" if GATE.hosted else "127.0.0.1")
     ap.add_argument("--db", default=os.path.join(ROOT, "var", "finpulse.db"))
     ap.add_argument("--reset", action="store_true", help="清空並載入初始示意資料")
     ap.add_argument("--simulate", type=int, default=0, help="啟動時產生 N 則模擬流量")
@@ -440,6 +546,10 @@ def main():
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}"
     print(f"FinPulse Agent Platform 已啟動：{url}　（Ctrl+C 結束）")
+    act = llm.CONN.public()["active"]
+    print(f"回覆生成：{act['label']} {act['model']}".rstrip() + "　｜　存取密碼：" + ("已啟用" if GATE.enabled else "未啟用"))
+    if a.host not in ("127.0.0.1", "localhost", "::1") and not GATE.enabled:
+        print("⚠ 伺服器開放給其他電腦連線，但沒有設定存取密碼（環境變數 FP_PASSWORD）。" + ("雲端環境未設密碼，整站不開放。" if GATE.locked else ""))
     if a.open:
         import webbrowser
         threading.Timer(0.6, webbrowser.open, (url,)).start()

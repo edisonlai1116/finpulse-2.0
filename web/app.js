@@ -12,6 +12,7 @@ let renderSeq = 0;
 async function api(method, path, body) {
   const r = await fetch(path, {method, headers: {'Content-Type': 'application/json', 'X-User': S.uid}, body: body === undefined ? undefined : JSON.stringify(body)});
   const j = await r.json().catch(() => ({error: '伺服器沒有回應'}));
+  if (r.status === 401 && j.login) { location.href = '/login'; throw new Error('請先輸入存取密碼'); }
   if (!r.ok) throw new Error(j.error || ('錯誤 ' + r.status));
   return j;
 }
@@ -92,7 +93,16 @@ function traceHtml(t) {
     + st(4, '依規則比較', '', t.calcs.map(c => `<div>• ${esc(c)}</div>`).join('') || '<span class="mut">無需比較</span>')
     + st(5, '個人化推薦', '客戶 360 × 推薦規則', (t.reco.picked ? `<div class="kv2"><span class="tag ok">送出</span><b class="navy">${esc(t.reco.picked.offer)}</b></div><div class="mut">原因：${esc(t.reco.picked.why)}</div>` : '<span class="mut">沒有與當下情境相關的推薦，不打擾客戶</span>') + t.reco.excluded.map(o => `<div class="kv2"><span class="tag bad">排除</span>${esc(o.offer)}<span class="mut">${esc(o.reason)}</span></div>`).join(''))
     + st(6, '護欄', u.models['合規檢核'], t.guards.map(g => `<div class="kv2"><span class="tag p">護欄</span>${esc(g)}</div>`).join('') || '<span class="mut">未觸發護欄</span>', t.guards.length)
-    + st(7, '生成回覆', u.models['回覆生成'] + (u.prompt_version ? '・Prompt v' + u.prompt_version : ''), `<div class="kv2"><span class="tag">約 ${u.tokens} tokens</span><span class="tag">約 ${(u.latency_ms / 1000).toFixed(1)} 秒</span><span class="tag">約 NT$${u.cost.toFixed(2)}</span><span class="tag m">${u.provider === 'mock' ? '模擬值' : u.provider}</span></div><div class="mut">目前以規則產生草稿、模型為模擬；接上模型後只負責潤飾語氣，事實仍來自工具取得的資料。</div>`);
+    + st(7, '生成回覆', u.models['回覆生成'] + (u.prompt_version ? '・Prompt v' + u.prompt_version : ''), genHtml(u), u.live && (u.live.error || (u.live.rejected || []).length));
+}
+
+function genHtml(u) {
+  const L = u.live, tags = `<div class="kv2"><span class="tag">約 ${u.tokens} tokens</span><span class="tag">約 ${(u.latency_ms / 1000).toFixed(1)} 秒</span><span class="tag">約 NT$${u.cost.toFixed(2)}</span>`;
+  if (!L) return tags + `<span class="tag m">模擬值</span></div><div class="mut">目前沒有連上模型，回覆直接使用規則草稿。到管理平台「模型」頁輸入金鑰或啟動地端模型後，會自動改由模型潤飾語氣；事實仍來自工具取得的資料。</div>`;
+  if (L.error) return tags + `<span class="tag bad">模型呼叫失敗</span></div><div class="mut">${esc(L.label)} ${esc(L.model)}：${esc(L.error)}。已自動改用規則草稿，服務不中斷。</div>`;
+  return `<div class="kv2"><span class="tag ok">實際呼叫</span><span class="tag p">${esc(L.label)}</span><b class="navy">${esc(L.model)}</b><span class="tag">${(L.ms / 1000).toFixed(1)} 秒</span>${L.tokens != null ? `<span class="tag">${L.tokens} tokens</span>` : ''}<span class="tag ${L.accepted === L.total ? 'ok' : 'g'}">改寫採用 ${L.accepted}／${L.total} 段</span></div>`
+    + (L.rejected || []).map(r => `<div class="kv2 sm"><span class="tag bad">第 ${r.no} 段未採用</span><span class="mut">${esc(r.why)}，保留規則草稿</span></div>`).join('')
+    + `<div class="mut">模型只潤飾語氣。每一段改寫都要通過檢查（數字不變、無禁用詞、繁體中文），不通過就用原草稿；備註與合規說明不交給模型。</div>`;
 }
 
 /* ============================== 後台：共用 ============================== */
@@ -218,7 +228,7 @@ const P = {
           <div class="h2" style="margin-top:6px">通路與 Agent</div>${bars(m.by_channel, r => r.channel, r => r.n)}${bars(m.by_agent, r => r.agent, r => r.n)}</div></div>
       <div class="card dt"><div class="h2">平台組成<small>對照 AWS Bedrock AgentCore／Microsoft Foundry／Google Agent Platform 的共通分層</small></div>
         <div class="arch"><div><b>執行與編排</b><span>Host 路由 → Agent → 情境；對話狀態；每一步留軌跡</span></div><div style="border-color:var(--gold)"><b>語意層</b><span>詞庫、客戶本體、資料字典；所有 Agent 共用</span></div><div><b>治理</b><span>角色權限、變更覆核、版本、護欄、回覆審核、稽核、評測</span></div><div style="border-color:#9AA5B4"><b>可替換的底層</b><span>模型 Provider、資料連接器、追蹤格式都不綁廠商</span></div></div>
-        <div class="note">目前狀態：流程、權限、覆核、評測、指標都是實際執行。客戶與商品資料為示意；語言模型為模擬（成本與延遲是估算值）；尚未連接任何行內系統。</div></div>`;
+        <div class="note">目前狀態：流程、權限、覆核、評測、指標都是實際執行。客戶資料為模擬；回覆生成目前使用 <b>${esc(S.boot.llm.label)} ${esc(S.boot.llm.model)}</b>${S.boot.llm.source === 'rules' ? '（尚未連上模型，成本與延遲是估算值）' : ''}；尚未連接任何行內系統。<button class="b l s" onclick="A.open('models')">模型連線 ›</button></div></div>`;
   },
 
   async agents() {
@@ -289,15 +299,38 @@ const P = {
 
   async models() {
     await need('models', 'settings');
-    const mr = byId('settings', 'model_routes');
-    const page = await collPage({coll: 'models', title: '模型', desc: '不同工作交給不同模型，兼顧品質、速度與成本；平台不綁任何一家廠商',
-      cols: [['模型', m => `<b>${esc(m.name)}</b>`], ['接入方式', m => `<span class="tag ${m.provider === 'mock' ? 'm' : 'p'}">${m.provider}</span>`], ['適合', m => esc(m.use)], ['延遲', m => m.latency_ms + ' ms'], ['每千 tokens', m => 'NT$' + m.cost_per_1k], ['題庫得分', m => `<div class="kv2"><b>${m.score}</b><div class="bar" style="width:50px"><i style="width:${m.score}%"></i></div></div>`], ['狀態', m => esc(m.status)]],
-      note: '接真實模型：把接入方式改成 OpenAI 相容端點或 Azure OpenAI，並在伺服器設定環境變數 FP_LLM_BASE_URL、FP_LLM_API_KEY（金鑰不進設定庫）。模型只負責潤飾語氣；無法使用時自動退回規則草稿。'});
-    return page + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card dt"><div class="h2">工作路由<small>哪個步驟用哪個模型</small></div>${Object.keys(mr.routes).map(t => `<div class="fr"><label>${t}</label><select class="f" id="rt_${t}">${D.models.map(m => `<option value="${m.id}"${mr.routes[t] === m.id ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select></div>`).join('')}
-      <div class="fr"><label>溫度</label><div><input type="number" class="w" step="0.1" min="0" max="1" id="rt_temp" value="${mr.temperature}" style="width:80px"> <span class="mut sm">越低越穩定，金融問答建議 0.3 以下</span></div></div>
-      <div class="syn"><button class="b" onclick="A.routeSave()">送出覆核</button><button class="b l" onclick="A.open('evals')">換模型後先跑評測 ›</button></div></div>
-      <div class="card dt"><div class="h2">為什麼要分工</div><div class="sm" style="line-height:1.8">意圖判斷、合規檢核量大但單純，用輕量模型，速度快、成本低。<br>回覆生成才用大型模型。<br>每個 Agent 有自己的系統提示（在 Agent 管理頁維護，含版本）。<br>換模型或改提示後，用評測題庫確認答案沒有變差再上線。</div>
-      <div class="note b">PoC 的 tokens、延遲與成本是依模型參數估算的模擬值；接上模型後改讀實際用量。</div></div></div>`;
+    const mr = byId('settings', 'model_routes'), L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, can = me().role === 'data';
+    S.boot.llm = L.active;
+    const act = L.active.source === 'rules' ? '<span class="tag g">規則草稿（尚未連上模型）</span>' : `<span class="tag ok">${esc(L.active.label)}</span> <b class="navy">${esc(L.active.model)}</b>`;
+    const conn = `<div class="card dt" style="border-color:var(--gold)"><div class="h2">模型連線<small>回覆生成實際呼叫哪個模型</small><span class="r">目前使用　${act}</span></div>
+      <div class="fr"><label>使用順序</label><div><select class="f" id="lm_mode">${Object.entries(L.modes).map(([k, v]) => `<option value="${k}"${L.mode === k ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></div></div>
+      <div class="grid" style="grid-template-columns:1fr 1fr;gap:10px 24px">
+        <div class="dt" style="padding:0"><div class="h2" style="font-size:14px">① 雲端或行內端點<small>有金鑰時優先使用</small></div>
+          <div class="fr"><label>類型</label><div><select class="f" id="lm_kind">${Object.entries(L.kinds).map(([k, v]) => `<option value="${k}"${c.kind === k ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></div></div>
+          <div class="fr"><label>網址</label><div><input type="text" id="lm_url" value="${esc(c.base_url)}" placeholder="https://…/v1"><div class="mut sm">OpenAI 相容端點填到 /v1；Azure OpenAI 填資源網址</div></div></div>
+          <div class="fr"><label>模型名稱</label><div><input type="text" id="lm_model" value="${esc(c.model)}" placeholder="模型或部署名稱"></div></div>
+          <div class="fr tp"><label>金鑰</label><div><input type="password" id="lm_key" autocomplete="off" placeholder="${c.has_key ? '已輸入（' + esc(c.key_hint) + '），留空表示不變' : '貼上金鑰'}" ${L.can_enter_key ? '' : 'disabled'}>
+            <label class="chk" style="margin-top:4px"><input type="checkbox" id="lm_rem" ${c.remember ? 'checked' : ''}> 記在這台電腦（下次啟動不用重新輸入）</label>
+            ${c.has_key ? `<button class="b l s" onclick="A.llmSave(true)">清除金鑰</button>${c.from_env ? ' <span class="mut sm">目前的金鑰來自環境變數</span>' : ''}` : ''}</div></div>
+        </div>
+        <div class="dt" style="padding:0"><div class="h2" style="font-size:14px">② 地端模型<small>沒有金鑰時自動使用；不需金鑰，資料不出這台電腦</small></div>
+          <div class="fr"><label>網址</label><div><input type="text" id="lm_lurl" value="${esc(lo.base_url)}"></div></div>
+          <div class="fr"><label>模型名稱</label><div><input type="text" id="lm_lmodel" value="${esc(lo.model)}"></div></div>
+          <div class="fr tp"><label>狀態</label><div>${lo.reachable ? `<span class="tag ok">已連上</span> <span class="mut sm">可用模型：${esc(lo.models.join('、') || '（服務沒有回報）')}</span>` : '<span class="tag">未偵測到</span> <span class="mut sm">在這台電腦安裝 Ollama 並下載模型（例如 Gemma 4 E4B：<span class="mono">ollama pull gemma4:e4b</span>）後，平台會自動偵測，不用重新啟動。</span>'}${lo.note ? `<div class="note r" style="margin-top:4px">${esc(lo.note)}</div>` : ''}</div></div>
+          <div class="fr"><label>進階</label><div class="kv2">逾時 <input type="number" id="lm_to" value="${L.timeout}" min="3" max="120" style="width:70px"> 秒<label class="chk"><input type="checkbox" id="lm_mask" ${L.mask_name ? 'checked' : ''}> 送出前遮蔽客戶姓名</label></div></div>
+        </div>
+      </div>
+      ${can ? `<div class="syn"><button class="b" onclick="A.llmSave()">儲存連線設定</button><button class="b g" onclick="A.llmTest()">測試連線</button><button class="b l" onclick="A.llmEval()">用題庫評測這個模型</button></div>` : `<div class="note b">目前身分「${me().role_name}」不能修改模型連線。請切換為數據團隊。</div>`}
+      ${L.can_enter_key ? '' : '<div class="note r">目前的連線方式不能輸入金鑰：請在執行伺服器的那台電腦上開啟本頁，或改用已設定存取密碼的 HTTPS 環境；也可以改用環境變數 FP_LLM_BASE_URL、FP_LLM_API_KEY、FP_LLM_MODEL。</div>'}
+      <div class="note b">金鑰只放在伺服器的記憶體；勾選「記在這台電腦」才會寫進本機檔案。金鑰不進設定庫、稽核紀錄、匯出檔，也不會回傳到畫面。模型只負責把已確認的草稿改寫得更自然：數字被改動、出現禁用詞或簡體字就不採用；高風險情境、合規說明與推薦文案不交給模型。</div></div>`;
+    const page = await collPage({coll: 'models', title: '模型', desc: '回覆生成可接雲端、行內或地端模型，平台不綁任何一家廠商；沒有模型時仍以規則草稿正常服務',
+      spec: SPECS.models.filter(f => f[0] !== 'provider'), top: () => conn + '<div class="h2" style="margin:2px 0 -4px">候選模型目錄<small>規劃與比較用，延遲與成本為估算值；實際呼叫哪個模型由上方的模型連線決定</small></div>',
+      cols: [['模型', m => `<b>${esc(m.name)}</b>`], ['部署位置', m => esc(m.where)], ['適合', m => esc(m.use)], ['延遲', m => m.latency_ms + ' ms'], ['每千 tokens', m => 'NT$' + m.cost_per_1k], ['題庫得分', m => `<div class="kv2"><b>${m.score}</b><div class="bar" style="width:50px"><i style="width:${m.score}%"></i></div></div>`], ['狀態', m => esc(m.status)]]});
+    return page + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card dt"><div class="h2">工作路由<small>哪個步驟用哪個模型（規劃）</small></div>${Object.keys(mr.routes).map(t => `<div class="fr"><label>${t}</label><select class="f" id="rt_${t}">${D.models.map(m => `<option value="${m.id}"${mr.routes[t] === m.id ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select></div>`).join('')}
+      <div class="fr"><label>溫度</label><div><input type="number" class="w" step="0.1" min="0" max="1" id="rt_temp" value="${mr.temperature}" style="width:80px"> <span class="mut sm">越低越穩定，金融問答建議 0.3 以下；實際呼叫模型時會套用</span></div></div>
+      <div class="syn"><button class="b" onclick="A.routeSave()">送出覆核</button></div></div>
+      <div class="card dt"><div class="h2">為什麼要分工</div><div class="sm" style="line-height:1.8">意圖判斷、合規檢核量大但單純，適合輕量模型，速度快、成本低。<br>回覆生成才用大型模型；PoC 階段先接這一段。<br>每個 Agent 有自己的系統提示（在 Agent 管理頁維護，含版本）。<br>換模型或改提示後，用「用題庫評測這個模型」確認答案沒有變差再上線。</div>
+      <div class="note b">意圖判斷與合規檢核目前由語意層與護欄規則執行，畫面上這兩步的 tokens、延遲與成本是估算值。</div></div></div>`;
   },
 
   async sem() {
@@ -492,6 +525,21 @@ const A = {
   agentGrant() { const a = agentRead(); a.skills.forEach(s => (byId('skills', s)?.steps || []).forEach(x => { if (!a.tools.includes(x.tool)) a.tools.push(x.tool); })); S.draft.agents = a; renderBack(); },
   async agentSave(id) { await guard(async () => { const a = agentRead(); const isNew = !id; if (isNew) { id = a._newId; if (!id) throw new Error('請填代號'); a.identity = 'agent:' + id; }
     delete a._newId; const old = byId('agents', id); if (old && old.prompt.text !== a.prompt.text) a.prompt.version = (old.prompt.version || 1) + 1; await saveDoc('agents', id, a); }); },
+  async llmSave(clear) { await guard(async () => { const body = {mode: $('lm_mode').value, timeout: +$('lm_to').value, mask_name: $('lm_mask').checked, remember: $('lm_rem').checked,
+      cloud: {kind: $('lm_kind').value, base_url: $('lm_url').value, model: $('lm_model').value}, local: {base_url: $('lm_lurl').value, model: $('lm_lmodel').value}};
+    if (clear) body.clear_key = true; else if ($('lm_key').value) body.api_key = $('lm_key').value;
+    const L = await api('PUT', '/api/llm', body); S.boot.llm = L.active;
+    toast(L.active.source === 'rules' ? '已儲存。目前沒有可用的模型，回覆使用規則草稿' : `✓ 已儲存。回覆生成改用 ${L.active.label} ${L.active.model}`, L.active.source === 'rules' ? 'w' : ''); await renderBack(); }); },
+  async llmTest() { await guard(async () => { drawer(closeBtn('測試連線') + '<div class="mut">正在呼叫模型…（地端模型第一次載入可能要等幾十秒）</div>'); const r = await api('POST', '/api/llm/test', {});
+    drawer(closeBtn('測試連線') + (r.ok ? `<div class="grid" style="grid-template-columns:1fr 1fr 1fr"><div class="card kpi"><b style="font-size:17px;line-height:32px">${esc(r.model)}</b><span>${esc(r.label)}</span></div><div class="card kpi"><b>${(r.ms / 1000).toFixed(1)}s</b><span>回應時間${r.tokens != null ? '・' + r.tokens + ' tokens' : ''}</span></div><div class="card kpi"><b style="color:${r.accepted === r.total ? 'var(--ok)' : 'var(--bad)'}">${r.accepted}／${r.total}</b><span>改寫通過檢查</span></div></div>
+      <div class="note ${r.accepted === r.total ? 'b' : ''}">${r.accepted === r.total ? '連線正常，改寫都通過檢查。' : '連線正常，但有幾段改寫沒通過檢查；實際對話時這些段落會保留規則草稿。採用率太低代表這個模型不適合，可以換一個或調低溫度。'}</div>
+      ${r.rows.map(x => `<div class="g"><b>${x.accepted ? '<span class="tag ok">採用</span>' : '<span class="tag bad">不採用</span> ' + esc(x.why)}</b><div class="mut sm">草稿</div><div class="diff">${esc(x.draft)}</div><div class="mut sm">模型改寫</div><div class="diff" style="background:var(--goldbg)">${esc(x.output || '（沒有輸出）')}</div></div>`).join('')}`
+      : `<div class="note r">${esc(r.error)}</div><div class="mut sm">${r.model ? esc(r.label + ' ' + r.model) : ''}</div>`)); }); },
+  async llmEval() { await guard(async () => { drawer(closeBtn('用題庫評測模型') + '<div class="mut">正在用目前連線的模型跑完整題庫，地端模型可能需要一兩分鐘…</div>'); const r = await api('POST', '/api/evals/run', {polish: true}), m = r.model;
+    drawer(closeBtn('用題庫評測模型｜' + esc(m.name)) + `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${r.passed}／${r.total}</b><span>題庫通過</span></div><div class="card kpi"><b>${m.blocks ? Math.round(m.accepted / m.blocks * 100) : 0}%</b><span>改寫採用率</span><i>${m.accepted}／${m.blocks} 段</i></div><div class="card kpi"><b>${(m.avg_ms / 1000).toFixed(1)}s</b><span>平均回應時間</span></div><div class="card kpi"><b style="color:${m.errors ? 'var(--bad)' : 'var(--ok)'}">${m.errors}</b><span>呼叫失敗</span><i>共 ${m.calls} 次</i></div></div>
+      ${m.reasons.length ? `<div class="note">未採用的原因：${esc(m.reasons.join('、'))}</div>` : ''}
+      <div class="mut sm">這次評測不會覆蓋「評測題庫」頁的基準結果。題庫檢查的是答案裡的關鍵事實；模型改寫若把關鍵用語換掉，該題會算未通過。</div>
+      ${r.rows.map(x => `<div class="g"><b>${x.ok ? '<span class="tag ok">通過</span>' : '<span class="tag bad">未通過</span>'}　${esc(x.question)}</b>${x.why ? `<div class="sm" style="color:var(--bad)">${esc(x.why)}</div>` : ''}<div class="diff">${esc(x.reply)}</div></div>`).join('')}`); }); },
   async routeSave() { const mr = JSON.parse(JSON.stringify(byId('settings', 'model_routes'))); Object.keys(mr.routes).forEach(t => mr.routes[t] = $('rt_' + t).value); mr.temperature = +$('rt_temp').value; await saveDoc('settings', 'model_routes', mr); },
   async paramSave() { const b = JSON.parse(JSON.stringify(byId('settings', 'business'))); b.params.aum_hi = +$('p_aum').value; b.params.big_txn = +$('p_big').value; await saveDoc('settings', 'business', b); },
   async mapTerm(term, concept) { await guard(async () => { await api('POST', '/api/unmatched/map', {term, concept}); toast(`✓ 已歸入「${term}」，所有 Agent 立即認得`); await renderBack(); }); },

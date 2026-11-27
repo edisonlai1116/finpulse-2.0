@@ -1,0 +1,247 @@
+"""模型連線、改寫檢查、存取密碼的測試。用 tests/fake_llm.py 當假模型，不連外。"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import fake_llm  # noqa: E402
+import server  # noqa: E402
+from fp import auth, llm  # noqa: E402
+
+DEAD = "http://127.0.0.1:9/v1"  # 沒有服務的連接埠
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+class CheckTest(unittest.TestCase):
+    def test_accepts_tone_change_only(self):
+        d = "卡 B 可用額度約 NT$32,000，活動到 12/31。"
+        self.assertIsNone(llm.check(d, "您的卡 B 目前還可以刷大約 NT$32,000，活動到 12/31 喔。"))
+        self.assertEqual(llm.check(d, "卡 B 可用額度約 NT$35,000，活動到 12/31。"), "數字與草稿不一致")
+        self.assertEqual(llm.check(d, "卡 B 還有額度，活動到 12/31。"), "數字與草稿不一致")
+        self.assertIn("簡體", llm.check(d, "卡 B 可用额度约 NT$32,000，活动到 12/31。"))
+        self.assertIn("長度", llm.check("好的。", "好的" * 40))
+        self.assertEqual(llm.check(f"{llm.NAME_TOKEN}您好", "林先生您好"), "客戶稱呼被改動")
+
+
+class ConnectionTest(unittest.TestCase):
+    def setUp(self):
+        self.srv, self.seen = fake_llm.make()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/v1"
+        self.addCleanup(self.srv.shutdown)
+        self.addCleanup(self.srv.server_close)
+
+    def test_order_key_then_local_then_rules(self):
+        c = llm.Connection(env={})
+        c.update({"local": {"base_url": DEAD}})
+        self.assertIsNone(c.resolve())
+        c.update({"local": {"base_url": self.url}})
+        self.assertEqual(c.resolve().source, "local")
+        c.update({"cloud": {"base_url": self.url, "model": "big"}, "api_key": "sk-secret-1234"})
+        self.assertEqual((c.resolve().source, c.resolve().model), ("cloud", "big"))
+        c.update({"mode": "local"})
+        self.assertEqual(c.resolve().source, "local")
+        c.update({"mode": "off"})
+        self.assertIsNone(c.resolve())
+        c.update({"mode": "cloud", "clear_key": True})
+        self.assertIsNone(c.resolve())
+        with self.assertRaises(ValueError):
+            c.update({"cloud": {"base_url": "ftp://x"}})
+
+    def test_key_never_in_public_or_summary_and_persists_only_when_asked(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "llm_connection.json")
+            c = llm.Connection(path, env={})
+            c.update({"cloud": {"base_url": self.url, "model": "big"}, "api_key": "sk-secret-1234"})
+            self.assertNotIn("sk-secret", json.dumps(c.public(), ensure_ascii=False) + c.summary())
+            self.assertEqual(c.public()["cloud"]["key_hint"], "…1234")
+            self.assertNotIn("sk-secret", _read(path))
+            self.assertIsNone(llm.Connection(path, env={}).resolve() and None)
+            self.assertFalse(llm.Connection(path, env={}).public()["cloud"]["has_key"])
+            c.update({"remember": True})
+            self.assertTrue(llm.Connection(path, env={}).public()["cloud"]["has_key"])
+            c.update({"clear_key": True})
+            self.assertNotIn("sk-secret", _read(path))
+
+    def test_env_vars_still_work(self):
+        c = llm.Connection(env={"FP_LLM_BASE_URL": self.url, "FP_LLM_API_KEY": "k-env-0001", "FP_LLM_MODEL": "m"})
+        self.assertEqual(c.resolve().source, "cloud")
+        self.assertTrue(c.public()["cloud"]["from_env"])
+
+    def test_polish_sends_key_and_keeps_rejected_drafts(self):
+        srv, seen = fake_llm.make(mode="bad", key="sk-secret-1234")
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        p = llm.Provider("cloud", "openai_compat", f"http://127.0.0.1:{srv.server_address[1]}/v1", "big", "sk-secret-1234")
+        out, rep = llm.polish(p, "", "親切", ["回饋 3%，到 12/31。", "這趟預計刷多少？"])
+        self.assertEqual(out[0], "回饋 3%，到 12/31。")
+        self.assertEqual(out[1], "這趟預計刷多少？喔。")
+        self.assertEqual((rep["accepted"], rep["rejected"][0]["why"], rep["tokens"]), (1, "數字與草稿不一致", 123))
+        self.assertEqual(seen["auth"], ["Bearer sk-secret-1234"])
+        bad = llm.Provider("cloud", "openai_compat", f"http://127.0.0.1:{srv.server_address[1]}/v1", "big", "wrong-key")
+        with self.assertRaises(llm.LLMError) as e:
+            llm.polish(bad, "", "親切", ["x"])
+        self.assertIn("401", str(e.exception))
+        self.assertNotIn("wrong-key", str(e.exception))
+
+    def test_self_test_reports_when_nothing_available(self):
+        c = llm.Connection(env={})
+        c.update({"local": {"base_url": DEAD}})
+        r = llm.self_test(c)
+        self.assertFalse(r["ok"])
+        self.assertIn("規則草稿", r["error"])
+        c.update({"local": {"base_url": self.url}})
+        r = llm.self_test(c)
+        self.assertTrue(r["ok"] and r["accepted"] == 3 and r["label"] == "地端模型")
+
+
+class Api(unittest.TestCase):
+    """共用：起一個平台伺服器。"""
+    gate = None
+
+    def setUp(self):
+        server.make_store(":memory:", reset=True)
+        llm.CONN = llm.Connection(env={})
+        llm.CONN.update({"local": {"base_url": DEAD}})
+        self.old_gate = server.GATE
+        if self.gate:
+            server.GATE = self.gate
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self._down)
+
+    def _down(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        server.STORE.close()
+        server.GATE = self.old_gate
+        llm.CONN = llm.Connection(env={})
+
+    def call(self, method, path, body=None, user="u_data", headers=None, raw=False):
+        h = {"Content-Type": "application/json", "X-User": user}
+        h.update(headers or {})
+        req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None, headers=h)
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            with opener.open(req) as r:
+                data = r.read()
+                return (r.status, data.decode("utf-8"), r.headers) if raw else (r.status, json.loads(data))
+        except urllib.error.HTTPError as e:
+            data = e.read()
+            return (e.code, data.decode("utf-8"), e.headers) if raw else (e.code, json.loads(data or b"{}"))
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+class LlmApiTest(Api):
+    def test_connect_local_model_then_chat_uses_it(self):
+        srv, seen = fake_llm.make()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+        q = {"customer": "C001", "text": "這期卡費多少？"}
+        code, r = self.call("POST", "/api/chat", q)
+        self.assertTrue(r["trace"]["usage"]["simulated"] and r["trace"]["usage"]["live"] is None)
+        self.assertEqual(self.call("PUT", "/api/llm", {"local": {"base_url": url}}, user="u_pm")[0], 403)
+        code, st = self.call("PUT", "/api/llm", {"local": {"base_url": url}})
+        self.assertEqual((code, st["active"]["source"], st["local"]["reachable"]), (200, "local", True))
+        code, r2 = self.call("POST", "/api/chat", q)
+        u = r2["trace"]["usage"]
+        self.assertFalse(u["simulated"])
+        self.assertEqual((u["live"]["source"], u["live"]["accepted"], u["live"]["total"]), ("local", u["live"]["total"], u["live"]["total"]))
+        self.assertIn("喔。", json.dumps(r2["reply"], ensure_ascii=False))
+        import re
+        nums = lambda res: sorted(set(re.findall(r"\d[\d,]*", " ".join(b["text"] for b in res["reply"]["blocks"]))))
+        self.assertEqual(nums(r), nums(r2))
+        # 客戶姓名不送給模型
+        self.assertNotIn("林先生", json.dumps(seen["bodies"], ensure_ascii=False))
+        # 高風險情境不交給模型
+        n = seen["calls"]
+        self.call("POST", "/api/chat", {"customer": "C003", "text": "這筆不是我刷的"})
+        self.assertEqual(seen["calls"], n)
+        code, t = self.call("POST", "/api/llm/test", {})
+        self.assertTrue(t["ok"] and len(t["rows"]) == 3)
+        code, ev = self.call("POST", "/api/evals/run", {"polish": True})
+        self.assertEqual((code, ev["model"]["errors"]), (200, 0))
+        self.assertGreaterEqual(ev["passed"], 12)
+        self.assertEqual(self.call("GET", "/api/evals/last")[1]["last"], None)
+
+    def test_tampering_model_is_caught_and_unreachable_model_falls_back(self):
+        srv, seen = fake_llm.make(mode="bad")
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.call("PUT", "/api/llm", {"local": {"base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1"}})
+        code, r = self.call("POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？"})
+        self.assertNotIn("加碼 5%", json.dumps(r["reply"], ensure_ascii=False))
+        self.assertTrue(any("未採用" in g for g in r["trace"]["guards"]))
+        self.call("PUT", "/api/llm", {"mode": "cloud", "cloud": {"base_url": DEAD, "model": "m"}, "api_key": "sk-test-9999"})
+        code, r = self.call("POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？"})
+        self.assertEqual(code, 200)
+        self.assertTrue(any("退回規則草稿" in g for g in r["trace"]["guards"]))
+        self.assertTrue(r["meta"]["ok"])
+
+    def test_key_does_not_leak_through_api_export_or_audit(self):
+        self.call("PUT", "/api/llm", {"cloud": {"base_url": DEAD, "model": "m"}, "api_key": "sk-leak-check-7777"})
+        blob = "".join(json.dumps(self.call("GET", p)[1], ensure_ascii=False) for p in ("/api/llm", "/api/export", "/api/audit", "/api/bootstrap", "/api/metrics"))
+        self.assertNotIn("sk-leak-check", blob)
+        self.assertIn("更新模型連線", blob)
+        self.assertIn("…7777", blob)
+
+
+class GateTest(Api):
+    gate = auth.Gate(password="open-sesame", hosted=False)
+
+    def test_everything_needs_password(self):
+        self.assertEqual(self.call("GET", "/healthz")[0], 200)
+        self.assertEqual(self.call("GET", "/api/bootstrap")[0], 401)
+        code, body, h = self.call("GET", "/", raw=True)
+        self.assertEqual((code, h["Location"]), (302, "/login"))
+        self.assertEqual(self.call("GET", "/app.js", raw=True)[0], 302)
+        code, body, h = self.call("GET", "/login", raw=True)
+        self.assertIn("存取密碼", body)
+        self.assertEqual(self.call("POST", "/api/login", {"password": "nope"})[0], 401)
+        code, body, h = self.call("POST", "/api/login", {"password": "open-sesame"}, raw=True)
+        cookie = h["Set-Cookie"].split(";")[0]
+        self.assertIn("HttpOnly", h["Set-Cookie"])
+        self.assertEqual(self.call("GET", "/api/bootstrap", headers={"Cookie": cookie})[0], 200)
+        self.assertEqual(self.call("GET", "/", headers={"Cookie": cookie}, raw=True)[0], 200)
+        self.assertEqual(self.call("GET", "/api/bootstrap", headers={"Cookie": cookie[:-2] + "00"})[0], 401)
+        self.assertEqual(self.call("GET", "/", raw=True)[2]["X-Robots-Tag"], "noindex, nofollow")
+
+    def test_guessing_is_throttled_and_tokens_expire(self):
+        g = auth.Gate(password="pw", hosted=False)
+        for _ in range(5):
+            self.assertEqual(g.login("1.2.3.4", "x"), (False, "密碼不正確"))
+        self.assertIn("過多", g.login("1.2.3.4", "pw")[1])
+        self.assertEqual(g.login("5.6.7.8", "pw"), (True, ""))
+        self.assertTrue(g.valid(g.token()))
+        self.assertFalse(g.valid("1." + g._sign("1")))
+        self.assertFalse(auth.Gate(password="other", hosted=False).valid(g.token()))
+
+
+class HostedWithoutPasswordTest(Api):
+    gate = auth.Gate(password="", hosted=True)
+
+    def test_site_is_closed(self):
+        self.assertEqual(self.call("GET", "/", raw=True)[0], 503)
+        self.assertEqual(self.call("GET", "/api/bootstrap", raw=True)[0], 503)
+        self.assertEqual(self.call("GET", "/healthz")[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
