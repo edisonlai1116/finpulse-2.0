@@ -34,6 +34,8 @@
 - Agent 只能透過 `fp/tools.py` 的閘道取得資料。新資料來源＝新工具，不要在情境裡直接讀資料。
 - 條件與樣板用 `fp/expr.py` 的受限語言，不要用 `eval`。
 - 任何設定變更都走 `fp/governance.py` 的變更單（風險分級、覆核、版本、稽核）。
+- AI 學習（`fp/learn.py`）只能「提建議」。要讓某類建議自動套用，必須先有驗證（重問舊問題＋題庫不退步）而且可撤回；會影響對客內容的（知識、文案、情境）一律由人決定。待審清單有每週上限，新增建議種類時要一起想清楚怎麼不增加審核量。
+- 版面要同時顧手機（820px 以下）：新頁面的格線用 `.grid`、表格放在 `.card` 裡，改完跑 `tests/e2e_mobile.py`。
 - 介面文字一律繁體中文、白話，不用工程術語。
 - CSS 類別不要用會互相覆蓋的單字母通用名（踩過：`.b`、`.m`、`.top`）。
 
@@ -41,8 +43,9 @@
 
 ```
 python -m unittest discover -s tests
-python server.py --db /tmp/fp_e2e.db --reset --port 8091 &
+FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習，測試結果才固定
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
+python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。

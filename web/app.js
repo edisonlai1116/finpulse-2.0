@@ -119,7 +119,7 @@ function genHtml(u) {
 }
 
 /* ============================== 後台：共用 ============================== */
-const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'],
+const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'],
   ['語意層', 'sem', '詞庫・本體・字典'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
   ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '權限'], ['治理', 'audit', '稽核紀錄'],
@@ -127,7 +127,7 @@ const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'arch', '系統�
 async function renderBack() {
   const seq = ++renderSeq;
   const m = await api('GET', '/api/metrics'); D.metrics = m;
-  const badge = {review: m.pending_changes, replies: m.pending_reviews, sem: m.unmatched, kb: m.kb_gaps};
+  const badge = {learn: m.learn_pending, review: m.pending_changes, replies: m.pending_reviews, sem: m.unmatched, kb: m.kb_gaps};
   let g = '';
   const groups = [...new Set(NAV.map(n => n[0]))];
   $('nav').innerHTML = `<select class="navsel" aria-label="選擇頁面" onchange="A.open(this.value)">${groups.map(gp => `<optgroup label="${gp}">${NAV.filter(n => n[0] === gp).map(n => `<option value="${n[1]}"${S.page === n[1] ? ' selected' : ''}>${n[2]}${badge[n[1]] ? '（' + badge[n[1]] + '）' : ''}</option>`).join('')}</optgroup>`).join('')}</select>` + NAV.map(n => (n[0] !== g ? `<div class="gp">${g = n[0]}</div>` : '') + `<button class="${S.page === n[1] ? 'on' : ''}" onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`).join('');
@@ -135,7 +135,10 @@ async function renderBack() {
   try { html = await P[S.page](); } catch (e) { html = `<div class="note r">${esc(e.message)}</div>`; }
   if (seq === renderSeq) $('main').innerHTML = html;
 }
+function llmChip() { const l = S.boot.llm || {source: 'rules'}, c = $('llmchip'); if (!c) return;
+  c.innerHTML = l.source === 'rules' ? '<i class="dot w"></i>模型：未連線' : `<i class="dot"></i>${l.source === 'local' ? '地端' : '金鑰'}：${esc(l.model)}`; }
 async function render() {
+  llmChip();
   $('front').classList.toggle('on', S.view === 'front'); $('back').classList.toggle('on', S.view === 'back');
   $('tabF').classList.toggle('on', S.view === 'front'); $('tabB').classList.toggle('on', S.view === 'back');
   if (S.view === 'front') { await loadFront(); renderFront(); } else await renderBack();
@@ -223,6 +226,47 @@ const bars = (rows, label, val, fmt) => { const mx = Math.max(1, ...rows.map(val
 
 /* ============================== 後台：各頁 ============================== */
 const P = {
+  async learn() {
+    const o = await api('GET', '/api/learn'), st = o.settings, r = me().role, canRun = ['data', 'pm', 'manager'].includes(r);
+    const conf = c => `<span class="tag ${c === '高' ? 'ok' : c === '中' ? 'g' : ''}">信心${c}</span>`;
+    const src = s => `<span class="tag ${s === '模型判斷' ? 'p' : ''}">${esc(s)}</span>`;
+    const proof = e => { const rp = e.replay, ev = e.eval; if (!rp) return '';
+      return `<div class="sgv"><b>驗證</b>重問 ${rp.tried} 種含這個詞的問法：<b class="navy">${rp.changed} 種回答會改變</b>${rp.worse ? `、<b style="color:var(--bad)">${rp.worse} 種變差</b>` : '、沒有變差'}；題庫 ${ev.before} → ${ev.after}／${ev.total}${ev.regressions.length ? `，<b style="color:var(--bad)">退步 ${ev.regressions.join('、')}</b>` : '，沒有退步'}${ev.gains.length ? `，多通過 ${ev.gains.join('、')}` : ''}</div>
+        ${rp.example ? `<details class="sgd"><summary>看套用前後的回答（${esc(rp.example.question)}）</summary><div class="mut sm">套用前</div><div class="diff">${esc(rp.example.before)}</div><div class="mut sm">套用後</div><div class="diff" style="background:var(--goldbg)">${esc(rp.example.after)}</div></details>` : ''}`; };
+    const card = s => { const e = s.evidence, p = s.payload; let body = '', btn = '';
+      if (s.kind === 'glossary') {
+        body = `<div class="sgv"><b>依據</b>出現 ${e.count} 次，例：「${esc(e.sample)}」${e.reason ? `；${esc(e.reason)}` : ''}</div>${proof(e)}`;
+        btn = p.concept ? `<button class="b ok" onclick="A.learnDecide(${s.id},'accept')">採用</button>` : `<select class="f" id="lc_${s.id}" style="width:auto;max-width:200px"><option value="">選擇概念…</option>${o.concepts.map(c => `<option value="${c.id}">${esc(c.name)}（${esc(c.kind)}）</option>`).join('')}</select><button class="b ok" onclick="A.learnDecide(${s.id},'accept',$('lc_${s.id}').value)">歸入</button>`;
+      } else if (s.kind === 'note') {
+        body = `<div class="sgv"><b>客戶的問法</b>${e.questions.map(q => `「${esc(q.q)}」${q.n > 1 ? '×' + q.n : ''}`).join('、')}</div>${e.related ? `<div class="sgv"><b>最接近</b>${esc(e.related)}（不足以回答）</div>` : ''}<div class="sgv mut">AI 只整理問法、不寫答案。採用後建立一篇草稿，內容由業務補上並經覆核才會被引用。</div>`;
+        btn = `<button class="b ok" onclick="A.learnDecide(${s.id},'accept')">建立草稿，我來補</button>`;
+      } else {
+        body = `<div class="sgv"><b>被按 👎 的對話</b></div>${e.questions.map(q => `<div class="sgv">問：${esc(q.q)}<br><span class="mut">答：${esc(q.a)}</span></div>`).join('')}`;
+        btn = `<button class="b l" onclick="A.open('replies')">到回覆審核</button><button class="b ok" onclick="A.learnDecide(${s.id},'accept')">已檢視</button>`;
+      }
+      return `<div class="card dt sg"><div class="h2"><span class="tag n">${esc(s.kind_name)}</span><span>${esc(s.title)}</span><span class="r">${conf(s.confidence)}${src(s.source)}</span></div>${body}<div class="syn">${btn}<button class="b bad" onclick="A.learnDecide(${s.id},'reject')">不採用</button></div></div>`; };
+    const lr = o.last_run;
+    return `${head('AI 優化建議', '平台從客戶實際問的問題自己學：聽不懂的詞、答不出來的問題、被按 👎 的回覆，整理成建議。有把握的自動套用，其餘每週只挑最重要的幾件請人看', `<button class="b g" ${canRun && !o.running ? '' : 'disabled'} onclick="A.learnRun()">${o.running ? '學習中…' : '立即學習一次'}</button>`)}
+      <div class="grid" style="grid-template-columns:repeat(4,1fr)">
+        <div class="card kpi"><b>${o.auto_this_week}</b><span>本週自動套用</span><i>累計 ${o.auto.length} 件，可撤回</i></div>
+        <div class="card kpi"><b>${o.queue.length}</b><span>等您審核</span><i>每週上限 ${st.review_cap} 件，本週已審 ${o.reviewed_this_week}</i></div>
+        <div class="card kpi"><b>${o.backlog}</b><span>排隊中（不用現在看）</span><i>${o.skipped ? `另有 ${o.skipped} 件模型判斷無關，已略過` : '依影響力排序，下週遞補'}</i></div>
+        <div class="card kpi"><b>${o.fixed}</b><span>套用後回答改善的問法</span><i>來自 ${o.applied} 件已套用的詞庫建議</i></div></div>
+      <div class="note b">怎麼學：<b>①</b> 對話留下訊號（目前 ${o.signals.unmatched} 個聽不懂的詞、${o.signals.gaps} 個知識缺口）→ <b>②</b> ${S.boot.llm.source === 'rules' ? '用對照表與字面比對提出建議（連上模型後改由模型判斷）' : `由 ${esc(S.boot.llm.model)} 判斷並提出建議`} → <b>③</b> 把過去的問題重問一次、再跑一次題庫，確認有改善且沒有退步 → <b>④</b> 有把握的自動套用，其餘進入下方清單 → <b>⑤</b> 生效後的問法加進題庫，之後任何改動都會檢查它。${lr ? `<br>上次學習：${lr.at.slice(5, 16)}（${esc(lr.by)}）・新建議 ${lr.summary.new}、自動套用 ${lr.summary.auto}${lr.summary.model ? `・模型 ${esc(lr.summary.model)}，呼叫 ${lr.summary.model_calls} 次${lr.summary.model_errors ? `，失敗 ${lr.summary.model_errors} 次（${esc(lr.summary.model_error || '')}），已改用規則比對` : ''}` : '・未使用模型'}` : '<br>還沒有學習過。'}</div>
+      <div class="h2">等您審核<small>${o.queue.length ? `依影響力排序，共 ${o.queue.length} 件` : ''}</small></div>
+      ${o.queue.map(card).join('') || `<div class="card dt mut">${o.pending ? `本週的審核額度（${st.review_cap} 件）已經用完，還有 ${o.backlog} 件排隊，下週一遞補。` : '目前沒有需要審核的建議。到「對話體驗」多問幾個平台聽不懂的詞或答不出來的問題，再按「立即學習一次」。'}</div>`}
+      <div class="h2" style="margin-top:4px">已自動套用<small>不用審；覺得不對可以撤回，撤回後不會再提</small></div>
+      <div class="card"><table><tr><th>時間</th><th>建議</th><th>依據</th><th>驗證</th><th></th></tr>${o.auto.map(s => `<tr><td class="mut" style="white-space:nowrap">${(s.decided_at || '').slice(5, 16)}</td><td><b>${esc(s.title)}</b></td><td class="mut sm">出現 ${s.evidence.count} 次・${esc(s.source)}</td><td class="mut sm">${s.evidence.replay ? `${s.evidence.replay.changed}／${s.evidence.replay.tried} 種問法回答改變；題庫 ${s.evidence.eval.after}／${s.evidence.eval.total}` : ''}</td><td><button class="b bad s" onclick="A.learnDecide(${s.id},'revert')">撤回</button></td></tr>`).join('') || '<tr><td colspan="5" class="mut">還沒有自動套用的建議。</td></tr>'}</table></div>
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="card dt"><div class="h2">學習規則<small>修改需主管覆核</small></div>
+          <div class="fr"><label>自動學習</label><div class="kv2"><span class="sw${st.enabled ? ' on' : ''}" id="ls_en" onclick="this.classList.toggle('on')"></span><span class="mut sm">每累積</span><input type="number" id="ls_n" value="${st.every_n}" min="5" max="500" style="width:72px"><span class="mut sm">則新對話學一輪</span></div></div>
+          <div class="fr"><label>成為建議</label><div class="kv2"><span class="mut sm">同一件事至少出現</span><input type="number" id="ls_min" value="${st.min_count}" min="1" max="50" style="width:72px"><span class="mut sm">次</span></div></div>
+          <div class="fr"><label>自動套用</label><div class="kv2"><span class="sw${st.auto_apply ? ' on' : ''}" id="ls_auto" onclick="this.classList.toggle('on')"></span><span class="mut sm">出現滿</span><input type="number" id="ls_amin" value="${st.auto_min_count}" min="1" max="100" style="width:72px"><span class="mut sm">次、信心高、驗證通過（只限詞庫）</span></div></div>
+          <div class="fr"><label>每週審核上限</label><div class="kv2"><input type="number" id="ls_cap" value="${st.review_cap}" min="0" max="100" style="width:72px"><span class="mut sm">件；超過的排隊，不會一次全丟給人</span></div></div>
+          <div class="syn"><button class="b" ${r === 'data' ? '' : 'disabled'} onclick="A.learnSet()">儲存（送主管覆核）</button>${r === 'data' ? '' : '<span class="mut sm">由數據團隊修改</span>'}</div></div>
+        <div class="card dt"><div class="h2">最近處理的建議</div>${o.done.map(s => `<div class="sgv">${stTag(s.status)} ${esc(s.title)} <span class="mut sm">${esc(s.decided_by || '')}・${(s.decided_at || '').slice(5, 16)}</span></div>`).join('') || '<div class="mut">還沒有。</div>'}
+          <div class="note" style="margin-top:6px">AI 不會自己改的東西：知識內容（只建草稿）、商品與活動、推薦文案、情境、護欄。這些仍由業務修改並走原本的覆核。</div></div></div>`;
+  },
   async dash() {
     const m = D.metrics, ev = m.last_eval;
     return head('總覽與監控', '營運指標全部由對話、事件與覆核紀錄即時算出', `<button class="b l" onclick="A.simulate()">產生 60 則模擬流量</button><button class="b l" onclick="A.exportCfg()">匯出設定（JSON）</button>`)
@@ -317,8 +361,8 @@ const P = {
 
   async models() {
     await need('models', 'settings');
-    const mr = byId('settings', 'model_routes'), L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, can = me().role === 'data';
-    S.boot.llm = L.active;
+    const mr = byId('settings', 'model_routes'), L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, can = true;
+    S.boot.llm = L.active; llmChip();
     const act = L.active.source === 'rules' ? '<span class="tag g">規則草稿（尚未連上模型）</span>' : `<span class="tag ok">${esc(L.active.label)}</span> <b class="navy">${esc(L.active.model)}</b>`;
     const conn = `<div class="card dt" style="border-color:var(--gold)"><div class="h2">模型連線<small>回覆生成實際呼叫哪個模型</small><span class="r">目前使用　${act}</span></div>
       <div class="fr"><label>使用順序</label><div><select class="f" id="lm_mode">${Object.entries(L.modes).map(([k, v]) => `<option value="${k}"${L.mode === k ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></div></div>
@@ -640,10 +684,34 @@ const A = {
       : `<div class="note r">知識庫沒有夠相關的內容，Agent 會回答「沒有把握」並記成知識缺口。${r.nearest ? '最接近的是《' + esc(r.nearest.title) + '》〈' + esc(r.nearest.heading) + '〉，但涵蓋不足。' : ''}可以補一篇筆記，或在相關筆記加上別名、小標。</div>`; }); },
   kbNew(q) { S.tab.kbnew = q; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
   async kbGap(q, status) { await guard(async () => { await api('POST', '/api/kb/gaps', {question: q, status}); await renderBack(); }); },
+  async llmQuick(msg) { await guard(async () => { const L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, a = L.active; S.boot.llm = a; llmChip();
+    const now = a.source === 'cloud' ? `<span class="tag ok">金鑰模型</span> <b class="navy">${esc(a.model)}</b>` : a.source === 'local' ? `<span class="tag ok">地端模型</span> <b class="navy">${esc(a.model)}</b>` : '<span class="tag g">規則草稿</span> 尚未連上任何模型';
+    drawer(closeBtn('模型連線') + `<div class="g"><b>目前回覆使用</b>${now}</div>${msg || ''}
+      <div class="g"><b>① 有金鑰：填公司的端點</b><div class="mut sm" style="margin-bottom:6px">LiteLLM、OpenAI 或任何 OpenAI 相容端點。填了就優先用這個模型。</div>
+        <div class="fr"><label>Base URL</label><input type="text" id="lq_url" value="${esc(c.base_url)}" placeholder="https://litellm.公司網域/v1" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+        <div class="fr"><label>金鑰</label><input type="password" id="lq_key" autocomplete="off" placeholder="${c.has_key ? (c.key_hint === '已輸入' ? '已輸入' : '已輸入（' + esc(c.key_hint) + '）') + '，留空表示不變' : 'sk-…'}" ${L.can_enter_key ? '' : 'disabled'}></div>
+        <div class="fr"><label>模型名稱</label><div class="kv2"><input type="text" id="lq_model" list="lq_list" value="${esc(c.model)}" placeholder="LiteLLM 上設定的模型名稱" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1;width:auto"><datalist id="lq_list"></datalist><button class="b l s" onclick="A.llmModels()">讀取清單</button></div></div>
+        <label class="chk" style="margin:6px 0"><input type="checkbox" id="lq_rem" ${c.remember ? 'checked' : ''}> 記在伺服器上（重新啟動後不用再輸入）</label>
+        <div class="syn"><button class="b g" onclick="A.llmQuickSave()">儲存並測試</button>${c.has_key ? '<button class="b l" onclick="A.llmQuickSave(true)">清除金鑰</button>' : ''}</div>
+        ${L.can_enter_key ? '' : '<div class="note r" style="margin-top:6px">目前的連線方式不能輸入金鑰：請用 HTTPS 並先以存取密碼登入，或在執行伺服器的那台電腦上開啟。</div>'}</div>
+      <div class="g"><b>② 沒有金鑰：自動用免費的地端模型</b>${lo.reachable ? `<span class="tag ok">已連上</span> ${esc(lo.model)}` : `<span class="tag">這台主機上沒有偵測到</span><div class="mut sm">在執行平台的那台電腦安裝 Ollama 並下載模型（<span class="mono">ollama pull ${esc(lo.model)}</span>），平台會自動使用。<b style="display:inline;color:#A3621A">雲端示範站（Render）的主機跑不動地端模型</b>，所以線上版沒填金鑰時是第 ③ 種。</div>`}</div>
+      <div class="g"><b>③ 都沒有：規則草稿</b><div class="mut sm">平台照樣回答，內容由情境、知識庫與規則組成，只是語氣沒有經過模型潤飾。</div></div>
+      <div class="note b">金鑰只放在伺服器記憶體，不進設定庫、稽核紀錄與匯出檔，也不會顯示回畫面。進階設定（Azure OpenAI、逾時、地端網址）在「管理平台 → 模型」。</div>`); }); },
+  async llmModels() { await guard(async () => { const r = await api('POST', '/api/llm/models', {base_url: $('lq_url').value, api_key: $('lq_key').value});
+    $('lq_list').innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join(''); if (!$('lq_model').value && r.models.length) $('lq_model').value = r.models[0];
+    toast(r.models.length ? `✓ 端點有 ${r.models.length} 個模型，點「模型名稱」可以選` : '端點沒有回報任何模型', r.models.length ? '' : 'w'); }); },
+  async llmQuickSave(clear) { await guard(async () => { const body = {mode: 'auto', remember: $('lq_rem').checked, cloud: {kind: 'openai_compat', base_url: $('lq_url').value, model: $('lq_model').value}};
+    if (clear) body.clear_key = true; else if ($('lq_key').value) body.api_key = $('lq_key').value;
+    const L = await api('PUT', '/api/llm', body); S.boot.llm = L.active; llmChip();
+    if (L.active.source === 'rules') return A.llmQuick('<div class="note">已儲存。目前沒有可用的模型，回覆使用規則草稿。</div>');
+    await A.llmQuick('<div class="note b">已儲存，正在測試連線…</div>');
+    const r = await api('POST', '/api/llm/test', {});
+    await A.llmQuick(r.ok ? `<div class="note b">✓ 連線成功：${esc(r.label)} ${esc(r.model)}，回應 ${(r.ms / 1000).toFixed(1)} 秒，試改寫 ${r.accepted}／${r.total} 段通過檢查。之後的對話就用這個模型。</div>` : `<div class="note r">已儲存，但測試沒有成功：${esc(r.error)}<br>對話會先退回規則草稿，不會出錯。請檢查網址、金鑰與模型名稱。</div>`);
+    if (S.view === 'back' && S.page === 'models') await renderBack(); }); },
   async llmSave(clear) { await guard(async () => { const body = {mode: $('lm_mode').value, timeout: +$('lm_to').value, mask_name: $('lm_mask').checked, remember: $('lm_rem').checked,
       cloud: {kind: $('lm_kind').value, base_url: $('lm_url').value, model: $('lm_model').value}, local: {base_url: $('lm_lurl').value, model: $('lm_lmodel').value}};
     if (clear) body.clear_key = true; else if ($('lm_key').value) body.api_key = $('lm_key').value;
-    const L = await api('PUT', '/api/llm', body); S.boot.llm = L.active;
+    const L = await api('PUT', '/api/llm', body); S.boot.llm = L.active; llmChip();
     toast(L.active.source === 'rules' ? '已儲存。目前沒有可用的模型，回覆使用規則草稿' : `✓ 已儲存。回覆生成改用 ${L.active.label} ${L.active.model}`, L.active.source === 'rules' ? 'w' : ''); await renderBack(); }); },
   async llmTest() { await guard(async () => { drawer(closeBtn('測試連線') + '<div class="mut">正在呼叫模型…（地端模型第一次載入可能要等幾十秒）</div>'); const r = await api('POST', '/api/llm/test', {});
     drawer(closeBtn('測試連線') + (r.ok ? `<div class="grid" style="grid-template-columns:1fr 1fr 1fr"><div class="card kpi"><b style="font-size:17px;line-height:32px">${esc(r.model)}</b><span>${esc(r.label)}</span></div><div class="card kpi"><b>${(r.ms / 1000).toFixed(1)}s</b><span>回應時間${r.tokens != null ? '・' + r.tokens + ' tokens' : ''}</span></div><div class="card kpi"><b style="color:${r.accepted === r.total ? 'var(--ok)' : 'var(--bad)'}">${r.accepted}／${r.total}</b><span>改寫通過檢查</span></div></div>
@@ -656,6 +724,15 @@ const A = {
       <div class="mut sm">這次評測不會覆蓋「評測題庫」頁的基準結果。題庫檢查的是答案裡的關鍵事實；模型改寫若把關鍵用語換掉，該題會算未通過。</div>
       ${r.rows.map(x => `<div class="g"><b>${x.ok ? '<span class="tag ok">通過</span>' : '<span class="tag bad">未通過</span>'}　${esc(x.question)}</b>${x.why ? `<div class="sm" style="color:var(--bad)">${esc(x.why)}</div>` : ''}<div class="diff">${esc(x.reply)}</div></div>`).join('')}`); }); },
   async routeSave() { const mr = JSON.parse(JSON.stringify(byId('settings', 'model_routes'))); Object.keys(mr.routes).forEach(t => mr.routes[t] = $('rt_' + t).value); mr.temperature = +$('rt_temp').value; await saveDoc('settings', 'model_routes', mr); },
+  async learnRun() { await guard(async () => { toast('學習中…', 'w'); const o = await api('POST', '/api/learn/run', {}); const x = o.ran;
+    toast(`✓ 學完了：新建議 ${x.new} 件、自動套用 ${x.auto} 件${x.skipped ? `、略過 ${x.skipped} 件` : ''}${x.model_errors ? '（模型呼叫失敗，已改用規則比對）' : ''}`, x.model_errors ? 'w' : ''); await renderBack(); }); },
+  async learnDecide(id, action, concept) { await guard(async () => { if (action === 'accept' && concept === '') return toast('請先選擇要歸入的概念', 'w');
+    const s = await api('POST', `/api/learn/${id}/${action}`, {concept: concept || undefined});
+    if (action === 'accept' && s.kind === 'note') { toast('✓ 已建立草稿，請補上回答與來源後送出覆核'); S.sel.notes = s.payload.note_id; return A.open('kb'); }
+    toast(action === 'accept' ? (s.kind === 'glossary' ? `✓ 已採用，所有 Agent 立即認得「${s.payload.term}」${s.payload.test_id ? '，並加進題庫' : ''}` : '✓ 已標記為檢視過') : action === 'revert' ? '已撤回，之後不會再提出這一件' : '已標記不採用，之後不會再提出這一件', action === 'accept' ? '' : 'w');
+    await renderBack(); }); },
+  async learnSet() { const o = await api('GET', '/api/learn'); await saveDoc('settings', 'learning', Object.assign({}, o.settings, {id: 'learning', enabled: $('ls_en').classList.contains('on'), auto_apply: $('ls_auto').classList.contains('on'),
+    every_n: +$('ls_n').value || 20, min_count: +$('ls_min').value || 2, auto_min_count: +$('ls_amin').value || 3, review_cap: Math.max(0, +$('ls_cap').value || 0)})); },
   async paramSave() { const b = JSON.parse(JSON.stringify(byId('settings', 'business'))); b.params.aum_hi = +$('p_aum').value; b.params.big_txn = +$('p_big').value; await saveDoc('settings', 'business', b); },
   async mapTerm(term, concept) { await guard(async () => { await api('POST', '/api/unmatched/map', {term, concept}); toast(`✓ 已歸入「${term}」，所有 Agent 立即認得`); await renderBack(); }); },
   async ignoreTerm(term) { await guard(async () => { await api('POST', '/api/unmatched/ignore', {term}); await renderBack(); }); },
@@ -687,7 +764,7 @@ const A = {
     <div class="g"><b>2　知識庫：答得準、答不出來就說不知道</b>選陳小姐問 <code>幣倍卡機場貴賓室可以用幾次</code>（她沒有幣倍卡，答案來自知識庫並附來源）。再問 <code>房貸利率現在多少</code>：知識庫沒有，Agent 不硬答，問題進入「知識庫」的知識缺口。</div>
     <div class="g"><b>3　業務自己維護知識</b>身分：陳專員。「知識庫」用「試問」看會引用哪一段；改一篇筆記或按「寫一篇」→ 送出覆核 → 黃經理核准 → 再問一次。也可以用 Obsidian 開啟 knowledge 資料夾編輯，再按「從資料夾同步」。</div>
     <div class="g"><b>4　後台一改，答案跟著變（含覆核）</b>「活動」把幣倍卡精選通路加碼截止日改 12/5 → 送出覆核 → 黃經理在「覆核與版本」先按「影響評估」再核准 → 回前台再問東京。<span class="mut sm">（示範完可在「版本紀錄」復原。）</span></div>
-    <div class="g"><b>5　越用越準</b>問 <code>上個月熊貓花多少</code> → 「詞庫・本體・字典」把「熊貓」歸入外送平台 → 再問一次。「評測題庫」重跑，全數通過。</div>
+    <div class="g"><b>5　越用越準（平台自己學）</b>問兩三次 <code>上個月熊貓花多少</code> → 「AI 優化建議」按「立即學習一次」→ 平台提出「把熊貓歸入外送平台」並附上套用前後的回答；次數夠、驗證通過會自動套用，否則按「採用」→ 再問一次。答不出來的問題（例如房貸利率）會整理成知識缺口，請業務補。</div>
     <div class="g"><b>6　因人而異的推薦</b>切換陳小姐、王先生，首頁推薦不同。「推薦與文案」看為什麼推、為什麼不推。「客戶 360」關掉行銷同意再看。</div>
     <div class="g"><b>7　上架新 Agent，不改程式</b>李分析師在「Agent 管理」把外匯 Agent 改成已上架 → 黃經理核准 → 前台問 <code>可以換日圓嗎</code>。</div>
     <div class="g"><b>8　接模型</b>李分析師在「模型」輸入端點與金鑰，或在這台電腦啟動地端模型（平台自動偵測）→「測試連線」→ 回前台問同一題，執行軌跡第 7 步會顯示實際呼叫與改寫檢查結果。</div>

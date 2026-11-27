@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, customer_id TEXT, chann
 CREATE TABLE IF NOT EXISTS unmatched(term TEXT PRIMARY KEY, sample TEXT, customer TEXT, count INTEGER, at TEXT);
 CREATE TABLE IF NOT EXISTS population(id TEXT PRIMARY KEY, name TEXT, age INTEGER, archetype TEXT, tier TEXT, segment TEXT, aum INTEGER, cards TEXT, personas TEXT, offer TEXT, consent INTEGER);
 CREATE TABLE IF NOT EXISTS kb_gaps(question TEXT PRIMARY KEY, customer TEXT, channel TEXT, nearest TEXT, count INTEGER, at TEXT, status TEXT);
+CREATE TABLE IF NOT EXISTS suggestions(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, key TEXT UNIQUE, title TEXT, payload TEXT, evidence TEXT,
+  score REAL, confidence TEXT, source TEXT, status TEXT, at TEXT, decided_by TEXT, decided_at TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS learn_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, conv_max INTEGER, summary TEXT);
 CREATE TABLE IF NOT EXISTS evalruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, rows TEXT);
 """
 
@@ -63,7 +66,7 @@ class Store:
     def reset(self, config, wipe=True):
         """載入初始設定。wipe=True 會清掉所有營運資料（對話、變更、稽核）。"""
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

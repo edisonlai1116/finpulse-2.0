@@ -292,6 +292,48 @@ async def main():
         await settle()
         print("評測：先", before, "→ 後", await pg.inner_text(".kpi b >> nth=0"))
 
+        # 10 上方「模型」按鈕：填公司端點（LiteLLM 式）的 Base URL 與金鑰 → 讀模型清單 → 儲存並測試
+        gw, gseen = fake_llm.make(key="sk-team", model="gpt-team", strict=True, learn={"首爾": "R_KR"})
+        await pg.click("#llmchip")
+        await pg.wait_for_selector("#lq_url")
+        await pg.fill("#lq_url", f"http://127.0.0.1:{gw.server_address[1]}")
+        await pg.fill("#lq_key", "sk-team")
+        await pg.click("#drawer button:has-text('讀取清單')")
+        await pg.wait_for_function("document.getElementById('lq_model').value === 'gpt-team'")
+        await pg.click("#drawer button:has-text('儲存並測試')")
+        await pg.wait_for_function("document.getElementById('drawer').innerText.includes('連線成功')")
+        assert "金鑰：gpt-team" in await pg.inner_text("#llmchip")
+        assert "sk-team" not in await pg.content()
+        await shot("llm_quick")
+        await pg.click("#drawer >> text=關閉")
+
+        # 11 AI 學習閉環：聽不懂的詞 → 建議 → 驗證 → 自動套用；答不出來的問題 → 併成一件 → 建草稿
+        await user("u_pm")
+        await pg.evaluate("S.cust='C001';S.chan='cust';S.msgs=[];S.sid=null;A.view('front')")
+        await settle()
+        for _ in range(3):
+            t = await ask("下個月去首爾刷哪張卡")
+        assert "還不確定是哪個地區" in t, t
+        for q in ("房貸利率現在多少", "房貸利率多少"):
+            await ask(q)
+        await open_("learn")
+        await pg.click("button:has-text('立即學習一次')")
+        await pg.wait_for_function("document.getElementById('toast').innerText.includes('學完了')")
+        await settle()
+        m = await pg.inner_text("#main")
+        assert "把「首爾」歸入〈韓國海外消費〉" in m and "模型判斷" in m and "知識缺口" in m, m
+        await shot("learn")
+        await pg.evaluate("S.msgs=[];S.sid=null;A.view('front')")
+        await settle()
+        t = await ask("下個月去首爾刷哪張卡")
+        assert "韓國" in t and "還不確定是哪個地區" not in t, t
+        await open_("learn")
+        await pg.click("button:has-text('建立草稿，我來補')")
+        await settle()
+        assert "（待補）" in await pg.input_value("#f_text") or "待補" in await pg.inner_text("#main")
+        await shot("learn_draft")
+        gw.shutdown()
+
         await b.close()
         assert not errs, errs
         print("E2E 全部通過")

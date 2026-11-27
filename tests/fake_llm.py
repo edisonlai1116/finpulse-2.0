@@ -13,7 +13,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-def make(port=0, mode="good", key="", model="gemma4:e4b"):
+def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=False):
+    learn = learn or {}  # 學習建議用：{新詞: 概念代號}；沒列到的詞回 none
     seen = {"calls": 0, "auth": [], "bodies": []}
 
     class H(BaseHTTPRequestHandler):
@@ -29,16 +30,29 @@ def make(port=0, mode="good", key="", model="gemma4:e4b"):
             self.wfile.write(data)
 
         def do_GET(self):
+            if strict and not self.path.startswith("/v1/"):
+                return self._send(404, {})
+            if key and key not in (self.headers.get("Authorization") or ""):
+                return self._send(401, {"error": {"message": "invalid api key"}})
             self._send(200, {"data": [{"id": model}]}) if self.path.endswith("/models") else self._send(404, {})
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            if strict and not self.path.startswith("/v1/"):  # 像 LiteLLM／OpenAI：少了 /v1 就是 404
+                return self._send(404, {"error": "not found"})
             seen["calls"] += 1
             seen["auth"].append(self.headers.get("Authorization") or self.headers.get("api-key") or "")
             seen["bodies"].append(body)
             if key and key not in seen["auth"][-1]:
                 return self._send(401, {"error": {"message": "invalid api key"}})
             user = body["messages"][-1]["content"]
+            system = body["messages"][0]["content"]
+            if "語意層維護助手" in system:  # 新詞歸類
+                term = re.search(r"新詞：(.+)", user).group(1).strip()
+                ans = json.dumps({"concept": learn.get(term, "none"), "confidence": 0.9, "reason": "假模型"}, ensure_ascii=False)
+                return self._send(200, {"choices": [{"message": {"role": "assistant", "content": "好的。" + ans}}], "usage": {"total_tokens": 40}})
+            if "知識庫的編輯助手" in system:  # 替知識缺口取標題
+                return self._send(200, {"choices": [{"message": {"role": "assistant", "content": json.dumps({"title": "房貸利率"}, ensure_ascii=False)}}], "usage": {"total_tokens": 20}})
             if "問題：" in user and "資料：" in user:  # 知識問答：照抄資料的前兩行（bad 模式偷加一個數字）
                 src = [l for l in user.split("問題：")[0].split("\n") if l.strip() and not l.startswith(("資料", "《"))][:2]
                 ans = "根據資料：" + "".join(src) + ("另外年利率 9.99%。" if mode == "bad" else "")

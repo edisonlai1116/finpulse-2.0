@@ -24,7 +24,7 @@ DEFAULT_LOCAL_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_LOCAL_MODEL = "gemma4:e4b"
 DEFAULT_AZURE_API_VERSION = "2024-10-21"
 MODES = {"auto": "自動（有金鑰用端點，否則地端模型，再否則規則草稿）", "cloud": "只用雲端或行內端點", "local": "只用地端模型", "off": "不使用模型（規則草稿）"}
-KINDS = {"openai_compat": "OpenAI 相容端點", "azure_openai": "Azure OpenAI"}
+KINDS = {"openai_compat": "OpenAI 相容端點（LiteLLM、OpenAI、vLLM 等）", "azure_openai": "Azure OpenAI"}
 NAME_TOKEN = "〔客戶〕"
 # 只存在於簡體的常用字；地端小模型偶爾會輸出簡體，出現就退回草稿
 SIMPLIFIED = set("们这为国时来说对过还没问额费账户录积兑汇请询银贷优档级约馈笔张圆购网单实际应缴减预订机场贵宾记语气务转办边里费")
@@ -46,9 +46,9 @@ class Provider:
     def __init__(self, source, kind, base_url, model, key="", api_version="", timeout=30):
         self.source, self.kind, self.base_url, self.model = source, kind, base_url.rstrip("/"), model
         self.key, self.api_version, self.timeout = key, api_version, timeout
-        self.label = "地端模型" if source == "local" else KINDS.get(kind, kind)
+        self.label = "地端模型" if source == "local" else KINDS.get(kind, kind).split("（")[0]
 
-    def _request(self, body):
+    def _request(self, body, _retry=False):
         if self.kind == "azure_openai":
             url = f"{self.base_url}/openai/deployments/{self.model}/chat/completions?api-version={self.api_version or DEFAULT_AZURE_API_VERSION}"
             headers = {"api-key": self.key}
@@ -62,6 +62,9 @@ class Provider:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
+            if e.code == 404 and self.kind != "azure_openai" and not self.base_url.endswith("/v1") and not _retry:
+                self.base_url += "/v1"  # 網址少填 /v1（LiteLLM、OpenAI 都常見）：補上再試一次
+                return self._request(body, _retry=True)
             raise LLMError(f"模型回應 HTTP {e.code}：{self._redact(detail)}")
         except (urllib.error.URLError, OSError) as e:
             raise LLMError(f"連不到模型（{self._redact(str(getattr(e, 'reason', e)))}）")
@@ -70,6 +73,25 @@ class Provider:
 
     def _redact(self, s):
         return s.replace(self.key, "***") if self.key else s
+
+    def models(self):
+        """端點提供哪些模型（OpenAI 相容的 GET /models）。LiteLLM 會回傳管理者設定的模型別名。"""
+        if self.kind == "azure_openai":
+            raise LLMError("Azure OpenAI 沒有模型清單，請直接填部署名稱")
+        last = None
+        for base in ([self.base_url] if self.base_url.endswith("/v1") else [self.base_url, self.base_url + "/v1"]):
+            req = urllib.request.Request(base + "/models", headers={"Authorization": f"Bearer {self.key}"} if self.key else {})
+            try:
+                with urllib.request.urlopen(req, timeout=min(self.timeout, 10)) as r:
+                    data = json.loads(r.read().decode("utf-8"))
+                return sorted({m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")})
+            except urllib.error.HTTPError as e:
+                last = LLMError(f"讀不到模型清單（HTTP {e.code}）：{self._redact(e.read().decode('utf-8', 'replace')[:200])}")
+            except (urllib.error.URLError, OSError) as e:
+                last = LLMError(f"連不到端點（{self._redact(str(getattr(e, 'reason', e)))}）")
+            except ValueError:
+                last = LLMError("端點回應不是合法的 JSON")
+        raise last
 
     def chat(self, messages, temperature=0.2):
         """回傳 (文字, {"ms", "tokens"})。tokens 讀不到時為 None。"""
@@ -201,6 +223,15 @@ class Connection:
             return Provider("cloud", c["kind"], c["base_url"], c["model"], self.key, c.get("api_version", ""), self.state["timeout"])
         return None
 
+    def list_models(self, body=None):
+        """用畫面上剛填的網址與金鑰（沒填金鑰就用已存的）去問端點有哪些模型。不改變任何設定。"""
+        body = body or {}
+        c = self.state["cloud"]
+        url = str(body.get("base_url") or c["base_url"] or "").strip()
+        if not re.match(r"^https?://[^\s/]+", url):
+            raise ValueError("請先填網址（http:// 或 https:// 開頭）")
+        return Provider("cloud", body.get("kind") or c["kind"], url, "", str(body.get("api_key") or "").strip() or self.key, timeout=self.state["timeout"]).models()
+
     def _local(self, force=False):
         ok, models = self.probe_local(force)
         if not ok:
@@ -322,6 +353,19 @@ def grounded(provider, system, tone, question, passages, temperature=0.2, banned
     rep = {"source": provider.source, "label": provider.label, "model": provider.model, "ms": use["ms"], "tokens": use["tokens"], "total": 1,
            "accepted": 0 if why else 1, "rejected": [{"no": 1, "why": why, "output": text}] if why else [], "grounded": True}
     return (None if why else text.strip()), rep
+
+
+def ask_json(provider, system, user, temperature=0.0):
+    """問模型一個要它回 JSON 的問題（學習建議用）。回傳 (dict, 用量)；回的不是 JSON 物件就丟 LLMError。"""
+    text, meta = provider.chat([{"role": "system", "content": system}, {"role": "user", "content": user}], temperature)
+    m = re.search(r"\{.*\}", text, flags=re.S)
+    try:
+        data = json.loads(m.group(0)) if m else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise LLMError("模型沒有照格式回覆（需要一行 JSON）")
+    return data, meta
 
 
 def merge(reports):

@@ -11,7 +11,7 @@ from playwright.async_api import async_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8092"
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
-PAGES = ["dash", "arch", "agents", "skills", "tools", "models", "sem", "kb", "products", "campaigns", "market", "c360", "personas", "reco",
+PAGES = ["dash", "learn", "arch", "agents", "skills", "tools", "models", "sem", "kb", "products", "campaigns", "market", "c360", "personas", "reco",
          "review", "replies", "guardrails", "roles", "audit", "evals", "logs"]
 
 
@@ -54,14 +54,19 @@ async def main():
             await pg.wait_for_timeout(700)
             assert await pg.locator("#main h1").count() == 1, name
             await no_sideways(name)
-            if name in ("dash", "kb", "c360", "models", "arch", "agents"):
+            if name in ("dash", "learn", "kb", "c360", "models", "arch", "agents"):
                 await shot(name)
         await pg.select_option(".navsel", "campaigns")
         await pg.wait_for_timeout(600)
         await pg.tap("#main tr.c >> nth=0")
         await pg.wait_for_timeout(900)
         assert await pg.is_visible("#f_end")
-        await pg.tap("button.tbtn")
+        await pg.tap("#llmchip")
+        await pg.wait_for_selector("#lq_url")
+        assert await pg.is_visible("#lq_key")
+        await shot("llm")
+        await pg.tap("#drawer >> text=關閉")
+        await pg.tap("button.tbtn.g")
         await pg.wait_for_timeout(300)
         box = await pg.locator("#drawer").bounding_box()
         assert box["width"] >= 388, box

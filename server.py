@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import __version__, auth, evals, governance, knowledge, llm, metrics, population, reco, runtime, seed, semantic, tools
+from fp import __version__, auth, evals, governance, knowledge, learn, llm, metrics, population, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -134,7 +134,10 @@ def chat(req):
     b = req.body
     if not (b.get("text") or "").strip():
         raise Http(400, "請輸入問題")
-    return runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True)
+    res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True)
+    if AUTOLEARN:
+        learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
+    return res
 
 
 @route("GET", "/api/home")
@@ -238,6 +241,36 @@ def review(req, cid):
 
 
 # ---------------------------------------------------------------- 語意層回流
+
+# ---------------------------------------------------------------- AI 學習（持續優化）
+
+@route("GET", "/api/learn")
+def learn_get(req):
+    return learn.overview(STORE)
+
+
+@route("POST", "/api/learn/run")
+def learn_run(req):
+    if req.user["role"] not in ("data", "pm", "manager"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能啟動 AI 學習")
+    if learn.STATE["running"]:
+        raise Http(409, "正在學習中，請稍候再看結果")
+    out = learn.run(STORE, by=req.user, use_model=req.body.get("use_model", True))
+    return dict(learn.overview(STORE), ran=out)
+
+
+@route("POST", "/api/learn/(\\d+)/(accept|reject|revert)")
+def learn_decide(req, sid, action):
+    if action == "accept":
+        s = learn.accept(STORE, req.user, sid, req.body.get("concept"))
+        if s["kind"] == "note":
+            _to_vault({"coll": "notes", "doc_id": s["payload"]["note_id"], "status": "已生效"})
+    elif action == "reject":
+        s = learn.reject(STORE, req.user, sid, req.body.get("note", ""))
+    else:
+        s = learn.revert(STORE, req.user, sid)
+    return s
+
 
 @route("GET", "/api/unmatched")
 def unmatched(req):
@@ -364,7 +397,7 @@ def arch(req):
             "llm": {"active": conn["active"], "cloud_url": conn["cloud"]["base_url"], "local_url": conn["local"]["base_url"], "local_ok": conn["local"]["reachable"],
                     "key": "已輸入" if conn["cloud"]["has_key"] else "未輸入", "key_file": bool(conn["cloud"]["remember"])},
             "config": {k: len(v) for k, v in cfg.items()},
-            "tables": {t: count(t) for t in ("population", "versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "evalruns")}}
+            "tables": {t: count(t) for t in ("population", "versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "suggestions", "learn_runs", "evalruns")}}
 
 
 # ---------------------------------------------------------------- 個人化
@@ -449,7 +482,7 @@ def llm_get(req):
 
 @route("PUT", "/api/llm")
 def llm_put(req):
-    _need_data(req, "設定模型連線")
+    # PoC：模型連線是環境設定，通過存取密碼的人都能設定，稽核會記下是誰改的。行內正式環境由 AI 閘道統一管理金鑰。
     if req.body.get("api_key") and not req.secret_ok:
         raise governance.Forbidden("金鑰只能在執行伺服器的這台電腦上輸入，或在已設定存取密碼的 HTTPS 環境輸入")
     try:
@@ -460,9 +493,18 @@ def llm_put(req):
     return dict(llm.CONN.public(probe=True), can_enter_key=req.secret_ok)
 
 
+@route("POST", "/api/llm/models")
+def llm_models(req):
+    if req.body.get("api_key") and not req.secret_ok:
+        raise governance.Forbidden("金鑰只能在執行伺服器的這台電腦上輸入，或在已設定存取密碼的 HTTPS 環境輸入")
+    try:
+        return {"models": llm.CONN.list_models(req.body)}
+    except (ValueError, llm.LLMError) as e:
+        raise governance.Invalid(str(e))
+
+
 @route("POST", "/api/llm/test")
 def llm_test(req):
-    _need_data(req, "測試模型連線")
     cfg = STORE.snapshot()
     res = llm.self_test(llm.CONN, cfg["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg))
     STORE.audit(req.user, "測試模型連線", res.get("model", ""), "成功" if res.get("ok") else res.get("error", ""))
@@ -476,13 +518,15 @@ def evals_last(req):
 
 @route("GET", "/api/metrics")
 def metrics_get(req):
-    return metrics.summary(STORE)
+    return dict(metrics.summary(STORE), learn_pending=learn.pending_count(STORE))
 
 
 @route("POST", "/api/simulate")
 def simulate(req):
     n = max(1, min(300, int(req.body.get("n", 60))))
     made = metrics.simulate(STORE, n, seed=int(req.body.get("seed", 7)))
+    if AUTOLEARN:
+        learn.run_async(STORE)
     STORE.audit(req.user, "產生模擬流量", f"{made} 則")
     return {"made": made}
 
@@ -651,6 +695,9 @@ def make_store(path, reset=False):
     return STORE
 
 
+AUTOLEARN = os.environ.get("FP_AUTOLEARN", "1") != "0"  # 設 0 可關掉背景自動學習（自動化測試用）；手動「立即學習」不受影響
+
+
 def main():
     ap = argparse.ArgumentParser(description="FinPulse Agent Platform")
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8080)))
@@ -668,6 +715,8 @@ def main():
     make_store(a.db, a.reset)
     if a.simulate:
         metrics.simulate(STORE, a.simulate)
+        if AUTOLEARN:
+            learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
     population.index_async(STORE)  # 背景建立一萬位模擬客戶的索引（約數秒），不擋住啟動
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}"

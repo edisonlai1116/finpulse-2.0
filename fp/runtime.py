@@ -332,7 +332,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         if kb_gap is not None and not simulated:
             near = f"《{kb_gap['title']}》〈{kb_gap['heading']}〉" if kb_gap else ""
             if store.q("SELECT 1 FROM kb_gaps WHERE question=?", (safe_text,)):
-                store.x("UPDATE kb_gaps SET count=count+1, at=?, status='待處理' WHERE question=?", (now(), safe_text))
+                store.x("UPDATE kb_gaps SET count=count+1, at=?, status=CASE WHEN status='已建草稿' THEN status ELSE '待處理' END WHERE question=?", (now(), safe_text))  # 已有人接手補內容的不重開
             else:
                 store.x("INSERT INTO kb_gaps VALUES(?,?,?,?,?,?,?)", (safe_text, customer["name"], channel, near, 1, now(), "待處理"))
         for w in unknown:

@@ -28,6 +28,8 @@ SETTINGS = [
      "blocked_reply": "這個要求我無法處理。我可以協助您查詢信用卡的帳單、額度、回饋、活動或權益。"},
     {"id": "model_routes", "routes": {"意圖判斷": "S", "語意比對": "E", "回覆生成": "L", "合規檢核": "G", "備援": "H"}, "temperature": 0.2, "max_tokens": 400},
     {"id": "governance", "review_sample_rate": 0.1, "four_eyes": True},
+    # AI 學習：enabled 開關；min_count 出現幾次才成為建議；auto_apply＋auto_min_count 自動套用的條件；review_cap 每週最多請人審幾件；every_n 每幾則對話學一輪
+    {"id": "learning", "enabled": True, "auto_apply": True, "auto_min_count": 3, "min_count": 2, "review_cap": 10, "every_n": 20},
 ]
 
 CHANNELS = [

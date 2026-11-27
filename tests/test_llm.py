@@ -149,6 +149,22 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class LlmApiTest(Api):
+    def test_litellm_style_endpoint_base_url_without_v1_and_model_list(self):
+        srv, seen = fake_llm.make(key="sk-team", model="gpt-team", strict=True)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}"                    # 故意不填 /v1
+        code, r = self.call("POST", "/api/llm/models", {"base_url": url, "api_key": "sk-team"}, user="u_pm")
+        self.assertEqual((code, r["models"]), (200, ["gpt-team"]))
+        self.assertEqual(self.call("POST", "/api/llm/models", {"base_url": url, "api_key": "wrong"})[0], 422)
+        code, st = self.call("PUT", "/api/llm", {"mode": "auto", "cloud": {"kind": "openai_compat", "base_url": url, "model": "gpt-team"}, "api_key": "sk-team"}, user="u_pm")
+        self.assertEqual((code, st["active"]["source"], st["active"]["model"]), (200, "cloud", "gpt-team"))
+        self.assertNotIn("sk-team", json.dumps(st))
+        code, t = self.call("POST", "/api/llm/test", {}, user="u_pm")
+        self.assertTrue(t["ok"], t)
+        code, st = self.call("PUT", "/api/llm", {"clear_key": True})          # 清掉金鑰 → 沒有地端模型 → 規則草稿
+        self.assertEqual(st["active"]["source"], "rules")
+
     def test_connect_local_model_then_chat_uses_it(self):
         srv, seen = fake_llm.make()
         self.addCleanup(srv.server_close)
@@ -157,7 +173,7 @@ class LlmApiTest(Api):
         q = {"customer": "C001", "text": "這期卡費多少？"}
         code, r = self.call("POST", "/api/chat", q)
         self.assertTrue(r["trace"]["usage"]["simulated"] and r["trace"]["usage"]["live"] is None)
-        self.assertEqual(self.call("PUT", "/api/llm", {"local": {"base_url": url}}, user="u_pm")[0], 403)
+        self.assertEqual(self.call("PUT", "/api/llm", {"timeout": 31}, user="u_pm")[0], 200)  # 模型連線是環境設定，不限角色；稽核會記下是誰
         code, st = self.call("PUT", "/api/llm", {"local": {"base_url": url}})
         self.assertEqual((code, st["active"]["source"], st["local"]["reachable"]), (200, "local", True))
         code, r2 = self.call("POST", "/api/chat", q)
