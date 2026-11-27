@@ -194,15 +194,15 @@ HTML = f'''<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
    <div class="nd g"><b>var/llm_connection.json</b>　模型連線設定</div></div>
   <div class="zone d"><b>選用</b><div class="nd"><b>Ollama</b>　127.0.0.1:11434，地端模型（平台自動偵測）</div></div>
   <ul><li>不需要網路、不用安裝套件</li><li>未設密碼時只接受本機連線輸入金鑰</li><li>已驗證：Linux＋Python 3.11／3.13；Windows 尚未實測</li></ul></div>
- <div class="dc g"><h3>B　雲端示範（Render）<span class="st wt">設定已備妥・尚未部署</span></h3>
-  <div class="zone"><b>網際網路</b><div class="nd"><b>瀏覽器</b>　https://…onrender.com</div></div><div class="ar">⇅ HTTPS（Render 代管憑證）</div>
+ <div class="dc g"><h3>B　雲端示範（Render）<span class="st ok">已上線</span></h3>
+  <div class="zone"><b>網際網路</b><div class="nd"><b>瀏覽器（電腦／手機）</b>　finpulse-agent-platform.onrender.com</div></div><div class="ar">⇅ HTTPS（Render 代管憑證）</div>
   <div class="zone"><b>Render 容器（Dockerfile：python:3.12-slim）</b>
    <div class="nd"><b>存取密碼</b>　<code>FP_PASSWORD</code> 必填，未設則整站不開放</div>
    <div class="nd"><b>server.py</b>　啟動時載入初始資料＋60 則模擬對話</div>
    <div class="nd g"><b>容器內磁碟</b>　SQLite 與 knowledge/；<b>重啟即回到初始</b></div></div>
   <div class="ar">⇡ 推送後自動部署</div>
   <div class="zone"><b>GitHub</b><div class="nd"><b>edisonlai1116/finpulse-2.0</b>　私有 repo，含 <code>render.yaml</code></div></div>
-  <ul><li>模型金鑰放 Render 環境變數，或登入後在「模型」頁輸入</li><li>連不到您電腦上的地端模型</li><li>公開網路：只放模擬資料與已公開資訊</li><li>映像檔尚未實際建置（開發環境沒有 Docker）</li></ul></div>
+  <ul><li>模型金鑰放 Render 環境變數，或登入後在「模型」頁輸入</li><li>連不到您電腦上的地端模型</li><li>公開網路：只放模擬資料與已公開資訊</li><li>免費方案：閒置後第一次開啟要等約一分鐘</li></ul></div>
  <div class="dc p"><h3>C　行內正式環境<span class="st pl">建議・待與資訊處確認</span></h3>
   <div class="zone"><b>對外區</b><div class="nd"><b>App／網銀既有閘道</b>　→ 對話 API（只收問題、回傳回覆），沿用既有身分驗證</div></div><div class="ar">⇅</div>
   <div class="zone"><b>內部應用區</b>

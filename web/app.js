@@ -72,7 +72,7 @@ function renderFront() {
   <div class="fl">
     <div class="seg2"><button class="${staff ? '' : 'on'}" onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" onclick="A.chan('staff')">行員助理</button></div>
     <div class="note b">${staff ? '行內同仁（客服・理專・櫃員）先用：同一個引擎，回覆改為建議話術，並顯示客戶重點與市場話題。' : '客戶通路規劃在內部驗證穩定後才開放。'}</div>
-    <div class="h2">選擇示範客戶<small>模擬資料</small></div>${cl}
+    <div class="h2">選擇示範客戶<small>模擬資料</small></div><div class="cus">${cl}</div>
     <div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 S00001–S${String(S.boot.population).padStart(5, '0')}" value="${S.cust[0] === 'S' ? S.cust : ''}" onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" onclick="A.cust($('cq').value)">載入</button></div>
     <div class="card pf">
       <div class="h2">${c.name}的輪廓<small>Agent 看得到的</small></div>
@@ -93,6 +93,7 @@ function renderFront() {
   </div>
   <div class="card tr"><div class="th"><div class="h2">Agent 執行軌跡<small>這一則回覆是怎麼產生的</small>${S.trace && S.trace.conv_id ? `<span class="r"><button class="b l s" onclick="A.convo(${S.trace.conv_id})">完整追蹤 #${S.trace.conv_id}</button></span>` : ''}</div></div><div class="tb">${S.trace ? traceHtml(S.trace.trace) : '<div class="empty">送出問題後，這裡會顯示每一步：<br>輸入護欄 → 聽懂 → 選 Agent 與情境 → 查資料 → 比較 → 個人化推薦 → 輸出護欄 → 回覆</div>'}</div></div>`;
   const m = $('ms'); if (m) m.scrollTop = m.scrollHeight;
+  if (innerWidth <= 820 && S.msgs.length) document.querySelector('.ph').scrollIntoView({block: 'start'});  // 手機：送出後把對話框捲到畫面內，輸入框保持可見
 }
 function traceHtml(t) {
   const st = (n, title, m, b, hi) => `<div class="stp${hi ? ' hi' : ''}"><div class="sh"><i>${n}</i>${title}${m ? `<span class="md">${m}</span>` : ''}</div><div class="sb">${b}</div></div>`;
@@ -128,7 +129,8 @@ async function renderBack() {
   const m = await api('GET', '/api/metrics'); D.metrics = m;
   const badge = {review: m.pending_changes, replies: m.pending_reviews, sem: m.unmatched, kb: m.kb_gaps};
   let g = '';
-  $('nav').innerHTML = NAV.map(n => (n[0] !== g ? `<div class="gp">${g = n[0]}</div>` : '') + `<button class="${S.page === n[1] ? 'on' : ''}" onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`).join('');
+  const groups = [...new Set(NAV.map(n => n[0]))];
+  $('nav').innerHTML = `<select class="navsel" aria-label="選擇頁面" onchange="A.open(this.value)">${groups.map(gp => `<optgroup label="${gp}">${NAV.filter(n => n[0] === gp).map(n => `<option value="${n[1]}"${S.page === n[1] ? ' selected' : ''}>${n[2]}${badge[n[1]] ? '（' + badge[n[1]] + '）' : ''}</option>`).join('')}</optgroup>`).join('')}</select>` + NAV.map(n => (n[0] !== g ? `<div class="gp">${g = n[0]}</div>` : '') + `<button class="${S.page === n[1] ? 'on' : ''}" onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`).join('');
   let html;
   try { html = await P[S.page](); } catch (e) { html = `<div class="note r">${esc(e.message)}</div>`; }
   if (seq === renderSeq) $('main').innerHTML = html;
@@ -612,7 +614,7 @@ const A = {
   cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
     render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S00001 到 S' + String(S.boot.population).padStart(5, '0') + '）', 'r'); await render(); }); },
   chan(c) { S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
-  sel(k, v) { S.sel[k] = v; delete S.draft[k]; guard(renderBack); },
+  sel(k, v) { S.sel[k] = v; delete S.draft[k]; guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
   tabs(k, v) { S.tab[k] = v; guard(renderBack); },
   try(q) { S.view = 'front'; guard(async () => { await render(); if (q) send(q); }); },
   cta(conv, a, offer) { api('POST', '/api/events', {conv_id: conv, type: 'cta_click', data: {cta: a, offer: offer || null}}).catch(() => {}); toast('示意：導向既有的「' + a.replace(/^(查看|前往|了解|申請|設定|看)/, '') + '」頁面，不在對話內直接交易', 'w'); },
