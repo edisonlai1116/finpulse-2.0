@@ -74,3 +74,53 @@ Agent 是一份文件：有哪些情境、可用哪些工具、哪些通路、�
 
 只使用模擬資料。3 位示意客戶的資產、交易、往來與偏好放在 `mock_customers`，一律透過 `fp/connectors.py` 存取。
 平台不連任何行內系統，也不存任何真實客戶資料。
+
+
+## 資料流與布建（2026-11-28 補充）
+
+管理平台「系統架構」頁會讀取執行中的實際狀態；這裡是同一張圖的文字版。
+
+```mermaid
+flowchart LR
+  subgraph 前台
+    A[客戶 App／網銀（規劃）] --> API
+    B[行員助理] --> API
+  end
+  subgraph 中台 Agent Platform
+    API[對話 API] --> G1[輸入護欄] --> SEM[語意層] --> HOST[Host 路由]
+    HOST --> SK[情境] --> GW[工具閘道]
+    HOST --> KB[知識庫檢索]
+    SK --> RECO[個人化推薦] --> LLM[模型：潤飾／依筆記作答] --> G2[輸出護欄]
+    KB --> LLM
+  end
+  subgraph 後台 管理平台
+    PM[業務 PM：知識、商品、活動、文案、情境]
+    DATA[數據團隊：Agent、工具、模型、語意層、題庫]
+    RISK[主管・風控法遵：覆核、護欄、審核、稽核]
+  end
+  subgraph 資料
+    CFG[(設定庫：含版本)]
+    NOTES[(知識筆記：Markdown 資料夾)]
+    LOG[(對話、軌跡、變更、稽核)]
+    CORE[(行內系統：唯讀，PoC 為模擬)]
+    MODEL[(模型端點：雲端／行內／地端)]
+  end
+  GW --> CORE
+  KB --> NOTES
+  LLM --> MODEL
+  G2 --> LOG
+  PM & DATA & RISK --> CFG
+  PM --> NOTES
+  CFG --> HOST
+```
+
+| 資料 | PoC 存放 | 正式環境建議 |
+|---|---|---|
+| Agent、情境、語意層、商品、活動、規則、護欄 | SQLite `docs`（每次變更留 `versions`） | 行內關聯式資料庫，變更走覆核 |
+| 知識筆記 | `knowledge/` Markdown ＋ SQLite `docs(notes)` | 版本控管的文件庫＋向量索引 |
+| 變更單、稽核 | SQLite `changes`、`audit` | 行內資料庫與稽核日誌平台，不可刪改 |
+| 對話、執行軌跡 | SQLite `conversations`、`traces` | 加密、遮蔽後保存；軌跡以 OTLP 送監控平台 |
+| 客戶、交易、資產 | 模擬資料 | 不複製，經工具閘道即時查行內系統 |
+| 模型金鑰 | 伺服器記憶體（勾選才寫本機檔） | 金鑰管理系統 |
+
+PoC 到正式環境要換的接口只有三個：`fp/connectors.py`（模擬 → 行內 API 或 MCP）、`fp/llm.py` 的連線、登入（`fp/auth.py` → 行內單一登入）。

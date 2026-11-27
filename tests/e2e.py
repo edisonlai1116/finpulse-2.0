@@ -183,7 +183,7 @@ async def main():
         await pg.click("button:has-text('產生 60 則模擬流量')")
         await pg.wait_for_function("document.querySelector('.kpi b') && +document.querySelector('.kpi b').textContent >= 60", timeout=30000)
         await shot("dashboard")
-        for page in ["tools", "models", "products", "market", "personas", "guardrails", "roles", "audit", "evals", "logs"]:
+        for page in ["kb", "arch", "tools", "models", "products", "market", "personas", "guardrails", "roles", "audit", "evals", "logs"]:
             await open_(page)
             assert await pg.locator("#main h1").count() == 1, page
             assert "note r" not in await pg.inner_html("#main"), f"{page} 顯示錯誤"
@@ -201,6 +201,45 @@ async def main():
         await pg.locator("tr.c").first.click()
         await pg.wait_for_selector("#drawer .span")
         await shot("trace")
+        # 知識庫：答不出來 → 記成缺口 → 在 Obsidian 資料夾補一篇 → 同步 → 覆核 → 答得出來
+        await pg.evaluate("S.cust='C002';S.chan='cust';S.msgs=[];S.sid=null;A.view('front')")
+        await settle()
+        t = await ask("幣倍卡機場貴賓室可以用幾次")
+        assert "4 次" in t and "來源：永豐幣倍卡" in t, t
+        await shot("front_kb")
+        t = await ask("信用卡可以繳稅嗎")
+        assert "沒有把握" in t, t
+        await user("u_pm")
+        await open_("kb")
+        assert "信用卡可以繳稅嗎" in await pg.inner_text("#main")
+        await pg.fill("#kbq", "大戶Plus 要怎麼升級")
+        await pg.click("button.b:has-text('查')")
+        await settle()
+        assert "DAWHO大戶分級制度" in await pg.inner_text("#kbr")
+        await shot("kb")
+        vault = os.environ.get("FP_VAULT")
+        if vault:
+            os.makedirs(os.path.join(vault, "常見問題"), exist_ok=True)
+            with open(os.path.join(vault, "常見問題", "信用卡繳稅.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntype: 常見問題\naliases:\n  - 繳稅\nstatus: 已發布\naudience: 對客\nsource: 端到端測試用的假資料\nsource_level: 內部\nchecked: 2026-11-27\n---\n# 信用卡繳稅\n\n## 可以用信用卡繳稅嗎\n- 可以。適用的稅目與回饋依官網公告為準（測試內容）。\n")
+            await open_("kb")
+            assert "新檔 1" in await pg.inner_text("#main")
+            await pg.click("button:has-text('從資料夾同步')")
+            await settle()
+            assert "待覆核" in await toast(), await toast()
+            await user("u_mgr")
+            await open_("review")
+            await pg.locator("button:has-text('核准'):not([disabled])").first.click()
+            await settle()
+            await pg.evaluate("A.view('front')")
+            await settle()
+            t = await ask("信用卡可以繳稅嗎")
+            assert "稅目" in t and "來源：信用卡繳稅" in t, t
+        await user("u_data")
+        await open_("arch")
+        assert "每一種資料放在哪裡" in await pg.inner_text("#main")
+        await shot("arch")
+
         # 9 模型連線：沒有金鑰 → 接地端模型（這裡用假模型服務代替）→ 回覆改由模型潤飾
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import fake_llm

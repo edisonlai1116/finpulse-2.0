@@ -1,0 +1,23 @@
+# Render Blueprint：一個免費的 Docker Web 服務。
+# 用法：Render → New + → Blueprint → 選這個 GitHub repo → Apply。第一次會要求填 FP_PASSWORD。
+services:
+  - type: web
+    name: finpulse-agent-platform
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: FP_HOSTED
+        value: "1"
+      # 存取密碼：必填。沒填的話整站不開放（只顯示「尚未設定存取密碼」）。請在 Render 後台填，不要寫進 repo。
+      - key: FP_PASSWORD
+        sync: false
+      # 以下三項選填：要讓雲端環境接真實模型時才填（OpenAI 相容端點）。不填就用規則草稿。
+      - key: FP_LLM_BASE_URL
+        sync: false
+      - key: FP_LLM_API_KEY
+        sync: false
+      - key: FP_LLM_MODEL
+        sync: false

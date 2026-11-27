@@ -19,13 +19,14 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import __version__, auth, evals, governance, llm, metrics, reco, runtime, seed, semantic, tools
+from fp import __version__, auth, evals, governance, knowledge, llm, metrics, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(ROOT, "web")
 STORE = None
+VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記憶體資料庫不寫檔
 GATE = auth.Gate()
 ROUTES = []
 
@@ -67,12 +68,13 @@ def cfg_list(req, coll):
 
 @route("PUT", "/api/cfg/([a-z_]+)/([A-Za-z0-9_\\-]+)")
 def cfg_put(req, coll, doc_id):
-    return governance.submit(STORE, req.user, coll, doc_id, req.body.get("body") or {}, note=req.body.get("note", ""))
+    before = STORE.snapshot().get(coll, {}).get(doc_id)
+    return _to_vault(governance.submit(STORE, req.user, coll, doc_id, req.body.get("body") or {}, note=req.body.get("note", "")), before)
 
 
 @route("DELETE", "/api/cfg/([a-z_]+)/([A-Za-z0-9_\\-]+)")
 def cfg_delete(req, coll, doc_id):
-    return governance.submit(STORE, req.user, coll, doc_id, None, op="delete")
+    return _to_vault(governance.submit(STORE, req.user, coll, doc_id, None, op="delete"))
 
 
 @route("GET", "/api/versions/([a-z_]+)/([A-Za-z0-9_\\-]+)")
@@ -82,7 +84,7 @@ def versions(req, coll, doc_id):
 
 @route("POST", "/api/rollback")
 def rollback(req):
-    return governance.rollback(STORE, req.user, req.body["coll"], req.body["id"], req.body["version"])
+    return _to_vault(governance.rollback(STORE, req.user, req.body["coll"], req.body["id"], req.body["version"]))
 
 
 @route("GET", "/api/export")
@@ -112,7 +114,7 @@ def changes(req):
 
 @route("POST", "/api/changes/(\\d+)/(approve|reject)")
 def decide(req, cid, action):
-    return governance.decide(STORE, req.user, int(cid), action == "approve", req.body.get("note", ""))
+    return _to_vault(governance.decide(STORE, req.user, int(cid), action == "approve", req.body.get("note", "")))
 
 
 @route("GET", "/api/changes/(\\d+)/impact")
@@ -265,6 +267,104 @@ def unmatched_ignore(req):
     STORE.x("DELETE FROM unmatched WHERE term=?", (req.body["term"],))
     STORE.audit(req.user, "忽略新說法", req.body["term"])
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- 知識庫
+
+def _to_vault(change, before=None):
+    """知識筆記的變更生效後，寫回 knowledge/ 資料夾，讓 Obsidian 看到的就是 Agent 正在用的版本。"""
+    if VAULT and change.get("coll") == "notes" and change.get("status") in ("已生效", "已核准"):
+        note = STORE.snapshot().get("notes", {}).get(change["doc_id"])
+        old = before or change.get("before")
+        try:
+            if note:
+                knowledge.write_note(VAULT, note, old)
+            elif old:  # 筆記被刪除：檔案不刪，改名留底，交給人決定
+                p = os.path.join(VAULT, knowledge.rel_path(old))
+                if os.path.isfile(p):
+                    os.replace(p, p + ".已刪除")
+        except OSError as e:
+            STORE.audit("system", "寫回知識庫資料夾失敗", change.get("title", ""), str(e))
+    return change
+
+
+@route("GET", "/api/kb")
+def kb_get(req):
+    cfg = STORE.snapshot()
+    notes = cfg.get("notes", {})
+    back = {n["id"]: knowledge.backlinks(cfg, n) for n in notes.values()}
+    names = knowledge.by_name(cfg)
+    out_links = {n["id"]: [{"name": l, "id": names.get(l.lower())} for l in knowledge.links(n)] for n in notes.values()}
+    cited = {}
+    for r in STORE.q("SELECT spans FROM traces ORDER BY conv_id DESC LIMIT 400"):
+        for a in json.loads(r["spans"])["trace"].get("accesses", []):
+            if a["source"] == "知識庫" and a["what"] == "引用筆記":
+                m = re.match(r"《(.+?)》", a["result"])
+                if m:
+                    cited[m.group(1)] = cited.get(m.group(1), 0) + 1
+    vault = None
+    if VAULT and os.path.isdir(VAULT):
+        d = knowledge.diff_vault(cfg, VAULT)
+        vault = {"path": VAULT, "new": [n["title"] for n in d["new"]], "changed": [n["title"] for n in d["changed"]], "same": d["same"], "missing": d["missing"]}
+    today = cfg["settings"]["business"]["today"]
+    return {"health": knowledge.health(cfg), "backlinks": back, "links": out_links, "cited": cited, "vault": vault,
+            "gaps": STORE.q("SELECT * FROM kb_gaps WHERE status='待處理' ORDER BY count DESC, at DESC LIMIT 50"),
+            "types": knowledge.TYPES, "levels": knowledge.LEVELS,
+            "stats": {"total": len(notes), "usable": sum(1 for n in notes.values() if knowledge.usable(n, today, "staff")),
+                      "official": sum(1 for n in notes.values() if n.get("source_level") == "官網")}}
+
+
+@route("POST", "/api/kb/sync")
+def kb_sync(req):
+    if not VAULT or not os.path.isdir(VAULT):
+        raise Http(400, "這個環境沒有知識庫資料夾可以同步")
+    d = knowledge.diff_vault(STORE.snapshot(), VAULT)
+    out = []
+    for n in d["new"] + d["changed"]:
+        try:
+            ch = governance.submit(STORE, req.user, "notes", n["id"], n, note="從知識庫資料夾（Obsidian）同步")
+            out.append({"title": n["title"], "status": ch["status"], "id": ch["id"]})
+        except governance.Invalid as e:
+            out.append({"title": n["title"], "status": "內容不合規定", "error": str(e)})
+    STORE.audit(req.user, "同步知識庫資料夾", VAULT, f"{len(out)} 篇有差異；{d['same']} 篇相同")
+    return {"items": out, "same": d["same"], "missing": d["missing"]}
+
+
+@route("POST", "/api/kb/search")
+def kb_search(req):
+    cfg = STORE.snapshot()
+    text = (req.body.get("text") or "").strip()[:300]
+    r = knowledge.search(cfg, text, semantic.understand(cfg, text), channel=req.body.get("channel", "cust"))
+    r.pop("passages", None)
+    return r
+
+
+@route("POST", "/api/kb/gaps")
+def kb_gap_update(req):
+    if req.body.get("status") not in ("已補充", "忽略"):
+        raise Http(400, "狀態必須是 已補充 或 忽略")
+    STORE.x("UPDATE kb_gaps SET status=? WHERE question=?", (req.body["status"], req.body["question"]))
+    STORE.audit(req.user, "處理知識缺口", req.body["question"], req.body["status"])
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 系統架構（現況）
+
+@route("GET", "/api/arch")
+def arch(req):
+    cfg = STORE.snapshot()
+    count = lambda t: STORE.q(f"SELECT COUNT(*) AS n FROM {t}")[0]["n"]
+    mem = STORE.path == ":memory:"
+    db_size = 0 if mem or not os.path.isfile(STORE.path) else os.path.getsize(STORE.path)
+    files = sum(1 for d, _, fs in os.walk(VAULT) for f in fs if f.endswith(".md") and f != "README.md") if VAULT and os.path.isdir(VAULT) else 0
+    conn = llm.CONN.public()
+    return {"version": __version__, "hosted": GATE.hosted, "gate": GATE.enabled, "python": sys.version.split()[0],
+            "db": {"path": "記憶體（不落地）" if mem else STORE.path, "size_kb": round(db_size / 1024)},
+            "vault": {"path": VAULT or "（未啟用）", "files": files},
+            "llm": {"active": conn["active"], "cloud_url": conn["cloud"]["base_url"], "local_url": conn["local"]["base_url"], "local_ok": conn["local"]["reachable"],
+                    "key": "已輸入" if conn["cloud"]["has_key"] else "未輸入", "key_file": bool(conn["cloud"]["remember"])},
+            "config": {k: len(v) for k, v in cfg.items()},
+            "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "evalruns")}}
 
 
 # ---------------------------------------------------------------- 個人化
@@ -519,7 +619,9 @@ def make_store(path, reset=False):
     global STORE
     if path != ":memory:":
         os.makedirs(os.path.dirname(path), exist_ok=True)
+    global VAULT
     STORE = Store(path)
+    VAULT = None if path == ":memory:" else os.environ.get("FP_VAULT", seed.VAULT)
     llm.CONN = llm.Connection(None if path == ":memory:" else os.path.join(os.path.dirname(path), "llm_connection.json"))
     if reset or STORE.is_empty():
         STORE.reset(seed.CONFIG)

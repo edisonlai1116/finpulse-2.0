@@ -1,0 +1,8 @@
+.git
+var
+tests
+standalone
+docs
+**/__pycache__
+*.md
+!knowledge/**/*.md

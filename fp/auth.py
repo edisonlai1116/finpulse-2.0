@@ -19,7 +19,7 @@ TTL = 12 * 3600
 class Gate:
     def __init__(self, password=None, hosted=None):
         self.password = os.environ.get("FP_PASSWORD", "") if password is None else password
-        self.hosted = bool(os.environ.get("RENDER")) if hosted is None else hosted
+        self.hosted = bool(os.environ.get("RENDER") or os.environ.get("FP_HOSTED")) if hosted is None else hosted
         self.enabled = bool(self.password)
         self.locked = self.hosted and not self.enabled
         # 簽章金鑰由密碼導出：重新啟動後登入仍有效，改密碼則全部失效

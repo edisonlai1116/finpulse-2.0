@@ -53,6 +53,7 @@ def summary(store):
         "offers": offers, "reco_shown": sum(shown.values()), "reco_clicked": sum(clicked.values()),
         "feedback_up": up, "feedback_down": down,
         "unmatched": len(store.q("SELECT 1 FROM unmatched")),
+        "kb_gaps": len(store.q("SELECT 1 FROM kb_gaps WHERE status='待處理'")),
         "pending_changes": len(store.q("SELECT 1 FROM changes WHERE status='待覆核'")),
         "pending_reviews": len(store.q("SELECT 1 FROM conversations WHERE review_status='待審'")),
         "last_eval": last_eval[0] if last_eval else None,

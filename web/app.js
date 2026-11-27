@@ -27,6 +27,16 @@ const stTag = s => `<span class="tag ${/已發布|已核准|已上架|已生效|
 const head = (t, p, r) => `<div class="pt"><div><h1>${t}</h1><p>${p}</p></div><div class="sp"></div>${r || ''}</div>`;
 const sw = (on, js) => `<i class="sw${on ? ' on' : ''}" onclick="${js}"></i>`;
 
+function mdHtml(t) {
+  const link = x => x.replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (m, a, b) => { const n = (D.notes || []).find(k => k.title === a.trim() || (k.aliases || []).includes(a.trim())); return n ? `<a onclick="A.sel('notes','${n.id}')">${b || a}</a>` : `<span class="tag bad">${b || a}</span>`; });
+  let out = '', ul = false;
+  esc(t).split('\n').forEach(l => { const li = /^\s*[-*]\s+/.test(l); if (ul && !li) { out += '</ul>'; ul = false; }
+    if (/^## /.test(l)) out += `<h4>${link(l.slice(3))}</h4>`; else if (/^# /.test(l)) out += `<h3>${link(l.slice(2))}</h3>`;
+    else if (li) { if (!ul) { out += '<ul>'; ul = true; } out += `<li>${link(l.replace(/^\s*[-*]\s+/, '')).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')}</li>`; }
+    else if (l.trim()) out += `<p>${link(l).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')}</p>`; });
+  return out + (ul ? '</ul>' : '');
+}
+
 /* ============================== 前台 ============================== */
 async function loadFront() {
   [S.home, S.prof] = await Promise.all([api('GET', `/api/home?customer=${S.cust}&channel=${S.chan}`), api('GET', '/api/customer/' + S.cust)]);
@@ -88,7 +98,7 @@ function traceHtml(t) {
   const sk = t.route.skills.map(s => `<span class="tag n">${esc(s.name)}</span>${riskTag(s.risk)}`).join(' ') || (t.route.unavailable.length ? `<span class="tag bad">情境未開放：${t.route.unavailable.join('、')}</span>` : '<span class="tag bad">未命中任何情境</span>');
   const u = t.usage;
   return st(1, '聽懂問題｜語意層', u.models['意圖判斷'], hits + (t.unknown && t.unknown.length ? `<div class="kv2"><span class="tag bad">對不到：${esc(t.unknown.join('、'))}</span><button class="b l s" onclick="A.open('sem')">到語意層歸入 ›</button></div>` : ''), t.unknown && t.unknown.length)
-    + st(2, 'Host 路由｜選 Agent 與情境', '', `<div class="kv2">${t.route.agents.map(a => `<span class="tag p">${esc(a)}</span>`).join('')}${sk}${t.route.resumed ? '<span class="tag m">接續上一題的追問</span>' : ''}</div>` + (t.understand.travel_date ? `<div class="mut">時間解析：出發日 ${mdd(t.understand.travel_date)}</div>` : ''))
+    + st(2, 'Host 路由｜選 Agent 與情境', '', `<div class="kv2">${t.route.agents.map(a => `<span class="tag p">${esc(a)}</span>`).join('')}${sk}${t.route.resumed ? '<span class="tag m">接續上一題的追問</span>' : ''}</div>${t.route.kb_reason ? `<div class="mut">${esc(t.route.kb_reason)}</div>` : ''}` + (t.understand.travel_date ? `<div class="mut">時間解析：出發日 ${mdd(t.understand.travel_date)}</div>` : ''))
     + st(3, '工具取得資料', '經工具閘道・唯讀・' + t.accesses.length + ' 次', t.accesses.map(a => `<div class="kv"><b class="navy">${esc(a.what)}</b><span class="tag b">${esc(a.source)}</span><span>${esc(a.result)}</span></div>`).join('') || '<span class="mut">本情境不需查詢資料</span>')
     + st(4, '依規則比較', '', t.calcs.map(c => `<div>• ${esc(c)}</div>`).join('') || '<span class="mut">無需比較</span>')
     + st(5, '個人化推薦', '客戶 360 × 推薦規則', (t.reco.picked ? `<div class="kv2"><span class="tag ok">送出</span><b class="navy">${esc(t.reco.picked.offer)}</b></div><div class="mut">原因：${esc(t.reco.picked.why)}</div>` : '<span class="mut">沒有與當下情境相關的推薦，不打擾客戶</span>') + t.reco.excluded.map(o => `<div class="kv2"><span class="tag bad">排除</span>${esc(o.offer)}<span class="mut">${esc(o.reason)}</span></div>`).join(''))
@@ -106,15 +116,15 @@ function genHtml(u) {
 }
 
 /* ============================== 後台：共用 ============================== */
-const NAV = [['營運', 'dash', '總覽與監控'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'],
-  ['語意層', 'sem', '詞庫・本體・字典'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
+const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'],
+  ['語意層', 'sem', '詞庫・本體・字典'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
   ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '權限'], ['治理', 'audit', '稽核紀錄'],
   ['品質', 'evals', '評測題庫'], ['品質', 'logs', '對話與追蹤']];
 async function renderBack() {
   const seq = ++renderSeq;
   const m = await api('GET', '/api/metrics'); D.metrics = m;
-  const badge = {review: m.pending_changes, replies: m.pending_reviews, sem: m.unmatched};
+  const badge = {review: m.pending_changes, replies: m.pending_reviews, sem: m.unmatched, kb: m.kb_gaps};
   let g = '';
   $('nav').innerHTML = NAV.map(n => (n[0] !== g ? `<div class="gp">${g = n[0]}</div>` : '') + `<button class="${S.page === n[1] ? 'on' : ''}" onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`).join('');
   let html;
@@ -172,6 +182,10 @@ async function saveDoc(coll, id, body, note) {
   });
 }
 const SPECS = {
+  notes: [['title', '筆記名稱', 'text'], ['type', '類型', 'select', ['信用卡', '活動', '制度', '常見問題', '話術']], ['status', '狀態', 'select', ['草稿', '已發布', '已下架'], '只有已發布的會被引用'],
+    ['audience', '誰可以看', 'select', [['對客', '對客（客戶與行員都可引用）'], ['內部', '內部（只給行員助理）']]], ['aliases', '別名', 'tags', null, '客戶可能怎麼稱呼它；問題裡出現別名就會找到這篇'],
+    ['source', '資料來源', 'text', null, '對客的筆記發布前必填'], ['source_level', '來源等級', 'select', ['官網', '次級來源', '內部']], ['checked', '查核日', 'date'], ['valid_from', '生效日', 'date'], ['valid_to', '到期日', 'date', null, '到期後 Agent 自動不再引用'],
+    ['owner', '負責單位', 'text'], ['tags', '標籤', 'tags'], ['text', '內文', 'textarea', 16, '用「## 小標」分段，Agent 以段為單位引用；用 [[筆記名稱]] 連到其他筆記']],
   products: [['name', '名稱', 'text'], ['short', '對客簡稱', 'text'], ['reward', '回饋方式', 'text'], ['overseas', '國外基本回饋 %', 'number'], ['domestic', '國內基本回饋 %', 'number'], ['tier_bonus', '依等級加碼', 'json', 3, '例如 {"大戶": {"add": 2.5, "cap": 400}}；add 是加碼 %，cap 是每期上限'], ['lounge', '機場貴賓室次數／年', 'number'], ['source', '資料來源', 'text'], ['fee', '年費', 'number'], ['fee_note', '年費說明', 'text'], ['installment_rate', '分期試算用年化 %', 'number'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
   campaigns: [['name', '活動名稱', 'text'], ['card', '適用卡', 'select', () => D.products.map(p => [p.id, p.name])], ['region', '地區', 'select', [['', '不限地區'], ['JP', '日本'], ['KR', '韓國'], ['OV', '海外']]], ['rate', '最高回饋 %', 'number', null, '含基本回饋'], ['bonus', '其中加碼 %', 'number'], ['need_register', '條件', 'bool', '需要登錄或完成任務'], ['todo', '客戶要做的事', 'text', null, '例如：登錄、完成指定任務'], ['task', '任務內容', 'textarea', 2], ['start', '開始日', 'date'], ['end', '截止日', 'date'], ['cap', '加碼每期上限', 'number'], ['exclusions', '排除與注意', 'text'], ['source', '資料來源', 'text'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
   market: [['title', '標題', 'text'], ['date', '日期', 'date'], ['topics', '主題', 'tags', null, 'JP、KR、FX、ALL'], ['source', '來源', 'text'], ['body', '摘要', 'textarea', 4], ['enabled', '狀態', 'bool', '啟用']],
@@ -185,17 +199,17 @@ const SPECS = {
 };
 async function collPage(o) {
   await need(o.coll, ...(o.needs || []));
-  const items = D[o.coll], isNew = S.sel[o.coll] === '__new';
-  const doc = isNew ? (o.blank || {}) : (items.find(x => x.id === S.sel[o.coll]) || items[0]);
+  const all = D[o.coll], items = o.filter ? all.filter(o.filter) : all, isNew = S.sel[o.coll] === '__new';
+  const doc = isNew ? (o.blank || {}) : (all.find(x => x.id === S.sel[o.coll]) || items[0] || {});
   const pol = S.boot.policies.find(p => p.id === o.coll) || {risk: '—', editors: []};
   const canEdit = pol.editors.includes(me().role);
   const spec = (o.spec || SPECS[o.coll]).concat(o.extraSpec ? o.extraSpec(doc) : []);
   SPECS['_' + o.coll] = spec; SPECS['_blank_' + o.coll] = o.blank || {};
   return head(o.title, o.desc, `<span class="mut sm">變更風險 ${riskTag(pol.risk)}</span><button class="b g" onclick="A.sel('${o.coll}','__new')">＋ 新增</button>`)
-    + (o.top ? o.top(items) : '')
+    + (o.top ? o.top(items) : '') + (!isNew && !doc.id ? '<div class="card dt"><div class="mut">沒有符合的項目。</div></div>' : '')
     + `<div class="two${o.wide ? ' w' : ''}"><div class="card"><table><tr>${o.cols.map(c => `<th>${c[0]}</th>`).join('')}</tr>${items.map(x => `<tr class="c${!isNew && x.id === doc.id ? ' sel' : ''}" onclick="A.sel('${o.coll}','${x.id}')">${o.cols.map(c => `<td>${c[1](x)}</td>`).join('')}</tr>`).join('')}</table></div>
     <div class="card dt"><div class="h2">${isNew ? '新增' : esc(doc.name || doc.title || doc.id)}${isNew ? '' : `<span class="r"><button class="b l s" onclick="A.versions('${o.coll}','${doc.id}')">版本紀錄</button></span>`}</div>
-      ${isNew ? `<div class="fr"><label>代號</label><div><input type="text" id="f_id" placeholder="英數字，例如 K9"></div></div>` : ''}
+      ${isNew ? `<div class="fr"><label>代號</label><div><input type="text" id="f_id" placeholder="${o.coll === 'notes' ? '可留空，系統自動產生' : '英數字，例如 K9'}"></div></div>` : ''}
       ${spec.map(f => field(f, doc)).join('')}
       ${o.note ? `<div class="note">${o.note}</div>` : ''}
       ${canEdit ? `<div class="syn"><button class="b" onclick="A.save('${o.coll}','${isNew ? '' : doc.id}')">${pol.risk === '低' ? '儲存' : '送出覆核'}</button>${!isNew && o.del ? `<button class="b bad" onclick="A.del('${o.coll}','${doc.id}')">刪除</button>` : ''}</div>` : `<div class="note b">目前身分「${me().role_name}」不能修改這裡。可修改的角色：${pol.editors.map(r => S.boot.users.find(u => u.role === r)?.role_name || r).join('、')}</div>`}
@@ -331,6 +345,81 @@ const P = {
       <div class="syn"><button class="b" onclick="A.routeSave()">送出覆核</button></div></div>
       <div class="card dt"><div class="h2">為什麼要分工</div><div class="sm" style="line-height:1.8">意圖判斷、合規檢核量大但單純，適合輕量模型，速度快、成本低。<br>回覆生成才用大型模型；PoC 階段先接這一段。<br>每個 Agent 有自己的系統提示（在 Agent 管理頁維護，含版本）。<br>換模型或改提示後，用「用題庫評測這個模型」確認答案沒有變差再上線。</div>
       <div class="note b">意圖判斷與合規檢核目前由語意層與護欄規則執行，畫面上這兩步的 tokens、延遲與成本是估算值。</div></div></div>`;
+  },
+
+  async kb() {
+    await need('notes');
+    const K = await api('GET', '/api/kb'); D.kb = K;
+    const sel = byId('notes', S.sel.notes) || D.notes[0], q = (S.tab.kbq || '').toLowerCase(), ft = S.tab.kbt || '';
+    const hz = {}; K.health.forEach(h => hz[h.id] = h.issues);
+    const v = K.vault, pend = v ? v.new.length + v.changed.length : 0;
+    const top = () => `<div class="grid" style="grid-template-columns:1.25fr 1fr 1fr">
+      <div class="card dt" style="${K.gaps.length ? 'border-color:var(--gold)' : ''}"><div class="h2">知識缺口<small>客戶問了、但知識庫答不出來的問題</small></div>
+        ${K.gaps.map((g, n) => `<div class="fr" style="grid-template-columns:1fr auto"><span><b>${esc(g.question)}</b><div class="mut sm">${esc(g.customer)}・${g.count} 次${g.nearest ? '・最接近 ' + esc(g.nearest) : ''}</div></span><span class="kv2"><button class="b g s" data-q="${esc(g.question)}" onclick="A.kbNew(this.dataset.q)">寫一篇</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'已補充')">已補充</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'忽略')">忽略</button></span></div>`).join('') || '<div class="mut sm">目前沒有缺口。到「對話體驗」問一個知識庫沒有的問題（例如「房貸利率現在多少」），它會出現在這裡。</div>'}</div>
+      <div class="card dt"><div class="h2">需要處理的筆記<small>${K.health.length} 篇</small></div><div style="max-height:150px;overflow:auto">${K.health.map(h => `<div class="kv2 sm" style="cursor:pointer" onclick="A.sel('notes','${h.id}')"><b class="navy">${esc(h.title)}</b>${h.issues.map(i => `<span class="tag ${i.level === 'bad' ? 'bad' : 'g'}">${esc(i.text)}</span>`).join('')}</div>`).join('') || '<div class="mut sm">全部正常</div>'}</div>
+        <div class="mut sm">共 ${K.stats.total} 篇，${K.stats.usable} 篇目前可被引用，${K.stats.official} 篇來源為官網。</div></div>
+      <div class="card dt"><div class="h2">Obsidian 資料夾</div>${v ? `<div class="mono sm" style="word-break:break-all">${esc(v.path)}</div>
+        <div class="kv2 sm"><span class="tag ok">相同 ${v.same}</span><span class="tag ${v.changed.length ? 'g' : ''}">已修改 ${v.changed.length}</span><span class="tag ${v.new.length ? 'g' : ''}">新檔 ${v.new.length}</span></div>
+        ${pend ? `<div class="sm">${esc([...v.changed, ...v.new].join('、'))}</div>` : ''}
+        <div class="syn"><button class="b${pend ? ' g' : ' l'}" onclick="A.kbSync()">從資料夾同步${pend ? '（' + pend + '）' : ''}</button></div>
+        <div class="mut sm">用 Obsidian 開啟這個資料夾就能編輯。同步進來的修改是變更單，核准後 Agent 才會使用；核准的版本也會寫回資料夾。</div>` : '<div class="mut sm">這個環境沒有本機資料夾（例如雲端示範環境），請直接在下方編輯。</div>'}</div></div>
+      <div class="card dt"><div class="kv2"><b class="navy">試問</b><input type="text" id="kbq" placeholder="輸入客戶可能的問法，看知識庫會引用哪一段，例如：幣倍卡機場貴賓室可以用幾次" onkeydown="if(event.key==='Enter')A.kbTry()" style="flex:1"><select class="f" id="kbc" style="width:130px"><option value="cust">客戶 App</option><option value="staff">行員助理</option></select><button class="b" onclick="A.kbTry()">查</button></div><div id="kbr"></div></div>
+      <div class="kv2"><input type="text" placeholder="篩選筆記名稱或別名" value="${esc(S.tab.kbq || '')}" oninput="S.tab.kbq=this.value" onchange="A.tabs('kbq',this.value)" style="width:240px"><div class="seg2" style="width:520px">${['', ...K.types].map(t => `<button class="${ft === t ? 'on' : ''}" onclick="A.tabs('kbt','${t}')">${t || '全部'}</button>`).join('')}</div></div>`;
+    const bottom = (items, n) => !n || !n.id ? '' : `<div class="grid" style="grid-template-columns:1.4fr 1fr"><div class="card dt"><div class="h2">預覽<small>Agent 以「## 小標」為單位引用</small></div><div class="md">${mdHtml(n.text || '')}</div></div>
+      <div class="card dt"><div class="h2">連結</div>
+        <div class="fr tp"><label>連到</label><div class="syn">${(K.links[n.id] || []).map(l => l.id ? `<span class="tag b" style="cursor:pointer" onclick="A.sel('notes','${l.id}')">${esc(l.name)}</span>` : `<span class="tag bad">${esc(l.name)}（找不到）</span>`).join('') || '<span class="mut sm">沒有</span>'}</div></div>
+        <div class="fr tp"><label>被連到</label><div class="syn">${(K.backlinks[n.id] || []).map(l => `<span class="tag b" style="cursor:pointer" onclick="A.sel('notes','${l.id}')">${esc(l.title)}</span>`).join('') || '<span class="mut sm">沒有</span>'}</div></div>
+        <div class="fr"><label>被引用</label><span>近期對話引用 <b>${K.cited[n.title] || 0}</b> 次</span></div>
+        <div class="fr tp"><label>狀態</label><div>${(hz[n.id] || []).map(i => `<div class="sm"><span class="tag ${i.level === 'bad' ? 'bad' : 'g'}">${esc(i.text)}</span></div>`).join('') || '<span class="tag ok">正常</span>'}</div></div>
+        ${/^https?:/.test(n.source || '') ? `<div class="fr"><label>來源</label><a href="${esc(n.source)}" target="_blank" rel="noopener" class="sm" style="word-break:break-all;color:var(--navy)">${esc(n.source)}</a></div>` : ''}</div></div>`;
+    return collPage({coll: 'notes', title: '知識庫', desc: '業務與分析師維護的筆記，是 Agent 回答的依據。只有已發布、在有效期內、經過覆核的內容會被引用，回答時附上來源', wide: true, del: true,
+      filter: n => (!ft || n.type === ft) && (!q || (n.title + ' ' + (n.aliases || []).join(' ')).toLowerCase().includes(q)), top, bottom,
+      blank: {title: S.tab.kbnew || '', type: '常見問題', status: '草稿', audience: '對客', aliases: [], tags: [], owner: me().role_name, source: '', source_level: '官網', checked: S.boot.business.today, valid_from: '', valid_to: '', text: '# ' + (S.tab.kbnew || '筆記名稱') + '\n\n## 重點\n- \n'},
+      cols: [['筆記', n => `<b>${esc(n.title)}</b><div class="mut sm">${esc((n.aliases || []).slice(0, 4).join('、'))}</div>`], ['類型', n => `<span class="tag">${n.type}</span>${n.audience === '內部' ? ' <span class="tag p">內部</span>' : ''}`], ['來源', n => `<span class="tag ${n.source_level === '官網' ? 'ok' : n.source_level === '內部' ? 'p' : 'g'}">${esc(n.source_level || '')}</span>`], ['查核', n => `<span class="mut">${mdd(n.checked || '')}</span>`], ['到期', n => n.valid_to ? mdd(n.valid_to) : '—'], ['引用', n => K.cited[n.title] || 0], ['狀態', n => stTag(n.status) + ((hz[n.id] || []).some(i => i.level === 'bad') ? ' <span class="tag bad">!</span>' : '')]]});
+  },
+
+  async arch() {
+    const a = await api('GET', '/api/arch'), c = a.config, t = a.tables, L = a.llm.active;
+    const box = (title, lines, cls) => `<div class="abox ${cls || ''}"><b>${title}</b>${lines.map(l => `<span>${l}</span>`).join('')}</div>`;
+    const row = (name, where, owner, pii, now, prod) => `<tr><td><b>${name}</b></td><td class="sm">${where}</td><td class="sm">${owner}</td><td>${pii}</td><td class="sm mut">${now}</td><td class="sm">${prod}</td></tr>`;
+    const yes = '<span class="tag bad">含個資</span>', no = '<span class="tag ok">無</span>', may = '<span class="tag g">可能</span>';
+    return head('系統架構', '前台、中台、後台怎麼分工，一則問題怎麼流動，每一種資料放在哪裡。上半部是這套 PoC 目前實際的狀態，下半部是搬進行內的建議')
+      + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
+        <div class="lanes">
+          <div class="lane"><i>前台</i>${box('① 通路', ['客戶 App／網銀（規劃）', '行員助理（先上線）', '只負責收問題、顯示回覆與按鈕'])}${box('⑨ 回覆', ['文字＋導向既有功能的按鈕', '主動提醒（經核准的文案）', '👍👎 回饋 → 回覆審核'])}</div>
+          <div class="lane mid"><i>中台｜Agent Platform</i>
+            <div class="flow">${box('② 輸入護欄', ['遮蔽卡號等個資', '攔截改寫指令'])}${box('③ 語意層', ['詞庫：聽懂說法', '解析地區、類別、時間、金額'], 'gold')}${box('④ Host 路由', ['選 Agent 與情境', '或交給知識庫'])}${box('⑤ 工具閘道', ['啟用？授權？通路？', '唯一的取數路徑'])}${box('⑥ 個人化', ['客戶特徵 → Persona', '推薦規則 → 護欄排除'], 'gold')}${box('⑦ 模型', [esc(L.label + ' ' + L.model), '只潤飾語氣／依筆記作答', '逐段檢查，不過就退回'])}${box('⑧ 輸出護欄', ['禁用詞、不承諾核准', '高風險轉真人'])}</div>
+            <div class="mut sm">每一步都寫進執行軌跡（OpenTelemetry 格式），對話結束後進入回覆審核與營運指標。</div></div>
+          <div class="lane"><i>後台｜管理平台</i>${box('業務 PM', ['知識庫、商品、活動、文案', '情境、推薦規則'])}${box('數據團隊', ['Agent、工具、模型連線', '語意層、評測題庫'])}${box('主管・風控法遵', ['覆核變更、審核回覆', '護欄、稽核'])}</div>
+        </div>
+        <div class="lanes" style="grid-template-columns:1fr"><div class="lane data"><i>資料</i><div class="flow">${box('設定庫', [`${Object.values(c).reduce((x, y) => x + y, 0)} 份文件，含版本`, '平台自己的資料庫'])}${box('知識庫', [`${c.notes || 0} 篇筆記`, 'Markdown 資料夾，Obsidian 可開'])}${box('營運紀錄', [`對話 ${t.conversations}・軌跡 ${t.traces}`, `變更 ${t.changes}・稽核 ${t.audit}`])}${box('行內系統（唯讀）', ['發卡、帳務、活動登錄、客戶 360', 'PoC 以模擬資料代替'], 'dash')}${box('模型端點', ['雲端／行內端點或地端模型', '金鑰不進任何資料庫'], 'dash')}</div></div></div></div>
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="card dt"><div class="h2">二、布建｜這套 PoC 現在的樣子<small>即時讀取</small></div>
+          <div class="abox"><b>${a.hosted ? '雲端主機（Render）' : '一台電腦'}：一個 Python 程式</b><span>瀏覽器 ⇄ <span class="mono">server.py</span>（Python ${a.python}，只用標準函式庫）</span><span>前台與管理平台是同一份靜態網頁，由同一個程式提供</span><span>存取密碼：${a.gate ? '<span class="tag ok">已啟用</span>' : '<span class="tag g">未啟用（僅本機使用）</span>'}　角色切換為模擬登入</span></div>
+          <div class="abox gold"><b>資料庫：SQLite 單一檔案</b><span class="mono sm" style="word-break:break-all">${esc(a.db.path)}</span><span>${a.db.size_kb} KB${a.hosted ? '・雲端主機重啟後會回到初始資料' : ''}</span></div>
+          <div class="abox gold"><b>知識庫：Markdown 資料夾</b><span class="mono sm" style="word-break:break-all">${esc(a.vault.path)}</span><span>${a.vault.files} 個檔案；已生效的版本同時存在資料庫</span></div>
+          <div class="abox dash"><b>模型：${esc(L.label)} ${esc(L.model)}</b><span>端點：${esc(a.llm.cloud_url || '未設定')}（金鑰${a.llm.key}${a.llm.key_file ? '，記在本機檔案' : '，只在記憶體'}）</span><span>地端：${esc(a.llm.local_url)}（${a.llm.local_ok ? '已連上' : '未偵測到'}）</span></div>
+          <div class="abox dash"><b>行內系統：未連接</b><span>客戶、交易、資產全部是模擬資料</span></div></div>
+        <div class="card dt"><div class="h2">三、布建｜搬進行內的建議<small>待與資訊處確認，非現況</small></div>
+          <div class="abox"><b>對外區</b><span>App／網銀既有閘道 → 對話 API（只收問題、回覆）</span><span>沿用既有的身分驗證與裝置綁定</span></div>
+          <div class="abox"><b>內部應用區</b><span>Agent Platform 執行服務（可水平擴充，無狀態）</span><span>管理平台（接行內單一登入，角色對應行內職務）</span><span>工具閘道 → 各系統的 API 或 MCP Server</span></div>
+          <div class="abox gold"><b>資料區</b><span>設定庫與營運紀錄：行內關聯式資料庫（取代 SQLite）</span><span>知識庫：版本控管的文件庫＋向量索引</span><span>稽核與軌跡：送行內日誌與監控平台，依規定年限保存</span><span>金鑰：金鑰管理系統，不落在應用程式</span></div>
+          <div class="abox dash"><b>模型</b><span>行內 AI 閘道統一出口；可接 Google、AWS、Microsoft 或地端模型</span><span>送出前去識別化；對客內容不出境與否依法遵決定</span></div>
+          <div class="note b">PoC 與正式環境之間，程式上要換的是三個接口：資料連接器（模擬 → 行內 API）、模型連線、登入。Agent、情境、知識、規則、護欄的設定可以直接搬。</div></div></div>
+      <div class="card"><div class="dt"><div class="h2">四、每一種資料放在哪裡</div></div><table><tr><th>資料</th><th>PoC 存放位置</th><th>誰維護</th><th>個資</th><th>目前筆數</th><th>正式環境建議</th></tr>
+        ${row('Agent、情境、工具授權', 'SQLite：docs（agents、skills、tools）', '數據團隊', no, `${c.agents}・${c.skills}・${c.tools}`, '行內資料庫；變更走覆核')}
+        ${row('語意層（詞庫、本體、字典）', 'SQLite：docs（glossary、ontology、dictionary）', '數據團隊、業務 PM', no, `${c.glossary}・${c.ontology}・${c.dictionary}`, '行內資料庫；與全行資料治理對齊')}
+        ${row('知識筆記', 'knowledge/ 資料夾（Markdown）＋ SQLite：docs（notes）', '業務 PM、分析師', no, c.notes || 0, '文件庫＋向量索引；保留 Obsidian 編輯方式')}
+        ${row('商品、活動、文案、推薦規則、Persona', 'SQLite：docs', '業務 PM', no, `${c.products}・${c.campaigns}・${c.offers}・${c.rules}・${c.personas}`, '行內資料庫；可與商品主檔同步')}
+        ${row('護欄、角色、政策', 'SQLite：docs（guardrails、roles、policies）', '風控法遵、主管', no, `${c.guardrails}・${c.roles}・${c.policies}`, '行內資料庫；高風險變更雙人覆核')}
+        ${row('版本與變更單', 'SQLite：versions、changes', '系統自動', no, `${t.versions}・${t.changes}`, '行內資料庫；不可刪改')}
+        ${row('稽核紀錄', 'SQLite：audit（只增不改）', '系統自動', no, t.audit, '送行內稽核日誌平台')}
+        ${row('對話與執行軌跡', 'SQLite：conversations、traces、sessions', '系統自動', yes, `${t.conversations}・${t.traces}`, '行內資料庫，加密、遮蔽後保存；軌跡送監控平台')}
+        ${row('回饋與事件、知識缺口、新說法', 'SQLite：events、kb_gaps、unmatched', '系統自動', may, `${t.events}・${t.kb_gaps}・${t.unmatched}`, '行內資料庫')}
+        ${row('評測題庫與結果', 'SQLite：docs（tests）、evalruns', '數據團隊', no, `${c.tests}・${t.evalruns}`, '行內資料庫；納入上線前檢核')}
+        ${row('客戶、交易、資產', '模擬資料（docs：mock_customers）', '—', yes, c.mock_customers, '<b>不複製</b>：經工具閘道即時查行內系統，只取用必要欄位')}
+        ${row('模型金鑰', '伺服器記憶體；勾選才寫本機檔案', '數據團隊', no, a.llm.key, '金鑰管理系統')}
+      </table></div>`;
   },
 
   async sem() {
@@ -514,7 +603,7 @@ const A = {
   try(q) { S.view = 'front'; guard(async () => { await render(); if (q) send(q); }); },
   cta(conv, a, offer) { api('POST', '/api/events', {conv_id: conv, type: 'cta_click', data: {cta: a, offer: offer || null}}).catch(() => {}); toast('示意：導向既有的「' + a.replace(/^(查看|前往|了解|申請|設定|看)/, '') + '」頁面，不在對話內直接交易', 'w'); },
   fb(mi, v) { const m = S.msgs[mi]; m.fb = v; api('POST', '/api/events', {conv_id: m.a.conv_id, type: 'feedback', data: {value: v}}).catch(() => {}); renderFront(); toast(v === 'up' ? '已記錄：有幫助' : '已記錄：沒幫助，這則對話會進入回覆審核', v === 'up' ? '' : 'w'); },
-  async save(coll, id) { await guard(async () => { const isNew = !id; if (isNew) { id = $('f_id').value.trim(); if (!id) throw new Error('請填代號'); }
+  async save(coll, id) { await guard(async () => { const isNew = !id; if (isNew) { id = $('f_id').value.trim() || (coll === 'notes' ? 'n-' + Date.now().toString(36) : ''); if (!id) throw new Error('請填代號'); }
     const base = isNew ? SPECS['_blank_' + coll] : byId(coll, id), body = collect(SPECS['_' + coll], base); await saveDoc(coll, id, body); }); },
   async del(coll, id) { await guard(async () => { const ch = await api('DELETE', `/api/cfg/${coll}/${id}`); toast(ch.status === '已生效' ? '已刪除' : `刪除已送出覆核（#${ch.id}）`, ch.status === '已生效' ? '' : 'w'); delete S.sel[coll]; delete S.draft[coll]; await renderBack(); }); },
   async toggle(coll, id, key) { await need(coll); const d = byId(coll, id); await saveDoc(coll, id, Object.assign({}, d, {[key]: !d[key]})); },
@@ -526,6 +615,13 @@ const A = {
   agentGrant() { const a = agentRead(); a.skills.forEach(s => (byId('skills', s)?.steps || []).forEach(x => { if (!a.tools.includes(x.tool)) a.tools.push(x.tool); })); S.draft.agents = a; renderBack(); },
   async agentSave(id) { await guard(async () => { const a = agentRead(); const isNew = !id; if (isNew) { id = a._newId; if (!id) throw new Error('請填代號'); a.identity = 'agent:' + id; }
     delete a._newId; const old = byId('agents', id); if (old && old.prompt.text !== a.prompt.text) a.prompt.version = (old.prompt.version || 1) + 1; await saveDoc('agents', id, a); }); },
+  async kbSync() { await guard(async () => { const r = await api('POST', '/api/kb/sync', {}); const p = r.items.filter(i => i.status === '待覆核').length, bad = r.items.filter(i => i.error);
+    toast(r.items.length ? `已同步 ${r.items.length} 篇：${p} 篇待覆核${bad.length ? '；' + bad.length + ' 篇不合規定（' + bad[0].title + '：' + bad[0].error + '）' : ''}` : '資料夾與目前版本相同，沒有需要同步的', r.items.length ? 'w' : ''); await renderBack(); }); },
+  async kbTry() { await guard(async () => { const r = await api('POST', '/api/kb/search', {text: $('kbq').value, channel: $('kbc').value});
+    $('kbr').innerHTML = r.found ? `<div class="stp hi"><div class="sh"><i>✓</i>會引用《${esc(r.top.title)}》〈${esc(r.top.heading)}〉<span class="md">${esc(r.top.level)}・相符度 ${r.top.score}</span></div><div class="sb" style="white-space:pre-line">${esc(r.top.answer)}</div></div>${r.also.length ? `<div class="mut sm">其他相關：${r.also.map(a => '《' + esc(a.title) + '》〈' + esc(a.heading) + '〉').join('、')}</div>` : ''}`
+      : `<div class="note r">知識庫沒有夠相關的內容，Agent 會回答「沒有把握」並記成知識缺口。${r.nearest ? '最接近的是《' + esc(r.nearest.title) + '》〈' + esc(r.nearest.heading) + '〉，但涵蓋不足。' : ''}可以補一篇筆記，或在相關筆記加上別名、小標。</div>`; }); },
+  kbNew(q) { S.tab.kbnew = q; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
+  async kbGap(q, status) { await guard(async () => { await api('POST', '/api/kb/gaps', {question: q, status}); await renderBack(); }); },
   async llmSave(clear) { await guard(async () => { const body = {mode: $('lm_mode').value, timeout: +$('lm_to').value, mask_name: $('lm_mask').checked, remember: $('lm_rem').checked,
       cloud: {kind: $('lm_kind').value, base_url: $('lm_url').value, model: $('lm_model').value}, local: {base_url: $('lm_lurl').value, model: $('lm_lmodel').value}};
     if (clear) body.clear_key = true; else if ($('lm_key').value) body.api_key = $('lm_key').value;
@@ -570,13 +666,14 @@ const A = {
   guide() { const d = $('drawer'); if (d.classList.contains('on') && d.dataset.k === 'guide') { d.classList.remove('on'); d.dataset.k = ''; return; } d.dataset.k = 'guide';
     drawer(closeBtn('示範腳本') + `
     <div class="g"><b>1　同一句話，平台怎麼答</b>對話體驗選林先生，點 <code>下週去東京，刷哪張卡最划算？額度夠嗎？</code>，看右側的執行軌跡。再回 <code>大概 5 萬</code>。</div>
-    <div class="g"><b>2　越用越準</b>前台問 <code>上個月熊貓花多少</code>，答不出來。到「詞庫・本體・字典」把「熊貓」歸入外送平台，再問一次。「評測題庫」重跑會從 13／14 變 14／14。</div>
-    <div class="g"><b>3　後台一改，答案跟著變（含覆核）</b>身分：陳專員。「活動」把日本加碼截止日改 12/5 → 送出覆核。切換成黃經理，在「覆核與版本」先按「影響評估」：系統會指出題庫裡哪幾題的答案會跟著變。核准後回前台再問一次東京的問題。<span class="mut sm">（示範完可在「版本紀錄」復原，或按最下方的重置。）</span></div>
-    <div class="g"><b>4　因人而異的推薦</b>切換陳小姐、王先生，首頁推薦不同。「推薦與文案」看為什麼推、為什麼不推（高資產不推小額信貸）。「客戶 360」關掉行銷同意再看。</div>
-    <div class="g"><b>5　上架一個新 Agent，不用改程式</b>身分：李分析師。「Agent 管理」把外匯 Agent 改成已上架 → 黃經理核准。前台再問 <code>可以換日圓嗎</code>，改由外匯 Agent 回答。</div>
-    <div class="g"><b>6　行內同仁先用</b>前台切「行員助理」：同一題變成建議話術＋客戶重點＋市場話題。問 <code>最近日圓走勢怎麼樣？</code>（市場資訊 Agent 只開放給行員）。</div>
-    <div class="g"><b>7　治理</b>王先生問 <code>這筆不是我刷的</code> → 轉真人。輸入含卡號會被遮蔽。到「回覆審核」由主管審核；「稽核紀錄」看得到每個動作。</div>
-    <div class="g"><b>8　監控</b>「總覽與監控」按「產生模擬流量」，看回答率、轉真人、護欄觸發、推薦點擊率。</div>
+    <div class="g"><b>2　知識庫：答得準、答不出來就說不知道</b>選陳小姐問 <code>幣倍卡機場貴賓室可以用幾次</code>（她沒有幣倍卡，答案來自知識庫並附來源）。再問 <code>房貸利率現在多少</code>：知識庫沒有，Agent 不硬答，問題進入「知識庫」的知識缺口。</div>
+    <div class="g"><b>3　業務自己維護知識</b>身分：陳專員。「知識庫」用「試問」看會引用哪一段；改一篇筆記或按「寫一篇」→ 送出覆核 → 黃經理核准 → 再問一次。也可以用 Obsidian 開啟 knowledge 資料夾編輯，再按「從資料夾同步」。</div>
+    <div class="g"><b>4　後台一改，答案跟著變（含覆核）</b>「活動」把幣倍卡精選通路加碼截止日改 12/5 → 送出覆核 → 黃經理在「覆核與版本」先按「影響評估」再核准 → 回前台再問東京。<span class="mut sm">（示範完可在「版本紀錄」復原。）</span></div>
+    <div class="g"><b>5　越用越準</b>問 <code>上個月熊貓花多少</code> → 「詞庫・本體・字典」把「熊貓」歸入外送平台 → 再問一次。「評測題庫」重跑，全數通過。</div>
+    <div class="g"><b>6　因人而異的推薦</b>切換陳小姐、王先生，首頁推薦不同。「推薦與文案」看為什麼推、為什麼不推。「客戶 360」關掉行銷同意再看。</div>
+    <div class="g"><b>7　上架新 Agent，不改程式</b>李分析師在「Agent 管理」把外匯 Agent 改成已上架 → 黃經理核准 → 前台問 <code>可以換日圓嗎</code>。</div>
+    <div class="g"><b>8　接模型</b>李分析師在「模型」輸入端點與金鑰，或在這台電腦啟動地端模型（平台自動偵測）→「測試連線」→ 回前台問同一題，執行軌跡第 7 步會顯示實際呼叫與改寫檢查結果。</div>
+    <div class="g"><b>9　治理與監控</b>王先生問 <code>這筆不是我刷的</code> → 轉真人。「回覆審核」「稽核紀錄」「總覽與監控」「系統架構」。</div>
     <button class="b bad" onclick="A.reset()">重置所有示範資料</button>`); },
 };
 (async function start() {
