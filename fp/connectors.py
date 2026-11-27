@@ -5,6 +5,9 @@
 """
 
 
+from . import expr
+
+
 class MockBank:
     """模擬的核心系統：發卡、帳務、活動登錄、客戶 360。資料全部是示意的。"""
 
@@ -12,6 +15,7 @@ class MockBank:
 
     def __init__(self, cfg):
         self.cfg = cfg
+        expr.CARD_NAMES.update({p["id"]: p.get("short") or p["name"] for p in cfg.get("products", {}).values()})
 
     def customer(self, cid):
         c = self.cfg.get("mock_customers", {}).get(cid)
@@ -45,7 +49,7 @@ class MockBank:
 
     def profile(self, cid):
         c = self.customer(cid)
-        return {k: c.get(k) for k in ("id", "name", "age", "tone", "consent", "rm", "years", "salary", "fx_account", "channel_pref", "interests", "assets")}
+        return {k: c.get(k) for k in ("id", "name", "age", "tone", "consent", "rm", "years", "salary", "fx_account", "channel_pref", "interests", "assets", "tier")}
 
     def rewards(self, cid):
         return dict(self.customer(cid)["reward"])

@@ -56,7 +56,7 @@ async def main():
 
         # 1 同一句話
         t = await ask("下週去東京，刷哪張卡最划算？額度夠嗎？")
-        assert "卡 B 較划算" in t and "NT$32,000" in t and "主動提醒" in t, t
+        assert "幣倍卡較划算" in t and "NT$32,000" in t and "主動提醒" in t, t
         t = await ask("大概 5 萬")
         assert "還差約 NT$18,000" in t and "以審核結果為準" in t, t
         assert "工具取得資料" in await pg.inner_text(".tr")
@@ -83,7 +83,7 @@ async def main():
         await pg.evaluate("A.view('front')")
         await settle()
         t = await ask("下週去東京，刷哪張卡最划算？額度夠嗎？")
-        assert "只到 12/5" in t and "卡 A 1.5% 較划算" in t, t
+        assert "只到 12/5" in t and "DAWHO 卡 4.5% 較划算" in t, t
 
         # 3 越用越準
         t = await ask("上個月熊貓花多少")
@@ -107,7 +107,7 @@ async def main():
         # 4 個人化
         await pg.evaluate("A.cust('C003')")
         await settle()
-        assert "卡 D" in await pg.inner_text(".bn")
+        assert "幣倍卡" in await pg.inner_text(".bn")
         await open_("reco")
         await pg.evaluate("A.sel('rc','C003')")
         await settle()

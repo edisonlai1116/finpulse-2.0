@@ -26,6 +26,7 @@ def features(cfg, bank, cid):
         "bill_amt": c["bill"]["amount"], "rm": c.get("rm") or "", "has_rm": bool(c.get("rm")),
         "fx_account": bool(c.get("fx_account")), "salary": bool(c.get("salary")), "years": c.get("years", 0),
         "overseas_spend": sum(t["amount"] for t in c["tx"] if t.get("region")),
+        "tier": c.get("tier", "大大"),
     }
     env = {"f": f, "p": biz["params"]}
     personas = sorted(cfg.get("personas", {}).values(), key=lambda p: p.get("order", 99))
@@ -69,7 +70,7 @@ def _funcs(cfg, bank, cid, today):
         d = date or today
         for k in cfg["campaigns"].values():
             if (k["status"] == "已發布" and k.get("region") and k.get("need_register") and k["card"] in held
-                    and k["id"] not in reg and k["start"] <= d <= k["end"] and (not region or region == k["region"])):
+                    and k["id"] not in reg and k["start"] <= d <= k["end"] and (not region or k["region"] in (region, "OV"))):
                 return dict(k, end_md=expr.fmt_md(k["end"]))
         return None
 

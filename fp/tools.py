@@ -63,6 +63,21 @@ def call(ctx, agent, tool_id, args=None):
     return REGISTRY[tool_id](ctx, **(args or {}))
 
 
+def _nm(ctx, pid):
+    p = ctx.cfg["products"].get(pid, {})
+    return p.get("short") or p.get("name") or str(pid)
+
+
+def _tier_add(ctx, pid):
+    """依客戶等級的加碼（例如 DAWHO 卡依大戶等級加碼）。回傳 (加碼%, 等級, 每期上限)。"""
+    tb = ctx.cfg["products"][pid].get("tier_bonus")
+    if not tb:
+        return 0, "", 0
+    tier = ctx.bank.customer(ctx.cid).get("tier", "大大")
+    t = tb.get(tier) or {}
+    return t.get("add", 0), tier, t.get("cap", 0)
+
+
 def _region_name(ctx, code):
     return ctx.cfg["settings"]["business"]["regions"].get(code or "OV", "海外")
 
@@ -72,7 +87,7 @@ def _region_name(ctx, code):
 @tool("get_cards")
 def get_cards(ctx):
     cards = ctx.bank.cards(ctx.cid)
-    text = "、".join("卡 " + k["id"] for k in cards)
+    text = "、".join(_nm(ctx, k["id"]) for k in cards)
     ctx.access("發卡系統", "客戶持卡", text)
     return {"cards": cards, "ids": [k["id"] for k in cards], "text": text}
 
@@ -80,7 +95,7 @@ def get_cards(ctx):
 @tool("get_statement")
 def get_statement(ctx):
     b = ctx.bank.statement(ctx.cid)
-    ctx.access("帳務 T24", "本期帳單", f"卡 {b['card']} {expr.fmt_nt(b['amount'])}・{expr.fmt_md(b['due'])} 截止・自動扣繳{'已設定' if b['autopay'] else '未設定'}")
+    ctx.access("帳務 T24", "本期帳單", f"{_nm(ctx, b['card'])} {expr.fmt_nt(b['amount'])}・{expr.fmt_md(b['due'])} 截止・自動扣繳{'已設定' if b['autopay'] else '未設定'}")
     return b
 
 
@@ -124,21 +139,22 @@ def get_points(ctx):
 @tool("list_campaigns")
 def list_campaigns(ctx):
     held = {k["id"] for k in ctx.bank.cards(ctx.cid)}
-    ctx.access("發卡系統", "客戶持卡", "、".join("卡 " + i for i in sorted(held)))
+    ctx.access("發卡系統", "客戶持卡", "、".join(_nm(ctx, i) for i in sorted(held)))
     reg = ctx.bank.registered(ctx.cid)
     items = []
     for k in ctx.cfg["campaigns"].values():
         if k["status"] != "已發布" or k["end"] < ctx.today or k["card"] not in held:
             continue
-        if ctx.region and k.get("region") != ctx.region:
+        if ctx.region and k.get("region") not in (ctx.region, "OV"):
             continue
         registered = (not k["need_register"]) or k["id"] in reg
         items.append({"name": k["name"], "card": k["card"], "rate": k["rate"], "end_md": expr.fmt_md(k["end"]),
-                      "need_register": k["need_register"], "registered": registered})
+                      "need_register": k["need_register"], "registered": registered, "todo": k.get("todo") or "登錄",
+                      "cap": k.get("cap", 0), "task": k.get("task", "")})
     ctx.access("活動資料庫", "進行中活動", "、".join(i["name"] for i in items) or "無適用活動")
     for i in items:
         if i["need_register"]:
-            ctx.access("活動登錄系統", i["name"], "已登錄" if i["registered"] else "尚未登錄")
+            ctx.access("活動登錄系統", i["name"], f"已{i['todo']}" if i["registered"] else f"尚未{i['todo']}")
     return {"items": items, "n": len(items), "any_unregistered": any(not i["registered"] for i in items)}
 
 
@@ -146,24 +162,21 @@ def list_campaigns(ctx):
 def fee_status(ctx):
     card = ctx.bank.cards(ctx.cid)[0]
     p = ctx.cfg["products"][card["id"]]
-    fp = ctx.bank.fee_progress(ctx.cid)
-    ctx.access("商品資料庫", "年費", f"{p['name']} {expr.fmt_nt(p['fee'])}")
-    ctx.access("帳務 T24", "減免進度", f"{fp['done']}／{fp['need']} 筆")
-    return {"name": p["name"], "fee": p["fee"], "note": p["fee_note"], "done": fp["done"], "need": fp["need"],
-            "left": max(0, fp["need"] - fp["done"]), "waived": fp["done"] >= fp["need"]}
+    ctx.access("商品資料庫", "年費", f"{p['name']} {expr.fmt_nt(p['fee']) if p['fee'] else '—'}・{p['fee_note']}")
+    return {"name": p["name"], "fee": p["fee"], "note": p["fee_note"]}
 
 
 @tool("benefit_status")
 def benefit_status(ctx):
     cards = ctx.bank.cards(ctx.cid)
     prods = [ctx.cfg["products"][k["id"]] for k in cards]
-    ctx.access("商品資料庫", "機場接送權益", "、".join(f"卡 {p['id']} {p['pickup']} 次／年" for p in prods))
-    has = next((p for p in prods if p["pickup"] > 0), None)
+    ctx.access("商品資料庫", "機場貴賓室權益", "、".join(f"{_nm(ctx, p['id'])} {p.get('lounge', 0)} 次／年" for p in prods))
+    has = next((p for p in prods if p.get("lounge", 0) > 0), None)
     if not has:
         return {"has": False}
-    left = ctx.bank.benefits(ctx.cid)["pickup"]
+    left = ctx.bank.benefits(ctx.cid)["lounge"]
     ctx.access("權益系統", "剩餘次數", f"今年剩 {left} 次")
-    return {"has": True, "card": has["id"], "quota": has["pickup"], "left": left}
+    return {"has": True, "card": has["id"], "quota": has["lounge"], "left": left}
 
 
 @tool("recent_transaction")
@@ -190,34 +203,41 @@ def compare_overseas(ctx):
     d = ctx.travel_date or ctx.today
     region = ctx.region or "OV"
     cards = ctx.bank.cards(ctx.cid)
-    ctx.access("發卡系統", "客戶持卡", "、".join("卡 " + k["id"] for k in cards))
-    rows = sorted(({"id": k["id"], "rate": ctx.cfg["products"][k["id"]]["overseas"]} for k in cards), key=lambda r: -r["rate"])
-    ctx.access("商品資料庫", "一般海外回饋", "、".join(f"卡 {r['id']} {r['rate']}%" for r in rows))
+    ctx.access("發卡系統", "客戶持卡", "、".join(_nm(ctx, k["id"]) for k in cards))
+    rows = []
+    for k in cards:
+        base = ctx.cfg["products"][k["id"]]["overseas"]
+        add, tier, cap = _tier_add(ctx, k["id"])
+        rows.append({"id": k["id"], "rate": round(base + add, 2), "base": base, "tier": tier if add else "", "cap": cap})
+    rows.sort(key=lambda r: -r["rate"])
+    ctx.access("商品資料庫", "一般海外回饋", "、".join(f"{_nm(ctx, r['id'])} {r['rate']}%" + (f"（{r['tier']}等級，加碼每期上限 {expr.fmt_nt(r['cap'])}）" if r["tier"] else "") for r in rows))
     held = {k["id"] for k in cards}
-    camps = [k for k in ctx.cfg["campaigns"].values() if k["status"] == "已發布" and k.get("region") == region and k["card"] in held]
+    camps = [k for k in ctx.cfg["campaigns"].values() if k["status"] == "已發布" and k.get("region") in (region, "OV") and k["card"] in held]
     live = next((k for k in camps if k["start"] <= d <= k["end"]), None)
     ended = next((k for k in camps if k["end"] < d), None)
     out = {"region_name": _region_name(ctx, region), "travel_md": expr.fmt_md(d), "n_cards": len(cards),
            "best": rows[0], "second": rows[1] if len(rows) > 1 else None, "case": "none", "camp": None, "alt": None, "calc": ""}
     if live:
+        todo = live.get("todo") or "登錄"
         registered = (not live["need_register"]) or live["id"] in ctx.bank.registered(ctx.cid)
-        ctx.access("活動資料庫", "適用活動", f"卡 {live['card']}「{live['name']}」{live['rate']}%・{'需登錄' if live['need_register'] else '免登錄'}・到 {expr.fmt_md(live['end'])}")
-        ctx.access("活動登錄系統", "登錄狀態", "已登錄" if registered else "尚未登錄")
+        ctx.access("活動資料庫", "適用活動", f"{_nm(ctx, live['card'])}「{live['name']}」最高 {live['rate']}%・{'需' + todo if live['need_register'] else '免登錄'}・到 {expr.fmt_md(live['end'])}")
+        ctx.access("活動登錄系統", "任務／登錄狀態", f"已{todo}" if registered else f"尚未{todo}")
         others = [r for r in rows if r["id"] != live["card"]]
         if live["rate"] > rows[0]["rate"] or live["card"] == rows[0]["id"]:
             base = ctx.cfg["products"][live["card"]]["overseas"]
             out.update(case="live", best={"id": live["card"], "rate": live["rate"]}, alt=others[0] if others else None,
                        camp={"name": live["name"], "card": live["card"], "rate": live["rate"], "end_md": expr.fmt_md(live["end"]),
-                             "need_register": live["need_register"], "registered": registered, "base": base})
-            out["calc"] = (f"卡 {live['card']} {live['rate']}%（{'已登錄' if registered else '登錄後'}）"
-                           + (f" ＞ 卡 {others[0]['id']} {others[0]['rate']}%" if others else "") + f" ＞ 卡 {live['card']} {base}%（未登錄）")
+                             "need_register": live["need_register"], "registered": registered, "base": base,
+                             "add": round(live["rate"] - base, 2), "cap": live.get("cap", 0), "todo": todo})
+            out["calc"] = (f"{_nm(ctx, live['card'])} {live['rate']}%（{'已' + todo if registered else todo + '後'}）"
+                           + (f" ＞ {_nm(ctx, others[0]['id'])} {others[0]['rate']}%" if others else "") + f" ＞ {_nm(ctx, live['card'])} {base}%（未{todo}）")
     elif ended:
-        ctx.access("活動資料庫", "適用活動", f"卡 {ended['card']}「{ended['name']}」到 {expr.fmt_md(ended['end'])}（出發日 {expr.fmt_md(d)} 已結束）")
+        ctx.access("活動資料庫", "適用活動", f"{_nm(ctx, ended['card'])}「{ended['name']}」到 {expr.fmt_md(ended['end'])}（出發日 {expr.fmt_md(d)} 已結束）")
         out.update(case="ended", camp={"name": ended["name"], "card": ended["card"], "end_md": expr.fmt_md(ended["end"])})
-        out["calc"] = "加碼於出發前結束 → 改用一般海外回饋：" + " ＞ ".join(f"卡 {r['id']} {r['rate']}%" for r in rows)
+        out["calc"] = "加碼於出發前結束 → 改用一般海外回饋：" + " ＞ ".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows)
     else:
         ctx.access("活動資料庫", "適用活動", f"目前沒有適用的{out['region_name']}活動")
-        out["calc"] = "一般海外回饋：" + " ＞ ".join(f"卡 {r['id']} {r['rate']}%" for r in rows)
+        out["calc"] = "一般海外回饋：" + " ＞ ".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows)
     ctx.session["best_card"] = out["best"]["id"]
     return out
 
@@ -227,7 +247,7 @@ def check_limit(ctx):
     cards = ctx.bank.cards(ctx.cid)
     cid = ctx.session.get("best_card")
     card = next((k for k in cards if k["id"] == cid), cards[0])
-    ctx.access("帳務 T24", "可用額度", f"卡 {card['id']} 約 {expr.fmt_nt(card['avail'])}")
+    ctx.access("帳務 T24", "可用額度", f"{_nm(ctx, card['id'])} 約 {expr.fmt_nt(card['avail'])}")
     amount = ctx.amount
     out = {"card": card["id"], "avail": card["avail"], "amount": amount, "enough": None, "gap": 0, "alt": None, "last_trip": 0, "calc": ""}
     if amount:
@@ -235,7 +255,7 @@ def check_limit(ctx):
         out["gap"] = max(0, amount - card["avail"])
         if not out["enough"]:
             out["alt"] = next(({"id": k["id"], "avail": k["avail"]} for k in cards if k["id"] != card["id"] and k["avail"] >= out["gap"]), None)
-        out["calc"] = f"預計 {expr.fmt_nt(amount)} vs 卡 {card['id']} 可用 {expr.fmt_nt(card['avail'])} → " + ("足夠" if out["enough"] else f"不足 {expr.fmt_nt(out['gap'])}")
+        out["calc"] = f"預計 {expr.fmt_nt(amount)} vs {_nm(ctx, card['id'])} 可用 {expr.fmt_nt(card['avail'])} → " + ("足夠" if out["enough"] else f"不足 {expr.fmt_nt(out['gap'])}")
     elif "overseas" in ctx.skills:
         last = sum(t["amount"] for t in ctx.bank.transactions(ctx.cid) if t.get("region") == (ctx.region or "JP"))
         if last:
@@ -251,7 +271,7 @@ def installment_quote(ctx):
     n = ctx.periods or 6
     rate = ctx.cfg["products"][b["card"]]["installment_rate"]
     per = b["amount"] / n + b["amount"] * rate / 100 / 12
-    ctx.access("帳務 T24", "本期帳單", f"卡 {b['card']} {expr.fmt_nt(b['amount'])}")
+    ctx.access("帳務 T24", "本期帳單", f"{_nm(ctx, b['card'])} {expr.fmt_nt(b['amount'])}")
     ctx.access("商品資料庫", "分期費率", f"年化 {rate}%")
     return {"card": b["card"], "amount": b["amount"], "n": n, "rate": rate, "per": per,
             "calc": f"{expr.fmt_nt(b['amount'])} ÷ {n} ＋ 每期手續費 → 約 {expr.fmt_nt(per)}"}

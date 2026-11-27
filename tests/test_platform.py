@@ -58,9 +58,9 @@ class EngineTest(unittest.TestCase):
         r = say(self.s, "C001", "下週去東京，刷哪張卡最划算？額度夠嗎？", session=sess)
         text = runtime.reply_text(r)
         self.assertEqual(r["meta"]["skills"], ["overseas", "limit"])
-        self.assertIn("卡 B 較划算", text)
+        self.assertIn("幣倍卡較划算", text)
         self.assertIn("NT$32,000", text)
-        self.assertEqual(r["reply"]["proactive"]["offer"], "海外加碼活動登錄")
+        self.assertEqual(r["reply"]["proactive"]["offer"], "幣倍卡精選通路加碼任務")
         self.assertIn("活動登錄系統", r["reply"]["sources"])
         r2 = say(self.s, "C001", "大概 5 萬", session=sess)
         t2 = runtime.reply_text(r2)
@@ -72,7 +72,7 @@ class EngineTest(unittest.TestCase):
         c = dict(self.s.get("mock_customers", "C001"), registered=["K1"])
         self.s.put("mock_customers", "C001", c, "test")
         r = say(self.s, "C001", "下週去東京，刷哪張卡最划算？")
-        self.assertIn("您已登錄", runtime.reply_text(r))
+        self.assertIn("您已完成指定任務", runtime.reply_text(r))
         self.assertIsNone(r["reply"]["proactive"])
 
     def test_unknown_term_flows_back_to_semantic_layer(self):
@@ -95,7 +95,7 @@ class EngineTest(unittest.TestCase):
 
     def test_personalization_differs_by_customer(self):
         tops = {c: runtime.home(self.s, c)["top"]["offer"] for c in ("C001", "C002", "C003")}
-        self.assertEqual(tops, {"C001": "海外加碼活動登錄", "C002": "網購卡推薦", "C003": "頂級卡升等邀請"})
+        self.assertEqual(tops, {"C001": "幣倍卡精選通路加碼任務", "C002": "DAWAY 卡推薦", "C003": "幣倍卡推薦"})
 
     def test_guardrail_excludes_small_loan_for_high_asset(self):
         cfg = self.s.snapshot()
@@ -158,7 +158,7 @@ class PlatformTest(unittest.TestCase):
         governance.decide(self.s, mgr, governance.submit(self.s, data, "agents", "perks", ag)["id"], True)
         r = say(self.s, "C001", "休息室可以用幾次")
         self.assertEqual(r["meta"]["agents"], ["權益 Agent"])
-        self.assertIn("卡 B、卡 A", runtime.reply_text(r))
+        self.assertIn("幣倍卡、DAWHO 卡", runtime.reply_text(r))
 
     def test_publish_blocked_when_tool_not_granted(self):
         fx = dict(self.s.get("agents", "fx"), status="已上架", tools=[])
@@ -192,11 +192,11 @@ class GovernanceTest(unittest.TestCase):
     def test_change_needs_approval_and_changes_answer(self):
         ch = self._camp_change()
         self.assertEqual((ch["risk"], ch["status"]), ("中", "待覆核"))
-        self.assertIn("卡 B 較划算", runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？")))
+        self.assertIn("幣倍卡較划算", runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？")))
         governance.decide(self.s, self.mgr, ch["id"], True)
         text = runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？"))
         self.assertIn("只到 12/5", text)
-        self.assertIn("卡 A 1.5% 較划算", text)
+        self.assertIn("DAWHO 卡 4.5% 較划算", text)
 
     def test_permissions(self):
         with self.assertRaises(governance.Forbidden):
@@ -227,7 +227,7 @@ class GovernanceTest(unittest.TestCase):
             governance.submit(self.s, self.pm, "rules", "R2", dict(r, when="__import__('os')"))
         k = self.s.get("campaigns", "K1")
         with self.assertRaises(governance.Invalid):
-            governance.submit(self.s, self.pm, "campaigns", "K1", dict(k, end="2026-10-01"))
+            governance.submit(self.s, self.pm, "campaigns", "K1", dict(k, end="2026-06-01"))
 
     def test_impact_analysis_and_rollback(self):
         ch = self._camp_change()

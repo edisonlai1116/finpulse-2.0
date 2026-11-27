@@ -65,7 +65,7 @@ function renderFront() {
     <div class="card pf">
       <div class="h2">${c.name}的輪廓<small>Agent 看得到的</small></div>
       <div class="r"><label>客群</label><span><span class="tag g">${f.segment}</span> 資產約 ${wan(f.aum)}</span></div>
-      <div class="r"><label>持卡</label><span>${p.cards.map(k => `卡 ${k.id}（可用 ${nt(k.avail)}）`).join('<br>')}</span></div>
+      <div class="r"><label>持卡</label><span>${p.cards.map(k => `${esc(k.name)}（可用 ${nt(k.avail)}）`).join('<br>')}</span></div>
       <div class="r"><label>往來</label><span>${p.profile.years} 年${p.profile.salary ? '・薪轉' : ''}${p.profile.fx_account ? '・外幣帳戶' : ''}${p.profile.rm ? '・理專 ' + p.profile.rm : ''}</span></div>
       <div class="r"><label>偏好</label><span>${p.profile.interests.join('、')}｜語氣${p.profile.tone}</span></div>
       <div class="r"><label>行銷同意</label><span>${p.profile.consent ? '<span class="tag ok">已同意</span>' : '<span class="tag bad">未同意</span>'}</span></div>
@@ -172,8 +172,8 @@ async function saveDoc(coll, id, body, note) {
   });
 }
 const SPECS = {
-  products: [['name', '名稱', 'text'], ['overseas', '海外回饋 %', 'number'], ['domestic', '國內回饋 %', 'number'], ['online', '網購回饋 %', 'number'], ['fee', '年費', 'number'], ['fee_note', '年費說明', 'text'], ['cap', '回饋上限', 'number'], ['pickup', '機場接送次數', 'number'], ['installment_rate', '分期年化 %', 'number'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
-  campaigns: [['name', '活動名稱', 'text'], ['card', '適用卡', 'select', () => D.products.map(p => [p.id, p.name])], ['region', '地區', 'select', [['', '不限地區'], ['JP', '日本'], ['KR', '韓國'], ['OV', '海外']]], ['rate', '回饋 %', 'number'], ['need_register', '登錄', 'bool', '需要登錄'], ['start', '開始日', 'date'], ['end', '截止日', 'date'], ['cap', '每戶上限', 'number'], ['exclusions', '排除項目', 'text'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
+  products: [['name', '名稱', 'text'], ['short', '對客簡稱', 'text'], ['reward', '回饋方式', 'text'], ['overseas', '國外基本回饋 %', 'number'], ['domestic', '國內基本回饋 %', 'number'], ['tier_bonus', '依等級加碼', 'json', 3, '例如 {"大戶": {"add": 2.5, "cap": 400}}；add 是加碼 %，cap 是每期上限'], ['lounge', '機場貴賓室次數／年', 'number'], ['source', '資料來源', 'text'], ['fee', '年費', 'number'], ['fee_note', '年費說明', 'text'], ['installment_rate', '分期試算用年化 %', 'number'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
+  campaigns: [['name', '活動名稱', 'text'], ['card', '適用卡', 'select', () => D.products.map(p => [p.id, p.name])], ['region', '地區', 'select', [['', '不限地區'], ['JP', '日本'], ['KR', '韓國'], ['OV', '海外']]], ['rate', '最高回饋 %', 'number', null, '含基本回饋'], ['bonus', '其中加碼 %', 'number'], ['need_register', '條件', 'bool', '需要登錄或完成任務'], ['todo', '客戶要做的事', 'text', null, '例如：登錄、完成指定任務'], ['task', '任務內容', 'textarea', 2], ['start', '開始日', 'date'], ['end', '截止日', 'date'], ['cap', '加碼每期上限', 'number'], ['exclusions', '排除與注意', 'text'], ['source', '資料來源', 'text'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
   market: [['title', '標題', 'text'], ['date', '日期', 'date'], ['topics', '主題', 'tags', null, 'JP、KR、FX、ALL'], ['source', '來源', 'text'], ['body', '摘要', 'textarea', 4], ['enabled', '狀態', 'bool', '啟用']],
   personas: [['name', '名稱', 'text'], ['kind', '類型', 'select', [['segment', '客群（互斥，依順序取第一個）'], ['behavior', '行為標籤（可多個）']]], ['order', '順序', 'number'], ['when', '條件', 'expr', null, '可用 f.aum、f.share[\'網購\']、f.travel_soon、f.salary、f.has_rm、p.aum_hi'], ['desc', '說明', 'text'], ['tone_hint', '溝通語氣', 'text'], ['enabled', '狀態', 'bool', '啟用']],
   guardrails: [['name', '名稱', 'text'], ['desc', '說明', 'text'], ['enabled', '狀態', 'bool', '啟用']],
@@ -347,7 +347,7 @@ const P = {
     }
     if (tab === 'o') {
       const p = (await api('GET', '/api/customer/' + S.cust)), f = p.features, ents = D.ontology.filter(e => e.type === 'entity'), rels = D.ontology.filter(e => e.type === 'relation'), E = id => ents.find(e => e.id === id);
-      const inst = {customer: p.profile.name, card: p.cards.map(k => '卡 ' + k.id).join('、'), asset: wan(f.aum), txn: p.tx.length + ' 筆', campaign: p.campaigns.length + ' 檔需登錄', segment: [f.segment, ...f.personas].join('・'), category: Object.keys(f.by).length + ' 類', registration: p.campaigns.filter(c => c.registered).length ? '已登錄' : '尚未登錄', offer: (p.reco.list[0] || {offer: '無'}).offer, preference: p.profile.interests.join('、')};
+      const inst = {customer: p.profile.name, card: p.cards.map(k => k.name).join('、'), asset: wan(f.aum), txn: p.tx.length + ' 筆', campaign: p.campaigns.length + ' 檔需登錄', segment: [f.segment, ...f.personas].join('・'), category: Object.keys(f.by).length + ' 類', registration: p.campaigns.filter(c => c.registered).length ? '已登錄' : '尚未登錄', offer: (p.reco.list[0] || {offer: '無'}).offer, preference: p.profile.interests.join('、')};
       return head('語意層', '客戶本體：把客戶、商品、活動、交易連起來，Agent 沿著關係找答案', tabs)
         + `<div class="card dt"><div class="h2">本體關係圖<small>目前套用的實例：${p.profile.name}（在「對話體驗」切換客戶）</small></div>
         <svg class="ont" viewBox="0 0 600 370" style="width:100%;max-width:860px;align-self:center">${rels.map(r => { const a = E(r.from), b = E(r.to); return `<line x1="${a.x}" y1="${a.y + 18}" x2="${b.x}" y2="${b.y - 18}"/><text class="rl" x="${(a.x + b.x) / 2 + 4}" y="${(a.y + b.y) / 2 + 4}">${r.name}</text>`; }).join('')}${ents.map(n => `<g class="${n.id === 'customer' ? 'c' : ''}"><rect x="${n.x - 76}" y="${n.y - 18}" width="152" height="38" rx="6"/><text x="${n.x}" y="${n.y - 3}" text-anchor="middle">${n.name}</text><text x="${n.x}" y="${n.y + 13}" text-anchor="middle" class="rl" ${n.id === 'customer' ? 'style="fill:#C8D3E3"' : ''}>${esc(inst[n.id] || '')}</text></g>`).join('')}</svg></div>
@@ -358,12 +358,13 @@ const P = {
   },
 
   products: () => collPage({coll: 'products', title: '商品', desc: '信用卡的年費、回饋、權益一處維護；所有情境與推薦引用同一份',
-    cols: [['卡片', p => `<b>${esc(p.name)}</b>`], ['年費', p => p.fee ? nt(p.fee) : '免年費'], ['國內', p => p.domestic + '%'], ['海外', p => `<b>${p.overseas}%</b>`], ['網購', p => p.online + '%'], ['機場接送', p => p.pickup >= 99 ? '不限' : p.pickup + ' 次'], ['狀態', p => stTag(p.status)]],
-    blank: {name: '', fee: 0, fee_note: '', domestic: 1, overseas: 1, online: 1, cap: 0, pickup: 0, lounge: 0, installment_rate: 9, status: '草稿'}, note: '改回饋率、年費屬中風險，主管核准後才生效。'}),
+    cols: [['卡片', p => `<b>${esc(p.name)}</b><div class="mut sm">代號 ${p.id}・${esc(p.reward || '')}</div>`], ['國內', p => p.domestic + '%'], ['國外', p => `<b>${p.overseas}%</b>`], ['依等級加碼', p => p.tier_bonus ? Object.entries(p.tier_bonus).map(([k, v]) => `<span class="tag g">${k} +${v.add}%</span>`).join(' ') : '<span class="mut">—</span>'], ['年費', p => (p.fee ? nt(p.fee) + '・' : '') + esc(p.fee_note || '')], ['貴賓室', p => p.lounge ? p.lounge + ' 次' : '—'], ['狀態', p => stTag(p.status)]],
+    blank: {name: '', short: '', reward: '', fee: 0, fee_note: '', domestic: 1, overseas: 1, online: 1, cap: 0, pickup: 0, lounge: 0, installment_rate: 9, status: '草稿', source: ''}, wide: true,
+    note: '數字依永豐銀行公開資訊整理（2026/11/27 查核），完整條款在「知識庫」的對應筆記。改回饋率、年費屬中風險，主管核准後才生效。'}),
   campaigns: () => collPage({coll: 'campaigns', needs: ['products'], title: '活動', desc: '活動的效期、回饋與登錄條件；到期後 Agent 自動不再引用', del: true,
-    cols: [['活動', k => `<b>${esc(k.name)}</b>`], ['適用卡', k => '卡 ' + k.card], ['回饋', k => k.rate + '%'], ['登錄', k => k.need_register ? '需登錄' : '免登錄'], ['效期', k => `<span class="mut">${mdd(k.start)}–${mdd(k.end)}</span>${k.end < S.boot.business.today ? ' <span class="tag bad">已到期</span>' : ''}`], ['狀態', k => stTag(k.status)]],
+    cols: [['活動', k => `<b>${esc(k.name)}</b>`], ['適用卡', k => esc(byId('products', k.card)?.short || k.card)], ['回饋', k => '最高 ' + k.rate + '%'], ['條件', k => k.need_register ? '需' + esc(k.todo || '登錄') : '不需登錄'], ['效期', k => `<span class="mut">${mdd(k.start)}–${mdd(k.end)}</span>${k.end < S.boot.business.today ? ' <span class="tag bad">已到期</span>' : ''}`], ['狀態', k => stTag(k.status)]],
     blank: {name: '', card: 'A', region: '', rate: 2, need_register: true, start: '2026-12-01', end: '2026-12-31', cap: 500, exclusions: '', status: '草稿'},
-    note: '試試看：把「日本實體消費加碼」截止日改成 12/5 → 送出覆核 → 切換成主管，在「覆核與版本」先看影響評估再核准 → 回前台再問一次東京的問題。'}),
+    note: '試試看：把「幣倍卡精選通路加碼」截止日改成 12/5 → 送出覆核 → 切換成主管，在「覆核與版本」先看影響評估再核准 → 回前台再問一次東京的問題。'}),
   market: () => collPage({coll: 'market', title: '市場資訊', desc: '市場摘要（來源：水晶球，PoC 為模擬內容）。提供行員作為與客戶互動的話題，不提供投資建議', del: true,
     cols: [['標題', m => `<b>${esc(m.title)}</b>`], ['日期', m => mdd(m.date)], ['主題', m => m.topics.map(t => `<span class="tag">${t}</span>`).join(' ')], ['來源', m => esc(m.source)], ['啟用', m => m.enabled ? '<span class="tag ok">啟用</span>' : '<span class="tag">停用</span>']],
     blank: {title: '', date: S.boot.business.today, topics: ['ALL'], source: '水晶球（模擬內容）', body: '', enabled: true},
@@ -394,7 +395,7 @@ const P = {
         <div class="card dt"><div class="h2">近兩個月消費結構</div>${bars(top, t => t[0], t => t[1], t => nt(t[1]) + '・' + Math.round(t[1] / f.total * 100) + '%')}
           <div class="h2" style="margin-top:6px">這位客戶會被推薦什麼</div>${p.reco.list.map((x, n) => `<div class="stp${n ? '' : ' hi'}"><div class="sh"><i>${n + 1}</i>${esc(x.offer)}<span class="md">${esc(x.rule)}</span></div><div class="sb"><div>${esc(x.text)}</div><div class="mut">原因：${esc(x.why)}</div></div></div>`).join('') || '<div class="mut sm">沒有符合的推薦</div>'}
           ${p.reco.excluded.map(x => `<div class="kv2 sm"><span class="tag bad">排除</span><b>${esc(x.offer)}</b><span class="mut">${esc(x.reason)}</span></div>`).join('')}</div>
-        <div class="card"><div class="dt"><div class="h2">交易明細<small>帳務（示意）</small></div></div><div style="max-height:420px;overflow:auto"><table><tr><th>日期</th><th>商店</th><th>類別</th><th>金額</th><th>卡</th></tr>${p.tx.map(t => `<tr><td class="mut">${t.date.slice(5)}</td><td>${esc(t.merchant)}</td><td><span class="tag">${t.category}</span></td><td>${nt(t.amount)}</td><td>卡 ${t.card}</td></tr>`).join('')}</table></div></div></div>`;
+        <div class="card"><div class="dt"><div class="h2">交易明細<small>帳務（示意）</small></div></div><div style="max-height:420px;overflow:auto"><table><tr><th>日期</th><th>商店</th><th>類別</th><th>金額</th><th>卡</th></tr>${p.tx.map(t => `<tr><td class="mut">${t.date.slice(5)}</td><td>${esc(t.merchant)}</td><td><span class="tag">${t.category}</span></td><td>${nt(t.amount)}</td><td>${esc((p.cards.find(k => k.id === t.card) || {}).name || t.card)}</td></tr>`).join('')}</table></div></div></div>`;
   },
 
   async reco() {

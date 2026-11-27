@@ -57,6 +57,15 @@ FILTERS = {"nt": fmt_nt, "md": fmt_md, "wan": fmt_wan, "pct": fmt_pct,
            "int": lambda v: str(int(v)) if v is not None else "",
            "num": lambda v: format(int(v), ",") if v is not None else ""}
 
+CARD_NAMES = {}  # 商品代號 → 對客簡稱，由資料連接器載入設定時更新
+
+
+def fmt_card(v):
+    return CARD_NAMES.get(str(v), str(v))
+
+
+FILTERS["card"] = fmt_card
+
 BASE_FUNCS = {"len": lambda v: len(v) if v is not None else 0, "min": min, "max": max,
               "round": round, "abs": abs, "int": int, "str": str,
               "nt": fmt_nt, "md": fmt_md, "wan": fmt_wan, "pct": fmt_pct}
