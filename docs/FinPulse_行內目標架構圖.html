@@ -1,0 +1,317 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FinPulse Agent Platform｜行內建置目標架構</title><style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:"Microsoft JhengHei","PingFang TC","Noto Sans CJK TC",Arial,sans-serif;color:#1F2937;background:#F6F7F9;font-size:14px;line-height:1.6}
+.wrap{max-width:1440px;margin:0 auto;padding:22px 20px 60px}header{background:#13294B;color:#fff;border-radius:12px;padding:22px 26px;border-left:8px solid #D4892A}
+h1{font-size:26px;font-weight:900}h1 em{font-style:normal;color:#D4892A}header p{color:#C8D3E3;font-weight:700;margin-top:4px}
+.meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.meta span{background:rgba(255,255,255,.12);border-radius:4px;padding:2px 10px;font-size:12.5px;font-weight:800}.meta .w{background:#D4892A}
+section{background:#fff;border:1px solid #E2E6EC;border-radius:12px;padding:18px 20px;margin-top:16px}
+h2{font-size:18px;font-weight:900;color:#13294B;border-left:5px solid #D4892A;padding-left:10px;margin-bottom:12px}h2 small{font-size:13px;color:#6B7685;font-weight:700;margin-left:10px}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}svg{display:block;width:100%;min-width:1040px;height:auto;font-family:inherit}
+.lg{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;font-weight:800;color:#4F5B6B;margin-bottom:8px}.lg i{display:inline-block;width:26px;border-top:3px solid #13294B;vertical-align:middle;margin-right:6px}.lg i.g{border-top:3px dashed #D4892A}.lg i.m{border-top:2px dashed #8E9BAE}.lg b{display:inline-block;width:16px;height:11px;border:1.5px dashed #8E9BAE;border-radius:2px;vertical-align:middle;margin-right:6px}
+.note{background:#FDF4E7;border:1px solid #EBC88F;border-radius:8px;padding:9px 13px;font-weight:700;color:#7A4A12;margin-top:10px;font-size:13.5px}.note.b{background:#E8EEF7;border-color:#CBD8EC;color:#13294B}.note.r{background:#FDE4E2;border-color:#F0B8B2;color:#8E2B20}
+.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.c{border:1px solid #E2E6EC;border-top:4px solid #13294B;border-radius:8px;padding:12px 14px;background:#FBFCFD}.c.g{border-top-color:#D4892A}.c.x{border-top-color:#8E9BAE}.c h3{font-size:15px;font-weight:900;color:#13294B;margin-bottom:4px}.c h3 span{font-size:11.5px;font-weight:900;border-radius:3px;padding:1px 7px;margin-left:6px;background:#EEF1F5;color:#13294B;white-space:nowrap}.c h3 span.on{background:#E3F5EC;color:#1E7A4D}
+.c ul{margin:4px 0 0 18px;font-size:13px;font-weight:600}.c p{font-size:13px;font-weight:600}.c .k{font-size:12px;font-weight:900;color:#A3621A;margin-top:8px}
+table{width:100%;border-collapse:collapse;min-width:820px}th{font-size:12.5px;color:#6B7685;font-weight:900;text-align:left;padding:8px 10px;background:#FAFBFC;border-bottom:2px solid #E2E6EC;white-space:nowrap}
+td{padding:8px 10px;border-bottom:1px solid #F0F2F5;font-size:13px;font-weight:600;vertical-align:top}td b{color:#13294B}td:first-child{white-space:nowrap}
+.t{display:inline-block;font-size:11.5px;font-weight:900;border-radius:3px;padding:0 7px;white-space:nowrap;background:#EEF1F5;color:#13294B}.t.ok{background:#E3F5EC;color:#1E7A4D}.t.g{background:#FDF4E7;color:#A3621A}.t.r{background:#FDE4E2;color:#C0392B}.t.p{background:#F1ECFF;color:#6D4FD0}
+ol.st{margin:0 0 0 20px;font-weight:600;font-size:13.5px}ol.st li{margin:5px 0}ol.st b{color:#13294B}
+footer{margin-top:16px;font-size:12.5px;color:#6B7685;font-weight:700}footer a{color:#13294B}
+@media(max-width:900px){.g3,.g4{grid-template-columns:1fr}.wrap{padding:12px 10px 40px}h1{font-size:21px}section{padding:14px 12px}}
+@media print{body{background:#fff}section{break-inside:avoid}svg{min-width:0}}</style></head><body><div class="wrap">
+<header><h1>FinPulse Agent Platform｜<em>行內建置目標架構</em></h1>
+<p>把現在的 PoC 搬進行內之後，系統長什麼樣子：分區、資料流、資料放哪裡、分幾步走、還有哪些事要決定</p>
+<div class="meta"><span>規劃稿・2026/11/28</span><span>對應程式：GitHub edisonlai1116/finpulse-2.0（私有）</span><span class="w">標 ◇ 的是依一般銀行架構推定，實際名稱與分區以資訊處為準</span><span class="w">不含時程</span></div></header>
+
+<section><h2>一、三個設計原則<small>整張圖都是從這三句話長出來的</small></h2>
+<div class="g3">
+<div class="c"><h3>客戶資料留在原來的系統</h3><p>平台不複製帳務與交易明細。要用時透過「工具閘道」向既有系統查，只拿這一題需要的欄位。平台自己只存：設定、知識、對話紀錄、標籤。</p></div>
+<div class="c g"><h3>兩個唯一的出入口</h3><p><b>取數</b>只走工具閘道，<b>送模型</b>只走行內 LiteLLM 閘道。權限、遮蔽、紀錄都卡在這兩個點，Agent 再多也不會多出新的資料出口。</p></div>
+<div class="c x"><h3>程式與內容分開上線</h3><p>程式（很少改）走行內的變更管理。內容（知識、活動、情境、詞庫，天天改）走平台內的覆核。業務不用等版本就能更新內容，每一筆都有版本與稽核。</p></div>
+</div></section>
+
+<section><h2>二、目標架構總圖<small>由外到內：使用者 → 對外服務區 → 內部應用區 → 資料 → 既有系統與模型</small></h2>
+<div class="lg"><span><i></i>對話流：問題 → 回覆</span><span><i class="g"></i>維護流：修改 → 覆核 → 生效</span><span><i class="m"></i>批次與紀錄</span><span><b></b>虛線框：行內既有或之後才接</span><span>◇ 待資訊處確認</span></div>
+<div class="scroll"><svg viewBox="0 0 1400 850" role="img" aria-label="行內建置目標架構總圖"><defs>
+<marker id="aN" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#13294B"/></marker>
+<marker id="aG" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#D4892A"/></marker>
+<marker id="aM" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8E9BAE"/></marker></defs>
+<rect x="10" y="10" width="1150" height="104" rx="10" fill="#F6F7F9" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="34" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">使用者</text>
+<text x="26" y="52" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">誰在用</text>
+<rect x="10" y="124" width="1150" height="84" rx="10" fill="#FBEDEC" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="148" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">對外服務區</text>
+<text x="26" y="166" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">只有客戶通路</text>
+<text x="26" y="181" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">會經過</text>
+<rect x="10" y="218" width="1150" height="280" rx="10" fill="#E9EEF6" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="242" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">內部應用區</text>
+<text x="26" y="260" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">Agent Platform</text>
+<text x="26" y="275" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">本專案要建的</text>
+<rect x="10" y="508" width="1150" height="120" rx="10" fill="#FDF4E7" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="532" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">平台資料區</text>
+<text x="26" y="550" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">平台自己的資料</text>
+<text x="26" y="565" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">行內標準資料庫 ◇</text>
+<rect x="10" y="638" width="680" height="200" rx="10" fill="#F6F7F9" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="26" y="662" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">行內既有系統</text>
+<text x="26" y="680" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">只讀</text>
+<text x="26" y="695" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">名稱為通稱 ◇</text>
+<rect x="700" y="638" width="460" height="200" rx="10" fill="#F1ECFF" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="790" y="662" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">模型區</text>
+<text x="846" y="662" font-size="11" font-weight="700" fill="#6B7685" text-anchor="start">所有模型呼叫只走行內 LiteLLM 閘道</text>
+<rect x="1170" y="124" width="220" height="714" rx="10" fill="#F6F7F9" stroke="#E2E6EC" stroke-width="1.2"/>
+<text x="1186" y="148" font-size="14" font-weight="900" fill="#13294B" text-anchor="start">行內共用服務 ◇</text>
+<rect x="160" y="24" width="300" height="78" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="160" y="24" width="300" height="4" rx="2" fill="#D4892A"/>
+<text x="169" y="45" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">維護與覆核</text>
+<text x="169" y="62.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">業務 PM・數據・主管・風控法遵・稽核</text>
+<text x="169" y="77.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">行內電腦＋單一登入</text>
+<rect x="480" y="24" width="325" height="78" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="480" y="24" width="325" height="4" rx="2" fill="#13294B"/>
+<text x="489" y="45" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">客戶｜DAWHO App・網銀</text>
+<text x="489" y="62.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">階段 3 才開放</text>
+<text x="489" y="77.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">沿用 App 既有的登入</text>
+<rect x="825" y="24" width="325" height="78" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="825" y="24" width="325" height="4" rx="2" fill="#13294B"/>
+<text x="834" y="45" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">行員｜客服・理專・櫃員</text>
+<text x="834" y="62.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">階段 2 先用；回覆是「建議話術」</text>
+<text x="834" y="77.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">行內電腦＋單一登入</text>
+<rect x="480" y="138" width="325" height="58" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="480" y="138" width="325" height="4" rx="2" fill="#13294B"/>
+<text x="489" y="159" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">既有 App 後端閘道 ◇</text>
+<text x="489" y="176.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">防火牆・限流・驗 App 登入｜只轉送客戶代碼＋問題</text>
+<text x="170" y="170" font-size="11.5" font-weight="800" fill="#6B7685" text-anchor="start">維護者走行內網路</text>
+<text x="1140" y="170" font-size="11.5" font-weight="800" fill="#6B7685" text-anchor="end">行員走行內網路，不經過對外區</text>
+<rect x="160" y="250" width="300" height="122" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="160" y="250" width="300" height="4" rx="2" fill="#D4892A"/>
+<text x="169" y="271" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">管理平台（22 頁）</text>
+<text x="169" y="288.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">知識・商品・活動・文案・情境・規則</text>
+<text x="169" y="303.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">Agent・工具・語意層・題庫</text>
+<text x="169" y="319.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">變更單 → 覆核 → 版本 → 稽核</text>
+<text x="169" y="334.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">單一登入；角色對應行內職務</text>
+<rect x="160" y="386" width="300" height="96" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="160" y="386" width="300" height="4" rx="2" fill="#D4892A"/>
+<text x="169" y="407" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">學習與評測（排程）</text>
+<text x="169" y="424.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">從對話訊號產生優化建議</text>
+<text x="169" y="439.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">重問舊問題＋跑題庫驗證</text>
+<text x="169" y="455.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">有把握的自動套用，其餘限量送審</text>
+<rect x="480" y="250" width="670" height="150" rx="9" fill="#fff" stroke="#C9D5E8" stroke-width="1.2"/>
+<text x="494" y="271" font-size="13.5" font-weight="900" fill="#13294B" text-anchor="start">對話執行服務</text>
+<text x="590" y="271" font-size="11.5" font-weight="700" fill="#6B7685" text-anchor="start">不保存狀態，至少兩份、跨機房；客戶與行員共用同一個引擎</text>
+<rect x="490" y="284" width="100" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="490" y="284" width="100" height="4" rx="2" fill="#13294B"/>
+<text x="499" y="305" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">① 輸入護欄</text>
+<text x="499" y="322.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">遮蔽卡號等</text>
+<text x="499" y="337.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">擋改寫指令</text>
+<rect x="600" y="284" width="100" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="600" y="284" width="100" height="4" rx="2" fill="#D4892A"/>
+<text x="609" y="305" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">② 語意層</text>
+<text x="609" y="322.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">口語詞庫</text>
+<text x="609" y="337.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">客戶本體</text>
+<path d="M591,322 L599,322" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="710" y="284" width="100" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="710" y="284" width="100" height="4" rx="2" fill="#13294B"/>
+<text x="719" y="305" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">③ 路由</text>
+<text x="719" y="322.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">選 Agent</text>
+<text x="719" y="337.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">與情境</text>
+<path d="M701,322 L709,322" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="820" y="284" width="100" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="820" y="284" width="100" height="4" rx="2" fill="#13294B"/>
+<text x="829" y="305" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">④ 情境／知識</text>
+<text x="829" y="322.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">宣告式情境</text>
+<text x="829" y="337.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">筆記檢索</text>
+<path d="M811,322 L819,322" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="930" y="284" width="100" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="930" y="284" width="100" height="4" rx="2" fill="#D4892A"/>
+<text x="939" y="305" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">⑤ 個人化</text>
+<text x="939" y="322.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">Persona</text>
+<text x="939" y="337.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">推薦規則</text>
+<path d="M921,322 L929,322" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<rect x="1040" y="284" width="100" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="1040" y="284" width="100" height="4" rx="2" fill="#13294B"/>
+<text x="1049" y="305" font-size="12" font-weight="900" fill="#13294B" text-anchor="start">⑥ 輸出護欄</text>
+<text x="1049" y="322.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">禁用詞</text>
+<text x="1049" y="337.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">高風險轉真人</text>
+<path d="M1031,322 L1039,322" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<text x="494" y="384" font-size="11.5" font-weight="800" fill="#6B7685" text-anchor="start">答不出來就說不知道並轉真人；每一步都留軌跡</text>
+<rect x="480" y="420" width="217" height="62" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="480" y="420" width="217" height="4" rx="2" fill="#13294B"/>
+<text x="489" y="441" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">工具閘道</text>
+<text x="489" y="458.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">唯一取數口：授權、最小欄位</text>
+<rect x="707" y="420" width="216" height="62" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="707" y="420" width="216" height="4" rx="2" fill="#13294B"/>
+<text x="716" y="441" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">模型接入</text>
+<text x="716" y="458.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">唯一送模型口：遮蔽、逐段檢查</text>
+<rect x="933" y="420" width="217" height="62" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="933" y="420" width="217" height="4" rx="2" fill="#13294B"/>
+<text x="942" y="441" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">軌跡與稽核輸出</text>
+<text x="942" y="458.0" font-size="11" font-weight="700" fill="#4F5B6B" text-anchor="start">每步一筆軌跡；每次變更一筆稽核</text>
+<rect x="160" y="540" width="182" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="160" y="540" width="182" height="4" rx="2" fill="#D4892A"/>
+<text x="169" y="561" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">設定庫</text>
+<text x="169" y="578.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">Agent・情境・規則・詞庫</text>
+<text x="169" y="593.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">題庫・護欄；含每一版</text>
+<rect x="362" y="540" width="182" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="362" y="540" width="182" height="4" rx="2" fill="#D4892A"/>
+<text x="371" y="561" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">對話與軌跡庫</text>
+<text x="371" y="578.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">問題・回覆・執行軌跡</text>
+<text x="371" y="593.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">機敏：加密、設保存年限</text>
+<rect x="564" y="540" width="182" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="564" y="540" width="182" height="4" rx="2" fill="#D4892A"/>
+<text x="573" y="561" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">客戶特徵庫</text>
+<text x="573" y="578.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">標籤・級距・Persona</text>
+<text x="573" y="593.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">每日批次更新，非明細</text>
+<rect x="766" y="540" width="182" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="766" y="540" width="182" height="4" rx="2" fill="#D4892A"/>
+<text x="775" y="561" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">知識庫</text>
+<text x="775" y="578.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">Markdown 筆記（版控）</text>
+<text x="775" y="593.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">＋檢索索引</text>
+<rect x="968" y="540" width="182" height="76" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="968" y="540" width="182" height="4" rx="2" fill="#D4892A"/>
+<text x="977" y="561" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">工作階段快取</text>
+<text x="977" y="578.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">多輪對話的暫存</text>
+<text x="977" y="593.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">逾時清除</text>
+<rect x="160" y="652" width="410" height="40" rx="5" fill="#13294B" stroke="#13294B" stroke-width="1.2"/>
+<text x="170" y="668" font-size="12" font-weight="900" fill="#fff" text-anchor="start">行內 API 管理平台／整合層 ◇</text>
+<text x="170" y="684" font-size="10.8" font-weight="700" fill="#C8D3E3" text-anchor="start">Agent 用服務帳號呼叫；只開「查詢型」API</text>
+<rect x="160" y="704" width="130" height="48" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="225" y="733" font-size="12.5" font-weight="900" fill="#13294B" text-anchor="middle">信用卡系統</text>
+<rect x="300" y="704" width="130" height="48" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="365" y="733" font-size="12.5" font-weight="900" fill="#13294B" text-anchor="middle">核心帳務</text>
+<rect x="440" y="704" width="130" height="48" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="505" y="733" font-size="12.5" font-weight="900" fill="#13294B" text-anchor="middle">CRM・客戶 360</text>
+<rect x="160" y="762" width="130" height="48" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="225" y="791" font-size="12.5" font-weight="900" fill="#13294B" text-anchor="middle">活動登錄</text>
+<rect x="300" y="762" width="130" height="48" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="365" y="791" font-size="12.5" font-weight="900" fill="#13294B" text-anchor="middle">行銷同意</text>
+<rect x="440" y="762" width="130" height="48" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="505" y="791" font-size="12.5" font-weight="900" fill="#13294B" text-anchor="middle">推播・通知</text>
+<rect x="585" y="652" width="95" height="158" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<text x="632" y="676" font-size="12.5" font-weight="900" fill="#13294B" text-anchor="middle">資料倉儲</text>
+<text x="632" y="698" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="middle">每日批次</text>
+<text x="632" y="714" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="middle">產生標籤</text>
+<text x="632" y="730" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="middle">不即時查</text>
+<rect x="716" y="674" width="428" height="66" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="716" y="674" width="428" height="4" rx="2" fill="#6D4FD0"/>
+<text x="725" y="695" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">行內 LiteLLM 閘道（既有）</text>
+<text x="725" y="712.0" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">模型路由・金鑰・用量與費用・存取紀錄</text>
+<text x="725" y="727.5" font-size="11.5" font-weight="700" fill="#4F5B6B" text-anchor="start">平台只要填它的網址與金鑰（已支援）</text>
+<rect x="716" y="756" width="209" height="70" rx="7" fill="#fff" stroke="#D5DBE5" stroke-width="1.2"/>
+<rect x="716" y="756" width="209" height="4" rx="2" fill="#6D4FD0"/>
+<text x="725" y="777" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">OpenAI 模型（現行）</text>
+<text x="725" y="794.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">經閘道呼叫</text>
+<text x="725" y="809.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">◇ 可否用於對客待確認</text>
+<rect x="935" y="756" width="209" height="70" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="935" y="756" width="209" height="4" rx="2" fill="#6D4FD0"/>
+<text x="944" y="777" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">其他來源（保留彈性）</text>
+<text x="944" y="794.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">行內地端模型</text>
+<text x="944" y="809.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">Google・AWS・Microsoft</text>
+<path d="M820,740 L820,755" fill="none" stroke="#6D4FD0" stroke-width="1.6" marker-end="url(#aM)"/>
+<path d="M1040,740 L1040,755" fill="none" stroke="#6D4FD0" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#aM)"/>
+<rect x="1182" y="162" width="196" height="94" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="1182" y="162" width="196" height="4" rx="2" fill="#8E9BAE"/>
+<text x="1191" y="183" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">單一登入・身分管理</text>
+<text x="1191" y="200.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">行員身分與職務</text>
+<text x="1191" y="215.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">服務帳號（Agent 專用）</text>
+<rect x="1182" y="268" width="196" height="94" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="1182" y="268" width="196" height="4" rx="2" fill="#8E9BAE"/>
+<text x="1191" y="289" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">金鑰與憑證管理</text>
+<text x="1191" y="306.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">模型金鑰、資料庫密碼</text>
+<text x="1191" y="321.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">不由人在畫面輸入</text>
+<rect x="1182" y="374" width="196" height="94" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="1182" y="374" width="196" height="4" rx="2" fill="#8E9BAE"/>
+<text x="1191" y="395" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">監控與告警</text>
+<text x="1191" y="412.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">收平台的執行軌跡</text>
+<text x="1191" y="427.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">回答率、延遲、轉真人</text>
+<rect x="1182" y="480" width="196" height="94" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="1182" y="480" width="196" height="4" rx="2" fill="#8E9BAE"/>
+<text x="1191" y="501" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">資安監控・日誌平台</text>
+<text x="1191" y="518.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">稽核紀錄即時送出</text>
+<text x="1191" y="533.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">不可竄改、可調閱</text>
+<rect x="1182" y="586" width="196" height="94" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="1182" y="586" width="196" height="4" rx="2" fill="#8E9BAE"/>
+<text x="1191" y="607" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">版控・自動部署</text>
+<text x="1191" y="624.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">程式與知識都進版控</text>
+<text x="1191" y="639.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">測試通過才能上線</text>
+<rect x="1182" y="692" width="196" height="94" rx="7" fill="#fff" stroke="#8E9BAE" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="1182" y="692" width="196" height="4" rx="2" fill="#8E9BAE"/>
+<text x="1191" y="713" font-size="13" font-weight="900" fill="#13294B" text-anchor="start">備援中心</text>
+<text x="1191" y="730.0" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">資料庫複寫</text>
+<text x="1191" y="745.5" font-size="10.8" font-weight="700" fill="#4F5B6B" text-anchor="start">服務異地啟動</text>
+<path d="M310,102 L310,249" fill="none" stroke="#D4892A" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<text x="318" y="228" font-size="11.5" font-weight="900" fill="#D4892A" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">維護流</text>
+<path d="M642,102 L642,137" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<path d="M642,196 L642,249" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="650" y="228" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">① 問題</text>
+<path d="M987,102 L987,249" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="995" y="228" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">① 問題</text>
+<path d="M588,400 L588,419" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<path d="M815,400 L815,419" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<path d="M1041,400 L1041,419" fill="none" stroke="#13294B" stroke-width="1.6" marker-end="url(#aN)"/>
+<path d="M251,482 L251,539" fill="none" stroke="#D4892A" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#aG)"/>
+<text x="259" y="527" font-size="11.5" font-weight="900" fill="#D4892A" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">核可後生效（設定庫・知識庫）</text>
+<path d="M430,540 L430,483" fill="none" stroke="#8E9BAE" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#aM)"/>
+<text x="438" y="513" font-size="11.5" font-weight="900" fill="#8E9BAE" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">訊號</text>
+<path d="M554,482 L554,651" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="562" y="504" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">② 查這位客戶的資料</text>
+<path d="M756,482 L756,673" fill="none" stroke="#13294B" stroke-width="2" marker-end="url(#aN)"/>
+<text x="764" y="504" font-size="11.5" font-weight="900" fill="#13294B" text-anchor="start" paint-order="stroke" stroke="#fff" stroke-width="4">③ 潤飾或依筆記作答</text>
+<path d="M632,652 L632,617" fill="none" stroke="#8E9BAE" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#aM)"/>
+<path d="M1150,451 L1181,451" fill="none" stroke="#8E9BAE" stroke-width="1.6" marker-end="url(#aM)"/></svg></div>
+<div class="note b">怎麼讀：客戶或行員問一句話（①），對話執行服務依序做完六步；需要這位客戶的資料時經工具閘道去查（②），需要潤飾語氣或依知識筆記作答時經 LiteLLM 呼叫模型（③），回覆原路送回。左邊金色是維護者改內容的路；灰色是每天的批次與紀錄。</div>
+</section>
+
+<section><h2>三、一則問題跨過哪些邊界<small>每過一道邊界，帶了什麼、沒帶什麼</small></h2>
+<div class="scroll"><table><tr><th>邊界</th><th>通過的內容</th><th>不通過</th><th>卡在這裡的控制</th></tr><tr><td>App → 對外服務區</td><td>問題文字、App 登入憑證；回程是回覆與按鈕</td><td>—</td><td>沿用 App 既有的驗證與限流 ◇</td></tr><tr><td>對外服務區 → 內部應用區</td><td><b>客戶代碼</b>＋問題文字</td><td>身分證字號、密碼、裝置資訊</td><td>只開對話這一個入口；管理平台不對外</td></tr><tr><td>對話執行 → 既有系統</td><td>服務帳號、客戶代碼、要查的欄位</td><td>任何「寫入」或交易指令</td><td>工具閘道：每個 Agent 能用哪些工具、哪個通路能用，都是設定且有紀錄</td></tr><tr><td>對話執行 → LiteLLM → 模型</td><td>遮蔽後的問題、引用的知識段落、回覆草稿（<b>含這位客戶的金額數字</b>，例如可用額度）</td><td>姓名（換成代號）、卡號、身分證字號；高風險情境、合規說明、核准過的推薦文案整段不送</td><td>逐段檢查：數字被改、出現禁用詞或簡體字就不採用，保留原草稿</td></tr><tr><td>資料倉儲 → 客戶特徵庫</td><td>標籤、級距、Persona 所需欄位</td><td>交易明細</td><td>每日批次；欄位清單由數據團隊與資料管理單位核定 ◇</td></tr><tr><td>平台 → 監控・日誌平台</td><td>執行軌跡、稽核紀錄</td><td>—</td><td>只出不進；對話內容以遮蔽後的版本送出</td></tr></table></div>
+<div class="note r">要先決定的一點：回覆草稿裡有客戶的金額數字。若 LiteLLM 後面的模型在行外（例如 OpenAI），這些數字就離開了銀行。兩個做法：<b>甲</b>、含客戶數字的段落不送行外模型，保留規則草稿（平台本來就是逐段決定送不送，加一條規則即可）；<b>乙</b>、完成委外與個資評估後才送。行員先用的階段建議採甲。</div>
+</section>
+
+<section><h2>四、資料放在哪裡<small>平台自己的資料只有六種；客戶的帳務資料不在裡面</small></h2>
+<div class="scroll"><table><tr><th>資料</th><th>內容</th><th>建議機敏度 ◇</th><th>行內放哪</th><th>現在 PoC</th><th>會不會送模型</th></tr><tr><td>設定</td><td>Agent、情境、規則、詞庫、本體、護欄、題庫，以及每一版</td><td><span class="t">內部</span></td><td>設定庫（行內標準資料庫）</td><td>SQLite 的 docs／versions 表</td><td>否</td></tr><tr><td>知識筆記</td><td>商品、活動、制度、常見問題、內部話術</td><td><span class="t">對客的可公開</span> <span class="t g">話術屬內部</span></td><td>行內版控（Markdown）＋檢索索引；Obsidian 仍可編輯</td><td>knowledge/ 資料夾</td><td>引用到的段落會</td></tr><tr><td>對話與軌跡</td><td>客戶的問題、回覆、每一步的執行紀錄、👍👎</td><td><span class="t r">機敏</span></td><td>對話與軌跡庫：加密、設保存年限與調閱權限 ◇</td><td>conversations／traces 表</td><td>當下這一題會</td></tr><tr><td>稽核紀錄</td><td>誰在何時改了什麼、誰核准</td><td><span class="t r">機敏・不可改</span></td><td>平台留一份，同時即時送行內日誌平台</td><td>audit／changes 表</td><td>否</td></tr><tr><td>客戶特徵</td><td>等級、客群、Persona、推薦所需標籤</td><td><span class="t r">機敏</span></td><td>客戶特徵庫，每日由資料倉儲產生</td><td>模擬（由編號計算）</td><td>否（只用來選規則）</td></tr><tr><td>優化建議</td><td>聽不懂的詞、知識缺口、AI 的建議與驗證結果</td><td><span class="t">內部</span></td><td>設定庫</td><td>unmatched／kb_gaps／suggestions 表</td><td>詞與例句會</td></tr><tr><td>模型金鑰</td><td>LiteLLM 的金鑰</td><td><span class="t r">機密</span></td><td>金鑰管理系統注入；關閉畫面輸入</td><td>伺服器記憶體（畫面輸入）</td><td>—</td></tr><tr><td><span class="mut">帳務、交易、額度</span></td><td>客戶的實際資料</td><td><span class="t r">機敏</span></td><td><b>留在既有系統</b>，平台只在回答當下查詢，不落地</td><td>模擬連接器</td><td>算進草稿的數字會（見上）</td></tr></table></div></section>
+
+<section><h2>五、持續優化的閉環放在哪<small>AI 自己學，但人審得完</small></h2>
+<div class="g4">
+<div class="c"><h3>① 訊號</h3><p>對話執行服務把三種訊號寫進對話與軌跡庫：聽不懂的詞、知識庫答不出來的問題、被按 👎 的回覆。</p></div>
+<div class="c g"><h3>② 建議</h3><p>「學習與評測」排程讀訊號，經 LiteLLM 請模型判斷新詞屬於哪個概念、替知識缺口命名。模型只提建議，不能直接改設定。</p></div>
+<div class="c g"><h3>③ 驗證</h3><p>把過去含這個詞的問題重問一次，再跑一次題庫。有改善、沒退步才算通過。</p></div>
+<div class="c x"><h3>④ 生效</h3><p>詞庫類：次數夠、信心高、驗證通過 → 自動套用，可撤回。其餘進待審清單，每週有上限、依影響力排序。知識內容 AI 只建草稿，答案由業務寫。</p></div>
+</div>
+<div class="note">行內要補的：排程改用行內排程工具 ◇；「AI 提出＋一位維護者採用」是否符合雙人覆核、哪些類型可以自動套用，由風控法遵訂。這些都是設定，不用改程式。</div></section>
+
+<section><h2>六、環境與上線流程</h2>
+<div class="g3">
+<div class="c x"><h3>開發<span>模擬資料</span></h3><ul><li>現在的 PoC 就是這一層（本機、Render）</li><li>一萬位模擬客戶、假模型服務</li><li>不接任何行內系統</li></ul></div>
+<div class="c g"><h3>測試<span>去識別化資料</span></h3><ul><li>行內測試環境，接 LiteLLM 測試金鑰</li><li>既有系統接測試環境的查詢 API</li><li>題庫、模型實測、資安檢測在這裡做</li></ul></div>
+<div class="c"><h3>正式<span>真實資料</span></h3><ul><li>對話執行服務至少兩份、跨機房</li><li>資料庫主備＋備援中心複寫</li><li>復原時間與資料損失目標依行內同級系統標準 ◇</li></ul></div>
+</div>
+<div class="note b"><b>程式</b>：行內版控 → 自動測試（現有 57 個單元測試＋題庫）→ 測試環境 → 行內變更管理 → 正式。<br><b>內容</b>：管理平台修改 → 變更單（低風險自動、其餘主管或風控法遵覆核，可先看影響評估）→ 立即生效，可回到任一版。</div></section>
+
+<section><h2>七、分幾步走<small>每一步多接一樣東西；不含日期</small></h2>
+<div class="g4">
+<div class="c x"><h3>0　PoC<span class="on">現況</span></h3><p>行外、全部模擬資料。驗證「平台做得出來、業務維護得動」。</p><div class="k">往下一步要過</div><p>副總看過；資訊處同意開測試環境與權限。</p></div>
+<div class="c g"><h3>1　行內測試環境</h3><p>程式搬進行內；模型改接 LiteLLM；資料用去識別化。<b>第一次用真實模型跑題庫。</b></p><div class="k">往下一步要過</div><p>題庫通過率與模型採用率；資安檢測；查詢型 API 可用。</p></div>
+<div class="c"><h3>2　行員先用</h3><p>客服、理專、櫃員。接單一登入、真實的查詢型 API、行內監控與日誌。不經過對外服務區。</p><div class="k">往下一步要過</div><p>使用期間的回覆審核結果、轉真人比例；代理 AI 場景風險自評；壓力測試與備援演練。</p></div>
+<div class="c"><h3>3　對客</h3><p>經 App 既有閘道開放給客戶，仍是「帶你辦」：回答並導向既有功能頁。</p><div class="k">之後另案</div><p>串接交易系統，才能在對話裡直接辦理。</p></div>
+</div></section>
+
+<section><h2>八、PoC 的每個零件，進行內變成什麼</h2>
+<div class="scroll"><table><tr><th>PoC 現在</th><th>行內</th><th>工作</th><th>說明</th></tr><tr><td>Agent、情境、規則、詞庫、知識、題庫</td><td>原樣匯入</td><td><span class="t ok">沿用</span></td><td>都是設定與 Markdown，不是程式</td></tr><tr><td>模型接入 <code>fp/llm.py</code></td><td>指向行內 LiteLLM</td><td><span class="t ok">沿用</span></td><td>已支援 OpenAI 相容端點；只要網址、金鑰、模型名稱</td></tr><tr><td>學習閉環 <code>fp/learn.py</code>、評測、覆核、版本、稽核</td><td>原樣</td><td><span class="t ok">沿用</span></td><td>排程改行內工具</td></tr><tr><td>模擬連接器 <code>fp/connectors.py</code></td><td>行內查詢型 API</td><td><span class="t r">新做</span></td><td><b>最大的相依</b>：查詢型 API 目前還沒有，要由資訊處提供或共同開發</td></tr><tr><td>SQLite 單檔 <code>fp/store.py</code></td><td>行內標準資料庫 ◇</td><td><span class="t g">改接</span></td><td>資料存取集中在一個檔，換資料庫只動這裡</td></tr><tr><td>存取密碼 <code>fp/auth.py</code></td><td>行內單一登入</td><td><span class="t g">改接</span></td><td>角色（業務、數據、主管、風控法遵、稽核）對應行內職務</td></tr><tr><td>金鑰由畫面輸入</td><td>金鑰管理系統注入</td><td><span class="t g">改接</span></td><td>關閉畫面輸入；程式已支援由環境變數帶入</td></tr><tr><td>稽核與軌跡存在平台資料庫</td><td>另外即時送行內監控與日誌平台</td><td><span class="t r">新做</span></td><td>軌跡已是 OpenTelemetry 格式，缺的是傳送程式</td></tr><tr><td>知識檢索：字詞比對</td><td>加上語意向量檢索</td><td><span class="t r">新做</span></td><td>向量模型同樣走 LiteLLM</td></tr><tr><td>網頁伺服器：Python 內建</td><td>行內標準的應用平台 ◇</td><td><span class="t g">改接或重寫</span></td><td>若行內規定特定語言或框架，執行服務需依規範重寫；設定與內容不受影響</td></tr><tr><td>一萬位模擬客戶</td><td>不帶入正式</td><td><span class="t">移除</span></td><td>只留在開發與測試環境</td></tr></table></div></section>
+
+<section><h2>九、對照監理的要求<small>金管會 2026/10/13 發布「金融業運用代理 AI 安全諮詢文件」徵詢意見，尚非正式指引</small></h2>
+<div class="scroll"><table><tr><th>諮詢文件的方向</th><th>這個架構怎麼對應</th><th>還缺什麼</th></tr><tr><td>以「應用場景」為管理單位，講清楚可取用的資料、可用的工具、可做的動作</td><td>每個 Agent 是一份設定：能用哪些情境、哪些工具、哪個通路，管理平台上看得到也改得了</td><td>把三個 Agent 各寫成一份場景說明，送風控法遵</td></tr><tr><td>可觀測</td><td>每則對話每一步一筆軌跡；營運指標即時算出</td><td>接行內監控與告警</td></tr><tr><td>可限制</td><td>工具閘道＋服務帳號最小權限；現階段只開查詢，不開寫入</td><td>查詢型 API 的欄位清單</td></tr><tr><td>可阻斷</td><td>Agent 可隨時下架；輸入輸出護欄；高風險轉真人；自動學習可整個關閉</td><td>在 LiteLLM 層加一道總開關 ◇</td></tr><tr><td>可復原</td><td>所有設定有版本、可回到任一版；AI 自動套用的每一筆可撤回</td><td>—（不寫入既有系統，沒有交易要沖正）</td></tr><tr><td>可回溯</td><td>變更單、覆核人、稽核紀錄、對話軌跡都留存</td><td>送行內日誌平台、訂保存年限</td></tr><tr><td>依資料敏感度、動作影響、能力邊界分級</td><td>現階段：讀客戶資料、不做交易、回覆直接給客戶</td><td>由風控依文件自評等級。<b>直接回覆客戶屬於對外動作，預期不會是最低等級</b></td></tr></table></div>
+<div class="note">雲端與委外：若模型在行外，依現行委外規範要評估的重點包括客戶資料加密或代碼化、資料儲存地、以及金融機構自己的最終監督責任。條文與是否需申請，請法遵依最新版本判斷。</div></section>
+
+<section><h2>十、要請誰決定什麼<small>依影響排序</small></h2>
+<ol class="st">
+<li><b>查詢型 API 誰來做、哪些欄位</b>（資訊處）。沒有它，階段 2 之後都動不了。</li>
+<li><b>LiteLLM 能不能用在對客服務</b>；模型在行外時的委外與個資評估（資訊處、資安、法遵）。目前行內 AI 平台只支援內部使用。</li>
+<li><b>含客戶金額的內容能不能送行外模型</b>（法遵、資安）。見第三節的甲、乙兩案。</li>
+<li><b>部署在什麼平台、用哪種資料庫、程式語言有沒有規定</b>（資訊處）。決定執行服務要改接還是重寫。</li>
+<li><b>語意層歸誰、放哪</b>（數據團隊、顧問公司）。顧問目前著重內部資料定義，口語詞庫與客戶本體要談清楚是否納入。</li>
+<li><b>對話紀錄留多久、誰能調閱</b>（法遵、稽核）。</li>
+<li><b>AI 的建議誰能核、哪些可以自動套用</b>（風控法遵）。</li>
+<li><b>代理 AI 場景的風險等級</b>（風控）。</li>
+</ol></section>
+
+<footer>依據：平台程式碼現況（2026/11/28）；金管會「金融業運用代理 AI 安全諮詢文件」相關報導
+（<a href="https://cna.com.tw/news/afe/202610130306.aspx">中央社</a>、<a href="https://udn.com/news/story/6656/9812705">聯合報</a>、<a href="https://www.ithome.com.tw/news/179681">iThome</a>）；
+金融機構作業委外與雲端規範相關報導（<a href="https://www.ithome.com.tw/news/131515">iThome</a>、<a href="https://www.ithome.com.tw/news/159371">iThome</a>）。行內既有系統的名稱、分區與標準為推定，非資訊處提供。</footer>
+</div></body></html>
