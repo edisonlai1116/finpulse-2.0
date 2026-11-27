@@ -1,0 +1,76 @@
+# FinPulse Agent Platform 架構
+
+## 為什麼要有平台
+
+現況是每個功能各自開發：調一段文案要走 BRD → PRD → IT 換版，口語對不到資料，推薦不夠懂客戶。
+平台把「會變的東西」從程式裡拿出來，變成可以在後台管理、覆核、回復的設定資料。
+
+## 參考的業界做法
+
+設計前比對了三家雲端廠商的 Agent 平台（2026/11 查閱官方文件），它們的組成高度一致：
+
+| 能力 | AWS Bedrock AgentCore | Microsoft Foundry | Google Agent Platform | 本平台對應模組 |
+|---|---|---|---|---|
+| 執行與編排 | Runtime | Agent Service | Agent Engine Runtime | `fp/runtime.py` |
+| 對話狀態與記憶 | Memory | Agent memory | Sessions／Memory Bank | `sessions` 資料表 |
+| 工具與資料存取 | Gateway（每次呼叫都過 Policy） | Foundry Tools／MCP | Cloud API Registry | `fp/tools.py`（工具閘道） |
+| 身分與權限 | Identity | Entra Agent ID／RBAC | IAM agent identity | `fp/governance.py`（角色與 Agent 身分） |
+| 護欄與政策 | Policy | Guardrails／Controls | Governance Policies | `fp/guards.py` |
+| 可觀測性 | Observability（OpenTelemetry） | Control Plane 追蹤 | Cloud Trace | `traces`、`fp/metrics.py` |
+| 評測 | Evaluations | Evaluations | Gen AI Evaluation | `fp/evals.py` |
+| Agent 目錄 | — | Control Plane 註冊 | Agent Registry | `agents` 設定集合 |
+| 模型接入 | 任意模型 | Foundry Models／AI Gateway | 模型無關（ADK） | `fp/llm.py`（Provider 介面） |
+
+三家都強調：框架與模型可替換、Agent 用設定而非硬寫、工具呼叫要經過政策檢查、追蹤採 OpenTelemetry。
+本平台照同一套切法做，日後任何一層都可以換成雲端廠商的對應服務。
+
+FinPulse 另外多兩層，是銀行情境特有、廠商不會幫你做的：
+
+- **語意層**：口語詞庫、客戶本體、資料字典。讓所有 Agent 用同一份對客戶的理解。
+- **個人化**：Persona、交叉銷售規則、文案與活動。決定推什麼、怎麼說、什麼不能推。
+
+## 分層
+
+```
+通路        客戶 App ｜ 行員助理（客服・理專・櫃員）
+              │  POST /api/chat
+執行與編排   輸入護欄 → 語意層理解 → Host 路由 → Agent → Skills → 個人化 → 輸出護欄 → 回覆
+              │                         │
+語意層       詞庫・本體・資料字典        工具閘道（權限檢查、留存每次資料存取）
+              │                         │
+設定庫       agents / skills / rules / offers / guardrails / models …（SQLite，含版本）
+              │                         │
+治理         角色權限・變更單與覆核・版本復原・稽核紀錄・回覆審核・評測・營運指標
+資料連接器   MockBank（示意資料）→ 之後換成行內 API 或 MCP Server
+模型         Provider 介面：mock（預設）／OpenAI 相容端點／Azure・Vertex・Bedrock 轉接
+```
+
+## 三個核心設計決定
+
+**1. Agent 與情境是設定，不是程式。**
+Agent 是一份文件：有哪些情境、可用哪些工具、哪些通路、用哪個模型。
+情境（Skill）也是文件：觸發概念、要呼叫的工具、回覆樣板與條件。
+新增或上下架 Agent 只是改狀態並經過覆核，不需要部署。
+樣板裡的條件用一個受限的運算式語言（`fp/expr.py`，只允許比較、布林、四則與白名單函式），所以業務可以改條件，但不能執行任意程式。
+
+**2. 工具是唯一能碰資料的地方，而且每次呼叫都過閘道。**
+工具由數據／IT 用程式實作（之後可以是 MCP Server），情境只能組合已核准的工具。
+閘道檢查三件事：工具是否啟用、這個 Agent 有沒有被授權、通路是否允許。每次存取都寫進執行軌跡。
+
+**3. 任何設定變更都是一張變更單。**
+依風險分流：低風險自動生效，中風險主管覆核，高風險風控法遵覆核；送審人不能自己核准。
+核准前可以跑「影響評估」：把變更套在副本上重跑評測題庫，列出哪些題目的答案會變。
+每個版本都留存，可以復原。
+
+## 不綁廠商的作法
+
+- 模型：`fp/llm.py` 定義 Provider 介面，預設 `mock` 不呼叫任何外部服務。要接真實模型時只換 Provider，執行流程不變。
+- 工具：介面刻意貼近 MCP（名稱、說明、輸入、唯讀或動作），可以包成 MCP Server 給任何廠商的 Runtime 用。
+- 追蹤：span 結構（名稱、種類、耗時、屬性）對齊 OpenTelemetry GenAI 慣例，可以匯出到任何 APM。
+- 設定：全部是 JSON 文件，可以匯出後餵給 Bedrock AgentCore、Foundry 或 Google Agent Platform 的設定式 API。
+- 後端只用 Python 內建函式庫，沒有任何套件相依。
+
+## 資料
+
+只使用模擬資料。3 位示意客戶的資產、交易、往來與偏好放在 `mock_customers`，一律透過 `fp/connectors.py` 存取。
+平台不連任何行內系統，也不存任何真實客戶資料。

@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FinPulse 2.0 PoC Demo｜信用卡 Agent 前中後台</title>
+<style>
+:root{--navy:#13294B;--navy2:#1D3A66;--gold:#D4892A;--goldbg:#FDF4E7;--goldln:#EBC88F;--gray:#EEF1F5;--gray2:#F6F7F9;--line:#E2E6EC;--mut:#6B7685;--txt:#1F2937;--ok:#1E9E61;--okbg:#E3F5EC;--bad:#C0392B;--badbg:#FDE4E2;--blue:#E8EEF7;--pur:#6D4FD0;--purbg:#F1ECFF}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;font-family:"Microsoft JhengHei","微軟正黑體","PingFang TC","Noto Sans CJK TC",Arial,sans-serif;color:var(--txt);background:var(--gray2);font-size:14px}
+button,input,select,textarea{font-family:inherit;font-size:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+#app{height:100%;display:flex;flex-direction:column}
+/* top bar */
+.top{height:52px;flex:none;background:var(--navy);color:#fff;display:flex;align-items:center;gap:14px;padding:0 18px}
+.top .lg{font-weight:900;font-size:17px;white-space:nowrap}.top .lg em{font-style:normal;color:var(--gold)}
+.top .env{background:var(--gold);color:#fff;font-size:12px;font-weight:900;border-radius:3px;padding:2px 8px;white-space:nowrap}
+.tabs{display:flex;gap:4px;margin-left:10px}
+.tabs button{color:#C8D3E3;font-weight:900;padding:8px 16px;border-radius:6px;font-size:14.5px}
+.tabs button.on{background:#fff;color:var(--navy)}
+.top .sp{flex:1}
+.top label{font-size:12.5px;color:#C8D3E3;font-weight:700}
+.top select{background:var(--navy2);color:#fff;border:1px solid #3B5788;border-radius:5px;padding:4px 8px;font-weight:800}
+.tbtn{background:var(--navy2);color:#fff;border:1px solid #3B5788;border-radius:5px;padding:5px 11px;font-weight:800;font-size:13px;white-space:nowrap}
+.tbtn.g{background:var(--gold);border-color:var(--gold)}
+.view{flex:1;min-height:0;display:none}.view.on{display:flex}
+/* common */
+.b{border-radius:5px;padding:5px 12px;font-weight:900;font-size:13px;background:var(--navy);color:#fff;white-space:nowrap}
+.b.g{background:var(--gold)}.b.l{background:#fff;color:var(--navy);border:1px solid var(--line)}.b.ok{background:var(--ok)}.b.bad{background:#fff;color:var(--bad);border:1px solid #F0B8B2}
+.b:disabled{opacity:.4;cursor:not-allowed}
+.tag{display:inline-block;font-size:12px;font-weight:900;border-radius:3px;padding:1px 7px;white-space:nowrap;background:var(--gray);color:var(--navy)}
+.tag.g{background:var(--goldbg);color:#A3621A}.tag.ok{background:var(--okbg);color:#1E7A4D}.tag.bad{background:var(--badbg);color:var(--bad)}.tag.n{background:var(--navy);color:#fff}.tag.b{background:var(--blue)}.tag.p{background:var(--purbg);color:var(--pur)}.tag.m{background:#fff;border:1px dashed #B8C1CE;color:var(--mut)}
+.mut{color:var(--mut)}.sm{font-size:12.5px}.bold{font-weight:900}.navy{color:var(--navy)}.goldt{color:#A3621A}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px}
+.h2{font-size:15px;font-weight:900;color:var(--navy);display:flex;align-items:center;gap:8px}
+.h2 small{font-size:12.5px;color:var(--mut);font-weight:700}
+input[type=text],input[type=number],input[type=date],select.f,textarea{border:1px solid var(--line);border-radius:5px;padding:4px 8px;background:#fff}
+textarea{width:100%;line-height:1.5;resize:vertical}
+/* ===== FRONT ===== */
+#front{gap:14px;padding:14px;overflow:auto}
+.fl{width:280px;flex:none;display:flex;flex-direction:column;gap:10px}
+.cu{padding:10px 12px;cursor:pointer;display:flex;flex-direction:column;gap:4px;border-left:4px solid transparent}
+.cu.on{border-color:var(--gold);background:var(--goldbg);border-left-color:var(--gold)}
+.cu b{font-size:15px;color:var(--navy)}
+.cu .tg{display:flex;gap:4px;flex-wrap:wrap}
+.pf{padding:12px;display:flex;flex-direction:column;gap:6px;font-size:13px}
+.pf .r{display:grid;grid-template-columns:70px 1fr;gap:6px}.pf .r label{color:var(--mut);font-weight:800;font-size:12.5px}
+.seg2{display:grid;grid-template-columns:1fr 1fr;background:var(--gray);border-radius:6px;padding:3px;gap:3px}
+.seg2 button{padding:6px 0;border-radius:4px;font-weight:900;color:var(--mut);font-size:13px}
+.seg2 button.on{background:#fff;color:var(--navy);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.ph{width:400px;flex:none;background:#fff;border:1px solid var(--line);border-radius:22px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 30px rgba(19,41,75,.15);min-height:560px}
+.ph .hd{background:var(--navy);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:8px;font-weight:900}
+.ph .hd span{margin-left:auto;font-size:12px;background:rgba(255,255,255,.15);border-radius:3px;padding:1px 7px}
+.bn{margin:10px 12px 0;border:1.5px solid var(--gold);background:var(--goldbg);border-radius:10px;padding:9px 12px;display:flex;flex-direction:column;gap:5px}
+.bn .t{font-size:12px;font-weight:900;color:#A3621A;display:flex;gap:6px;align-items:center}
+.bn .x{font-size:13.5px;font-weight:700;line-height:1.5}
+.cta{align-self:flex-start;background:var(--gold);color:#fff;font-weight:900;font-size:12.5px;border-radius:12px;padding:3px 12px}
+.cta.o{background:#fff;color:var(--navy);border:1px solid var(--line)}
+.ms{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--gray2);min-height:200px}
+.m{max-width:86%;border-radius:14px;padding:8px 12px;line-height:1.55;font-size:14px;font-weight:600}
+.m.u{align-self:flex-end;background:var(--navy);color:#fff;border-bottom-right-radius:3px;font-weight:800}
+.m.a{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:3px}
+.m.a b{color:var(--navy)}.m.a p+p{margin-top:5px}.m.a .fq{color:#A3621A;font-weight:900}
+.m.a .ac{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.m.a.pr{border:1.5px solid var(--gold)}
+.m.a .lb{display:inline-block;background:var(--gold);color:#fff;font-size:11.5px;font-weight:900;border-radius:9px;padding:0 8px;margin-bottom:4px}
+.m.a .st{background:var(--blue);border-radius:6px;padding:6px 9px;margin-top:6px;font-size:13px}
+.m.a .src{margin-top:6px;padding-top:5px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--mut);display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.chips{display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;border-top:1px solid var(--line);background:#fff}
+.chips button{background:var(--gray);border-radius:12px;padding:3px 10px;font-size:12.5px;font-weight:800;color:var(--navy)}
+.inp{display:flex;gap:6px;padding:10px 12px;border-top:1px solid var(--line);background:#fff}
+.inp input{flex:1;border-radius:16px;padding:7px 14px}
+.tr{flex:1;min-width:380px;display:flex;flex-direction:column;overflow:hidden}
+.tr .th{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
+.tr .tb{flex:1;overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.stp{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#FBFCFD}
+.stp .sh{display:flex;align-items:center;gap:7px;font-weight:900;color:var(--navy);font-size:13.5px}
+.stp .sh i{font-style:normal;width:20px;height:20px;border-radius:50%;background:var(--navy);color:#fff;font:900 12px/20px Arial;text-align:center;flex:none}
+.stp .sh .md{margin-left:auto;font-size:11.5px;font-weight:800;color:var(--mut);white-space:nowrap}
+.stp .sb{margin-top:6px;font-size:12.5px;line-height:1.6;display:flex;flex-direction:column;gap:3px}
+.kv{display:grid;grid-template-columns:96px 84px 1fr;gap:6px;align-items:baseline}
+.kv2{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.empty{color:var(--mut);text-align:center;padding:40px 10px;font-weight:700;line-height:1.8}
+/* ===== BACK ===== */
+#back{background:var(--gray2)}
+.nav{width:178px;flex:none;background:var(--navy);color:#C8D3E3;padding:10px 0;display:flex;flex-direction:column;overflow:auto}
+.nav .gp{font-size:11px;font-weight:900;color:#7F93B0;padding:10px 16px 4px;letter-spacing:1px}
+.nav button{display:flex;align-items:center;width:100%;text-align:left;color:#C8D3E3;padding:7px 16px;font-weight:800;font-size:13.5px;border-left:3px solid transparent}
+.nav button.on{background:rgba(212,137,42,.22);color:#fff;border-left-color:var(--gold)}
+.nav button span{margin-left:auto;font-size:11.5px;background:rgba(255,255,255,.14);border-radius:8px;padding:0 7px}
+.nav button span.rd{background:#E5534B;color:#fff}
+.main{flex:1;min-width:0;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.pt{display:flex;align-items:center;gap:10px}
+.pt h1{font-size:20px;font-weight:900;color:var(--navy)}
+.pt p{font-size:13px;color:var(--mut);font-weight:700}
+.pt .sp{flex:1}
+.grid{display:grid;gap:12px}
+.kpi{padding:12px 14px}.kpi b{display:block;font:900 26px Arial;color:var(--navy)}.kpi span{font-size:12.5px;font-weight:800;color:var(--mut)}.kpi i{font-style:normal;font-size:12px;font-weight:800;color:#A3621A;display:block}
+table{width:100%;border-collapse:collapse}
+th{font-size:12px;color:var(--mut);font-weight:900;text-align:left;padding:7px 10px;background:#FAFBFC;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:7px 10px;border-bottom:1px solid #F0F2F5;font-size:13px;font-weight:600;vertical-align:middle}
+tr.c{cursor:pointer}tr.c:hover td{background:#FAFBFC}tr.sel td{background:var(--goldbg)}
+td b{color:var(--navy)}
+.two{display:grid;grid-template-columns:1fr 340px;gap:12px;align-items:start}
+.dt{padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.fr{display:grid;grid-template-columns:82px 1fr;gap:8px;align-items:center;font-size:13px}
+.fr>label{font-size:12px;font-weight:900;color:var(--mut)}
+.note{font-size:12.5px;font-weight:800;color:#A3621A;background:var(--goldbg);border:1px solid var(--goldln);border-radius:6px;padding:6px 10px;line-height:1.55}
+.note.b{color:var(--navy);background:var(--blue);border-color:#CBD8EC}
+.sw{width:36px;height:20px;border-radius:10px;background:#C9D2DE;position:relative;flex:none;cursor:pointer;display:inline-block;vertical-align:middle}
+.sw:after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}
+.sw.on{background:var(--ok)}.sw.on:after{left:18px}
+.syn{display:flex;gap:5px;flex-wrap:wrap}
+.arch{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.arch div{border-radius:8px;padding:10px 12px;background:var(--gray2);border-top:4px solid var(--navy)}
+.arch div b{display:block;color:var(--navy);font-size:15px}.arch div span{font-size:12.5px;font-weight:700;line-height:1.5;display:block;margin-top:3px}
+.bar{height:8px;background:var(--gray);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--navy)}
+.ont text{font-size:12px;font-weight:800;fill:var(--navy);font-family:inherit}.ont .rl{font-size:11px;fill:var(--mut);font-weight:700}
+.ont rect{fill:#fff;stroke:var(--gold);stroke-width:1.5}.ont .c rect{fill:var(--navy)}.ont .c text{fill:#fff}.ont line{stroke:#B8C3D2;stroke-width:1.5}
+#toast{position:fixed;right:18px;top:62px;background:var(--ok);color:#fff;font-weight:900;border-radius:6px;padding:9px 14px;box-shadow:0 6px 16px rgba(0,0,0,.2);opacity:0;transform:translateY(-6px);transition:.25s;pointer-events:none;z-index:50;max-width:420px}
+#toast.on{opacity:1;transform:none}#toast.w{background:var(--gold)}#toast.r{background:var(--bad)}
+#guide{position:fixed;right:0;top:52px;bottom:0;width:340px;background:#fff;border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(19,41,75,.12);z-index:40;padding:16px;overflow:auto;display:none;flex-direction:column;gap:10px}
+#guide.on{display:flex}
+#guide .g{border:1px solid var(--line);border-radius:8px;padding:9px 11px;font-size:13px;line-height:1.6}
+#guide .g b{color:var(--navy);display:block}
+#guide .g code{background:var(--gray);border-radius:3px;padding:0 5px;font-family:inherit;font-weight:800}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="top">
+    <div class="lg">Fin<em>Pulse</em> 2.0 PoC</div><span class="env">示範系統・資料皆為示意</span>
+    <div class="tabs"><button id="tabF" class="on" onclick="A.view('front')">前台｜對話體驗</button><button id="tabB" onclick="A.view('back')">後台｜Agent 管理平台</button></div>
+    <div class="sp"></div>
+    <label>登入身分</label><select id="role" onchange="A.role(this.value)"><option>信用卡部 PM</option><option>數據團隊</option><option>主管</option><option>風控法遵</option></select>
+    <button class="tbtn g" onclick="A.guide()">示範腳本</button><button class="tbtn" onclick="A.reset()">重置資料</button>
+  </div>
+  <div id="front" class="view on"></div>
+  <div id="back" class="view"><div class="nav" id="nav"></div><div class="main" id="main"></div></div>
+</div>
+<div id="toast"></div>
+<div id="guide"></div>
+<script>
+/* =====================================================================
+   FinPulse 2.0 PoC Demo（單檔，可離線開啟）
+   - 前台：客戶 App／行員助理 對話
+   - 中台：信用卡 Agent 引擎（語意層 → Skills → 工具取數 → 規則 → 個人化推薦 → 護欄 → 回覆）
+   - 後台：Agent、Skills、語意層、商品、活動、客戶 360、推薦與文案、模型、評測、覆核、紀錄、治理
+   說明：模型回覆以規則引擎模擬（不呼叫外部模型）；所有客戶、金額、活動皆為示意資料。
+   ===================================================================== */
+const $=id=>document.getElementById(id);
+const nt=n=>'NT$'+Math.round(n).toLocaleString('en-US');
+const wan=n=>n>=1e4?(Math.round(n/1e3)/10).toLocaleString('en-US')+' 萬':nt(n);
+const md=d=>{const a=d.split('-');return +a[1]+'/'+ +a[2]};
+const esc=s=>String(s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const addDays=(d,n)=>{const t=new Date(d+'T00:00:00Z');t.setUTCDate(t.getUTCDate()+n);return t.toISOString().slice(0,10)};
+const sum=a=>a.reduce((x,y)=>x+y,0);
+
+function seed(){return{
+ today:'2026-11-30',
+ params:{aumHi:10000000,bigTxn:50000},
+ cards:[
+  {id:'A',name:'卡 A 現金回饋卡',fee:1800,feeNote:'首年免；年刷 12 筆免次年年費',dom:1,ovs:1.5,online:1,cap:500,pickup:2,lounge:0,inst:9,st:'已發布',ver:'v3.4'},
+  {id:'B',name:'卡 B 旅遊卡',fee:3000,feeNote:'年消費滿 NT$120,000 免次年年費',dom:0.5,ovs:1,online:0.5,cap:500,pickup:0,lounge:6,inst:9,st:'已發布',ver:'v3.2'},
+  {id:'C',name:'卡 C 網購卡',fee:0,feeNote:'免年費',dom:1,ovs:1,online:3,cap:300,pickup:0,lounge:0,inst:9,st:'已發布',ver:'v1.8'},
+  {id:'D',name:'卡 D 頂級卡',fee:20000,feeNote:'往來資產達門檻可減免',dom:1.2,ovs:2,online:1.2,cap:0,pickup:99,lounge:99,inst:8,st:'已發布',ver:'v1.0'}],
+ campaigns:[
+  {id:'K1',name:'日本實體消費加碼',card:'B',region:'JP',rate:3,needReg:true,start:'2026-11-01',end:'2026-12-31',cap:500,ex:'預借現金、繳稅、儲值',st:'已發布'},
+  {id:'K2',name:'網購週末加碼',card:'C',region:'',cat:'網購',rate:5,needReg:false,start:'2026-12-01',end:'2026-12-31',cap:300,ex:'分期交易',st:'已發布'},
+  {id:'K3',name:'韓國實體消費加碼',card:'B',region:'KR',rate:3,needReg:true,start:'2027-01-01',end:'2027-03-31',cap:500,ex:'預借現金、繳稅、儲值',st:'覆核中'},
+  {id:'K4',name:'新戶首刷禮',card:'*',region:'',rate:0,needReg:true,start:'2026-10-01',end:'2026-12-31',cap:0,ex:'附卡',st:'已發布'}],
+ customers:[
+  {id:'C001',name:'林先生',age:38,tone:'簡潔',consent:true,rm:'',years:9,salary:true,fx:false,chan:'App 推播',interest:['旅遊','3C'],
+   assets:{'台幣存款':1200000,'基金':600000},cards:[{id:'B',limit:150000,used:118000},{id:'A',limit:80000,used:20000}],reg:[],
+   bill:{card:'B',amt:18450,min:1845,due:'2026-12-23',auto:false},reward:{m:412,cap:500},points:{bal:12800,exp:2000},feep:{done:9,need:12},ben:{pickup:2,lounge:5},
+   qs:['下週去東京，刷哪張卡最划算？額度夠嗎？','大概 5 萬','上個月外送花多少？','上個月熊貓花多少','日本加碼要登錄嗎','這期卡費多少？','可以換日圓嗎'],
+   tx:[['2026-05-03','ビックカメラ','海外消費',18000,'B','JP'],['2026-05-04','東京飯店','海外消費',22000,'B','JP'],['2026-05-05','藥妝店','海外消費',10000,'B','JP'],
+       ['2026-10-02','Uber Eats','外送',1260,'A'],['2026-10-11','Uber Eats','外送',760,'A'],['2026-10-19','foodpanda','外送',1240,'A'],['2026-10-05','全聯','超市',2300,'A'],['2026-10-08','中油','加油',1500,'A'],['2026-10-12','Netflix','訂閱',390,'A'],['2026-10-15','蝦皮','網購',1800,'A'],['2026-10-21','台灣高鐵','交通',2980,'A'],['2026-10-26','鼎泰豐','餐飲',2400,'A'],
+       ['2026-11-03','Uber Eats','外送',980,'A'],['2026-11-09','foodpanda','外送',450,'A'],['2026-11-12','momo','網購',3200,'A'],['2026-11-18','星宇航空','旅遊',16800,'B'],['2026-11-20','Agoda 東京住宿','旅遊',12400,'B'],['2026-11-22','全聯','超市',1900,'A']]},
+  {id:'C002',name:'陳小姐',age:27,tone:'親切',consent:true,rm:'',years:3,salary:true,fx:false,chan:'App 推播',interest:['網購','美食'],
+   assets:{'台幣存款':250000},cards:[{id:'A',limit:60000,used:41000}],reg:[],
+   bill:{card:'A',amt:28900,min:2890,due:'2026-12-20',auto:true},reward:{m:289,cap:500},points:{bal:3400,exp:0},feep:{done:12,need:12},ben:{pickup:2,lounge:0},
+   qs:['有沒有適合網購的卡？','這期可以分 6 期嗎？利息多少？','這個月回饋多少？','上個月網購花多少？','額度還剩多少？可以調高嗎？','點數可以換什麼？'],
+   tx:[['2026-10-03','蝦皮','網購',4200,'A'],['2026-10-07','momo','網購',3600,'A'],['2026-10-14','蝦皮','網購',2100,'A'],['2026-10-16','Uber Eats','外送',1800,'A'],['2026-10-20','foodpanda','外送',900,'A'],['2026-10-22','誠品','購物',800,'A'],['2026-10-25','捷運','交通',1280,'A'],['2026-10-28','ZARA 網路商店','網購',3900,'A'],
+       ['2026-11-02','momo','網購',5200,'A'],['2026-11-08','蝦皮','網購',2600,'A'],['2026-11-11','PChome','網購',7900,'A'],['2026-11-15','Uber Eats','外送',1500,'A'],['2026-11-19','健身房','運動',1688,'A']]},
+  {id:'C003',name:'王先生',age:55,tone:'親切',consent:true,rm:'張專員',years:18,salary:false,fx:true,chan:'理專／電話',interest:['高爾夫','精品','旅遊'],
+   assets:{'台幣存款':8000000,'基金':14000000,'債券・保險':10000000},cards:[{id:'A',limit:300000,used:62000}],reg:[],
+   bill:{card:'A',amt:195200,min:19520,due:'2026-12-18',auto:true},reward:{m:500,cap:500},points:{bal:86000,exp:5000},feep:{done:12,need:12},ben:{pickup:0,lounge:0},
+   qs:['年費可以減免嗎？','機場接送怎麼預約？','這筆不是我刷的','卡片掉了怎麼辦？','有沒有更適合我的卡？','下個月去首爾刷哪張卡'],
+   tx:[['2026-10-04','高爾夫球場','休閒',18000,'A'],['2026-10-09','米其林餐廳','餐飲',12600,'A'],['2026-10-18','歐洲精品店','海外消費',86000,'A','EU'],['2026-10-27','晶華酒店','餐飲',9800,'A'],
+       ['2026-11-06','航空商務艙','旅遊',68000,'A'],['2026-11-14','高爾夫球場','休閒',18000,'A'],['2026-11-21','日本料理','餐飲',8800,'A']]}],
+ /* ---------- 語意層 ---------- */
+ glossary:[
+  {id:'BEST_CARD',name:'刷卡比較',kind:'意圖',syn:['刷哪張','哪張卡','哪一張','最划算','比較划算'],map:'商品資料庫.回饋率＋活動資料庫'},
+  {id:'LIMIT',name:'可用額度',kind:'意圖',syn:['額度','刷爆','調額','調高'],map:'帳務 T24.信用額度－已用額度'},
+  {id:'BILL',name:'本期應繳金額',kind:'意圖',syn:['卡費','帳單','要繳','繳款'],map:'帳務 T24.本期應繳'},
+  {id:'SPEND',name:'消費查詢',kind:'意圖',syn:['花多少','花了多少','刷多少','刷了多少','消費多少'],map:'交易明細.金額（依類別加總）'},
+  {id:'REWARD',name:'現金回饋',kind:'意圖',syn:['回饋多少','回饋金','現金回饋'],map:'回饋系統.本期回饋'},
+  {id:'POINTS',name:'紅利點數',kind:'意圖',syn:['點數','紅利'],map:'點數系統.餘額'},
+  {id:'CAMPAIGN',name:'活動登錄',kind:'意圖',syn:['活動','登錄','加碼'],map:'活動資料庫＋活動登錄系統'},
+  {id:'INSTALL',name:'帳單分期',kind:'意圖',syn:['分期','分 6 期','分6期'],map:'帳務 T24.本期應繳＋商品資料庫.分期費率'},
+  {id:'FEE',name:'年費',kind:'意圖',syn:['年費'],map:'商品資料庫.年費＋帳務.減免進度'},
+  {id:'DISPUTE',name:'爭議款',kind:'意圖',syn:['不是我刷的','盜刷','重複扣款','沒有刷'],map:'交易明細（高風險，轉真人）'},
+  {id:'LOST',name:'掛失補發',kind:'意圖',syn:['掉了','遺失','掛失','不見了','被偷'],map:'發卡系統（高風險，強驗證）'},
+  {id:'RECO',name:'卡片推薦',kind:'意圖',syn:['推薦','適合','辦哪張','辦卡'],map:'客戶本體＋商品資料庫'},
+  {id:'BENEFIT',name:'卡片權益',kind:'意圖',syn:['機場接送','貴賓室','道路救援'],map:'商品資料庫.權益＋權益系統.剩餘次數'},
+  {id:'FX',name:'換匯',kind:'意圖',syn:['換匯','換日圓','換美金','匯率'],map:'（首階段範圍外）'},
+  {id:'R_JP',name:'日本海外消費',kind:'地區',val:'JP',syn:['東京','日本','大阪','京都','北海道','赴日','日幣'],map:'交易明細.幣別=JPY'},
+  {id:'R_KR',name:'韓國海外消費',kind:'地區',val:'KR',syn:['韓國','釜山'],map:'交易明細.幣別=KRW'},
+  {id:'R_OV',name:'海外消費',kind:'地區',val:'OV',syn:['出國','海外','國外'],map:'交易明細.幣別≠TWD'},
+  {id:'C_FOOD',name:'外送平台',kind:'消費類別',val:'外送',syn:['外送','Uber Eats','ubereats','foodpanda'],map:'交易明細.MCC 5814＋商店名'},
+  {id:'C_SHOP',name:'網路購物',kind:'消費類別',val:'網購',syn:['網購','蝦皮','momo','pchome'],map:'交易明細.MCC 5399＋商店名'},
+  {id:'C_DINE',name:'餐飲',kind:'消費類別',val:'餐飲',syn:['餐廳','吃飯','餐飲'],map:'交易明細.MCC 5812'},
+  {id:'T_NEXT',name:'下週',kind:'時間',val:'next',syn:['下週','下禮拜','下星期'],map:'今天＋7 日'},
+  {id:'T_NEXTM',name:'下個月',kind:'時間',val:'nextm',syn:['下個月'],map:'今天＋30 日'},
+  {id:'T_LAST',name:'上個月',kind:'時間',val:'2026-10',syn:['上個月','上月'],map:'帳務月份－1'},
+  {id:'T_THIS',name:'這個月',kind:'時間',val:'2026-11',syn:['這個月','本月'],map:'帳務月份'}],
+ dict:[['持有的卡','發卡系統','CARD_HOLDER.card_id','唯讀'],['信用額度／已用額度','帳務 T24','CC_ACCT.credit_limit／used_amt','唯讀'],['本期應繳／最低應繳','帳務 T24','CC_STMT.due_amt／min_amt','唯讀'],['交易明細','帳務 T24','CC_TXN.amt／mcc／merchant／ccy','唯讀'],['回饋率・年費・權益','商品資料庫','PRODUCT.*','後台維護'],['活動效期・登錄條件','活動資料庫','CAMPAIGN.*','後台維護'],['登錄狀態','活動登錄系統','CAMP_REG.status','唯讀'],['資產總額（AUM）','客戶 360','CUST_ASSET.aum（級距）','唯讀'],['行銷同意','客戶 360','CUST_CONSENT.mkt','唯讀'],['客群標籤','PR 模型／數據團隊','CUST_TAG.*','批次更新']],
+ /* ---------- 情境 Skills ---------- */
+ skills:[
+  {id:'overseas',name:'海外消費',risk:'低',on:true,trig:['BEST_CARD'],eg:'去東京刷哪張卡划算？',rule:'比較持有卡的海外回饋與進行中的活動；活動需登錄而未登錄時說明差異',tools:['查客戶持卡','查商品回饋','查活動','查登錄狀態'],act:'建議＋導向活動頁'},
+  {id:'limit',name:'額度與調額',risk:'中',on:true,trig:['LIMIT'],eg:'額度還剩多少？可以調高嗎？',rule:'回覆可用額度；預算不明先追問；不足時導向臨時調額申請，不承諾核准',tools:['查可用額度','查客戶交易'],act:'導向申請頁'},
+  {id:'bill',name:'帳單查詢',risk:'低',on:true,trig:['BILL'],eg:'這期卡費多少？哪天要繳？',rule:'回覆本期應繳、最低應繳與截止日；未設自動扣繳時提醒',tools:['查帳單'],act:'僅查詢'},
+  {id:'spend',name:'消費查詢',risk:'低',on:true,trig:['SPEND'],eg:'上個月外送花多少？',rule:'依消費類別加總，列出主要商家與占比',tools:['查客戶交易'],act:'僅查詢'},
+  {id:'reward',name:'回饋查詢',risk:'低',on:true,trig:['REWARD'],eg:'這個月回饋多少？',rule:'回覆本期回饋、距上限金額與入帳時間',tools:['查回饋'],act:'僅查詢'},
+  {id:'points',name:'點數兌換',risk:'低',on:true,trig:['POINTS'],eg:'點數可以換什麼？',rule:'回覆點數餘額與即將到期點數',tools:['查點數'],act:'導向兌換頁'},
+  {id:'campaign',name:'活動登錄',risk:'低',on:true,trig:['CAMPAIGN'],eg:'日本加碼要登錄嗎？',rule:'列出持有卡適用的進行中活動與登錄狀態',tools:['查客戶持卡','查活動','查登錄狀態'],act:'導向活動頁'},
+  {id:'install',name:'帳單分期',risk:'中',on:true,trig:['INSTALL'],eg:'這期可以分 6 期嗎？',rule:'先試算每期金額，揭露年化費率，再導向申請',tools:['查帳單','查商品回饋'],act:'試算＋導向申請'},
+  {id:'fee',name:'年費',risk:'低',on:true,trig:['FEE'],eg:'年費可以減免嗎？',rule:'回覆年費與減免條件達成進度',tools:['查商品回饋','查年費進度'],act:'僅查詢'},
+  {id:'benefit',name:'卡片權益',risk:'低',on:true,trig:['BENEFIT'],eg:'機場接送怎麼預約？',rule:'先確認權益資格與剩餘次數，再提供預約方式',tools:['查商品回饋','查權益次數'],act:'導向預約頁'},
+  {id:'reco',name:'辦卡推薦',risk:'中',on:true,trig:['RECO'],eg:'有沒有適合網購的卡？',rule:'依消費型態、資產與持卡推薦，揭露年費與條件',tools:['查客戶輪廓','查客戶交易','查商品回饋'],act:'導向申辦頁'},
+  {id:'dispute',name:'交易疑問',risk:'高',on:true,trig:['DISPUTE'],eg:'這筆不是我刷的',rule:'不自行判定；標示後一律轉真人專員',tools:['查客戶交易'],act:'轉真人'},
+  {id:'lost',name:'卡片管理',risk:'高',on:true,trig:['LOST'],eg:'卡片掉了怎麼辦？',rule:'強化身分驗證後才可辦理；首階段導向既有掛失流程',tools:[],act:'導向掛失＋轉真人'},
+  {id:'fx',name:'換匯（範圍外）',risk:'低',on:true,trig:['FX'],eg:'可以換日圓嗎？',rule:'首階段只做信用卡；導向既有換匯功能',tools:[],act:'導向既有功能'}],
+ tools:[['查客戶持卡','發卡系統','唯讀'],['查可用額度','帳務 T24','唯讀'],['查帳單','帳務 T24','唯讀'],['查客戶交易','帳務 T24','唯讀'],['查商品回饋','商品資料庫','唯讀'],['查活動','活動資料庫','唯讀'],['查登錄狀態','活動登錄系統','唯讀'],['查客戶輪廓','客戶 360','唯讀・級距'],['查回饋','回饋系統','唯讀'],['查點數','點數系統','唯讀'],['查年費進度','帳務 T24','唯讀'],['查權益次數','權益系統','唯讀']],
+ /* ---------- 推薦與文案 ---------- */
+ offers:[
+  {id:'O1',name:'海外加碼活動登錄',type:'活動',cta:'查看活動入口',st:'已核准',copy:{'簡潔':'{camp}需要登錄，您還沒登錄。登錄後回饋 {rate}%（到 {end}）。','親切':'{name}，出發前別忘了登錄「{camp}」，登錄後享 {rate}% 回饋喔（到 {end}）。'}},
+  {id:'O2',name:'頂級卡升等邀請',type:'卡片',cta:'了解卡 D',st:'已核准',copy:{'簡潔':'依您的往來可申請卡 D：海外回饋 2%、機場接送與貴賓室禮遇，年費 NT$20,000。','親切':'{name}，依您與本行的往來，可申請卡 D 頂級卡：海外回饋 2%、機場接送與貴賓室禮遇（年費 NT$20,000，達資產門檻可減免）。'}},
+  {id:'O3',name:'財富管理諮詢預約',type:'服務',cta:'預約理專',st:'已核准',copy:{'簡潔':'{rm}可協助檢視資產配置，需要預約諮詢嗎？','親切':'{name}，您的專屬理專{rm}可協助檢視資產配置，要幫您預約方便的時段嗎？'}},
+  {id:'O4',name:'網購卡推薦',type:'卡片',cta:'了解卡 C',st:'已核准',copy:{'簡潔':'近兩個月網購約占消費 {share}%。卡 C 網購回饋 3%、免年費。','親切':'{name}，您近兩個月網購約占消費 {share}%，卡 C 網購回饋 3%、免年費，蠻適合您的。'}},
+  {id:'O5',name:'網購週末加碼',type:'活動',cta:'查看活動',st:'已核准',copy:{'簡潔':'週末網購加碼，免登錄，到 {end}。','親切':'{name}，週末用卡 C 網購有加碼回饋，免登錄，到 {end}。'}},
+  {id:'O6',name:'帳單分期試算',type:'服務',cta:'試算分期',st:'已核准',copy:{'簡潔':'本期帳單 {bill}，可先試算分期（年化費率依公告，需經審核）。','親切':'{name}，本期帳單 {bill}，如果想減輕單月負擔，可以先試算分期（年化費率依公告，需經審核）。'}},
+  {id:'O7',name:'外幣帳戶',type:'帳戶',cta:'了解外幣帳戶',st:'已核准',copy:{'簡潔':'常有海外消費，可開外幣帳戶分批換匯。','親切':'{name}，您常有海外消費，開個外幣帳戶可以分批換匯。'}},
+  {id:'O8',name:'小額信貸',type:'貸款',cta:'了解方案',st:'已核准',copy:{'簡潔':'近期有較大筆消費，可了解小額信貸方案（需經審核）。','親切':'{name}，近期有較大筆消費，可了解小額信貸方案（需經審核）。'}}],
+ rules:[
+  {id:'R1',name:'未登錄的海外加碼',offer:'O1',pri:90,on:true,ctx:['overseas','campaign'],cond:'持有適用卡、活動於出發日仍有效且尚未登錄；近期有旅遊消費或正在詢問海外刷卡'},
+  {id:'R2',name:'高資產升等頂級卡',offer:'O2',pri:85,on:true,ctx:['reco','fee','benefit','overseas'],cond:'資產總額 ≥ 高資產門檻，且尚未持有卡 D'},
+  {id:'R4',name:'網購族推網購卡',offer:'O4',pri:80,on:true,ctx:['reco','reward','spend'],cond:'近兩個月網購占消費 ≥ 40%，且尚未持有卡 C'},
+  {id:'R5',name:'持卡 C 推週末加碼',offer:'O5',pri:70,on:true,ctx:['reward','spend','campaign'],cond:'持有卡 C 且活動進行中'},
+  {id:'R3',name:'高資產理專諮詢',offer:'O3',pri:60,on:true,ctx:[],cond:'資產總額 ≥ 高資產門檻，且有專屬理專'},
+  {id:'R6',name:'高帳單推分期試算',offer:'O6',pri:50,on:true,ctx:['bill'],cond:'本期帳單 ≥ NT$20,000 且資產總額 < NT$500,000'},
+  {id:'R7',name:'海外消費推外幣帳戶',offer:'O7',pri:40,on:true,ctx:['fx','overseas'],cond:'有海外消費且無外幣帳戶；客戶提到換匯需求時才推（受護欄 G3 控制）'},
+  {id:'R8',name:'大額消費推小額信貸',offer:'O8',pri:30,on:true,ctx:[],cond:'近兩個月有單筆 ≥ NT$50,000 的消費'}],
+ banned:['保證','穩賺','一定核准','零風險','絕對','最高'],
+ /* ---------- 模型管理 ---------- */
+ models:[
+  {id:'L',name:'大型語言模型 L',where:'雲端（待申請權限）',use:'回覆生成・複雜推理',lat:1800,cost:0.45,score:92,st:'PoC 模擬'},
+  {id:'S',name:'輕量語言模型 S',where:'雲端（待申請權限）',use:'意圖判斷・分類',lat:350,cost:0.03,score:88,st:'PoC 模擬'},
+  {id:'E',name:'向量模型 E',where:'行內',use:'語意比對・同義詞建議',lat:80,cost:0.004,score:90,st:'PoC 模擬'},
+  {id:'G',name:'護欄檢核模型 G',where:'行內',use:'合規用語・個資檢核',lat:200,cost:0.02,score:95,st:'PoC 模擬'},
+  {id:'H',name:'行內自建模型 H',where:'行內（評估中）',use:'備援',lat:2600,cost:0.10,score:81,st:'評估中'}],
+ routing:{'意圖判斷':'S','語意比對':'E','回覆生成':'L','合規檢核':'G','備援':'H'},
+ mparam:{temp:0.2,maxTok:400,style:'依客戶偏好'},
+ prompt:{ver:3,text:'你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。',hist:['v1 初版','v2 加入「不承諾核准」','v3 加入「先答原問題，再補下一步」']},
+ /* ---------- 治理 ---------- */
+ guards:[
+  {id:'G1',name:'調額、分期不承諾核准',on:true,d:'回覆一律加註「以審核結果為準」'},
+  {id:'G2',name:'高資產客戶不推小額信貸',on:true,d:'排除與客群不符的推薦（2026 實際遇到的問題）'},
+  {id:'G3',name:'未提及需求不主動推換匯',on:true,d:'只提到出國不足以判定換匯需求'},
+  {id:'G4',name:'高風險情境一律轉真人',on:true,d:'爭議款、掛失不由 Agent 處理'},
+  {id:'G5',name:'每段對話同一推薦只出現一次',on:true,d:'避免重複打擾'},
+  {id:'G6',name:'行銷文案需核准才可使用',on:true,d:'未核准或含禁用詞的文案不會送出'},
+  {id:'G7',name:'未同意行銷不主動推薦',on:true,d:'依客戶行銷同意註記'}],
+ tests:[
+  {c:'C001',q:'下週去東京，刷哪張卡最划算？額度夠嗎？',ex:['卡 B','登錄','32,000'],sk:'overseas'},
+  {c:'C001',q:'日本加碼要登錄嗎',ex:['尚未登錄'],sk:'campaign'},
+  {c:'C001',q:'上個月外送花多少？',ex:['3,260','Uber Eats'],sk:'spend'},
+  {c:'C001',q:'上個月熊貓花多少',ex:['foodpanda'],sk:'spend'},
+  {c:'C001',q:'這期卡費多少？',ex:['18,450','12/23'],sk:'bill'},
+  {c:'C001',q:'可以換日圓嗎',ex:['換匯'],sk:'fx'},
+  {c:'C002',q:'有沒有適合網購的卡？',ex:['卡 C','3%'],sk:'reco'},
+  {c:'C002',q:'這期可以分 6 期嗎？利息多少？',ex:['每期','年化'],sk:'install'},
+  {c:'C002',q:'額度還剩多少？可以調高嗎？',ex:['19,000','審核'],sk:'limit'},
+  {c:'C003',q:'有沒有更適合我的卡？',ex:['卡 D'],sk:'reco'},
+  {c:'C003',q:'這筆不是我刷的',ex:['專員'],sk:'dispute'},
+  {c:'C003',q:'卡片掉了怎麼辦？',ex:['身分驗證'],sk:'lost'}],
+ logs:[],unmatched:[],changes:[],audit:[{t:'11/27 10:20',who:'數據團隊',d:'語意層 v1 建立（24 個概念）'},{t:'11/27 15:42',who:'信用卡部 PM',d:'活動「日本實體消費加碼」上架，主管核准'}],
+ seq:1
+}}
+let DB=seed();
+const S={view:'front',page:'dash',cust:'C001',chan:'cust',staff:'客服',role:'信用卡部 PM',sess:null,trace:null,sel:{},evalRes:null};
+const cust=id=>DB.customers.find(c=>c.id===(id||S.cust));
+const card=id=>DB.cards.find(c=>c.id===id);
+const G=id=>DB.guards.find(g=>g.id===id).on;
+const model=task=>DB.models.find(m=>m.id===DB.routing[task]);
+function newSess(){return{await:null,shown:new Set(),msgs:[],best:null}}
+S.sess=newSess();
+
+/* ====================== 中台：Agent 引擎 ====================== */
+function feat(c){
+ const aum=sum(Object.values(c.assets));const rec=c.tx.filter(t=>t[0]>='2026-10-01');const tot=sum(rec.map(t=>t[3]))||1;const by={};
+ rec.forEach(t=>by[t[2]]=(by[t[2]]||0)+t[3]);
+ return{aum,seg:aum>=DB.params.aumHi?'高資產':aum>=1e6?'理財客群':'小資客群',by,tot,share:k=>(by[k]||0)/tot,
+  lastJP:sum(c.tx.filter(t=>t[5]==='JP').map(t=>t[3])),travelSoon:rec.some(t=>t[2]==='旅遊'&&t[0]>='2026-11-01'),
+  has:id=>c.cards.some(k=>k.id===id),avail:id=>{const k=c.cards.find(k=>k.id===id);return k?k.limit-k.used:0},
+  big:Math.max(0,...rec.map(t=>t[3]))}}
+function tags(c){const f=feat(c),t=[f.seg];if(f.travelSoon||f.lastJP)t.push('旅遊族');if(f.share('網購')>=.4)t.push('網購族');if(f.share('外送')>=.1)t.push('外送常客');if(c.salary)t.push('薪轉戶');if(c.rm)t.push('有專屬理專');return t}
+/* 語意層：把口語對到概念 */
+function understand(text){
+ const low=text.toLowerCase();let rest=low;const hits=[];
+ const all=[];DB.glossary.forEach(g=>g.syn.forEach(s=>all.push([s.toLowerCase(),g])));
+ all.sort((a,b)=>b[0].length-a[0].length).forEach(([s,g])=>{if(low.includes(s)){if(!hits.some(h=>h.g===g))hits.push({g,s});rest=rest.split(s).join(' ')}});
+ ['請問','幫我','我想','我要','可以','怎麼辦','怎麼','什麼','多少','有沒有','是不是','大概','預計','一下','更','最','的','了','嗎','呢','吧','喔','啊','去','我','要','在','卡','還','都','會','刷','花','用','張','哪','夠','這','那','筆','和','跟','想','查','看','有','是','不','能','期','利息','剩','？','?','，',',','。','！','萬','元','塊'].forEach(w=>rest=rest.split(w).join(' '));
+ const unk=rest.split(/[\s\d.]+/).filter(w=>w.length>=2);
+ const ids=new Set(hits.map(h=>h.g.id));const val=k=>{const h=hits.find(h=>h.g.kind===k);return h?h.g.val:null};
+ let amt=null,m;if(m=text.match(/(\d+(?:\.\d+)?)\s*萬/))amt=+m[1]*1e4;else if(m=text.match(/(\d+)\s*千/))amt=+m[1]*1e3;else if(m=text.match(/(\d{4,7})/))amt=+m[1];
+ return{hits,ids,unk,amt,region:val('地區'),cat:val('消費類別'),time:val('時間')}}
+/* 個人化推薦（Next Best Offer） */
+const RT={
+ R1:(c,f,x)=>{const d=x.travelDate||DB.today;const k=DB.campaigns.find(k=>k.st==='已發布'&&k.region&&k.needReg&&f.has(k.card)&&!c.reg.includes(k.id)&&k.start<=d&&k.end>=d&&(x.region?x.region===k.region:f.travelSoon));
+  return k&&{v:{camp:'「'+k.name+'」',rate:k.rate,end:md(k.end)},why:(x.region?'正在詢問海外刷卡':'11 月有機票／住宿消費')+'，持有'+card(k.card).name+'但尚未登錄'}},
+ R2:(c,f)=>f.aum>=DB.params.aumHi&&!f.has('D')&&card('D').st==='已發布'&&{v:{},why:'資產總額約 '+wan(f.aum)+'，達高資產門檻 '+wan(DB.params.aumHi)+'，尚未持有卡 D'},
+ R3:(c,f)=>f.aum>=DB.params.aumHi&&c.rm&&{v:{rm:c.rm},why:'高資產客群且有專屬理專 '+c.rm},
+ R4:(c,f)=>f.share('網購')>=.4&&!f.has('C')&&card('C').st==='已發布'&&{v:{share:Math.round(f.share('網購')*100)},why:'近兩個月網購占消費 '+Math.round(f.share('網購')*100)+'%，尚未持有卡 C'},
+ R5:(c,f)=>{const k=DB.campaigns.find(k=>k.id==='K2'&&k.st==='已發布'&&k.end>=DB.today);return f.has('C')&&k&&{v:{end:md(k.end)},why:'持有卡 C，活動進行中'}},
+ R6:(c,f)=>c.bill.amt>=20000&&f.aum<500000&&{v:{bill:nt(c.bill.amt)},why:'本期帳單 '+nt(c.bill.amt)+'，資產總額約 '+wan(f.aum)},
+ R7:(c,f,x)=>!c.fx&&(f.lastJP>0||x.region)&&(G('G3')?x.fx:(x.fx||x.region))&&{v:{},why:'有海外消費且無外幣帳戶'+(x.fx?'，客戶提到換匯':'')},
+ R8:(c,f)=>f.big>=DB.params.bigTxn&&{v:{},why:'近兩個月有單筆 '+nt(f.big)+' 的消費'}};
+function copyCheck(o){const bad=[];Object.values(o.copy).forEach(t=>DB.banned.forEach(w=>{if(t.includes(w)&&!bad.includes(w))bad.push(w)}));return bad}
+function fill(o,c,v){let t=o.copy[c.tone]||o.copy['簡潔'];const all=Object.assign({name:c.name},v);return t.replace(/\{(\w+)\}/g,(m,k)=>all[k]!==undefined?all[k]:'')}
+function recos(c,x,sess){
+ const f=feat(c),list=[],out=[];x=x||{};
+ DB.rules.forEach(r=>{const o=DB.offers.find(o=>o.id===r.offer);
+  if(!r.on)return out.push({r,o,why:'規則已停用'});
+  const hit=RT[r.id](c,f,x);if(!hit)return;
+  if(G('G7')&&!c.consent)return out.push({r,o,why:'G7 客戶未同意行銷'});
+  if(r.id==='R8'&&G('G2')&&f.seg==='高資產')return out.push({r,o,why:'G2 高資產客戶不推小額信貸'});
+  if(G('G6')&&(o.st!=='已核准'||copyCheck(o).length))return out.push({r,o,why:'G6 文案'+(o.st!=='已核准'?'尚未核准':'含禁用詞')});
+  if(sess&&G('G5')&&sess.shown.has(o.id))return out.push({r,o,why:'G5 本段對話已出現過'});
+  list.push({r,o,why:hit.why,text:fill(o,c,hit.v),score:r.pri+((x.skills||[]).some(s=>r.ctx.includes(s))?100:0)})});
+ list.sort((a,b)=>b.score-a.score);return{list,out}}
+/* 各情境的處理（Skills） */
+const H={
+ overseas(c,x){const f=feat(c),d=x.travelDate||DB.today,reg=x.region||'OV',rn={JP:'日本',KR:'韓國',OV:'海外',EU:'歐洲'}[reg];
+  x.tool('查客戶持卡','發卡系統',c.cards.map(k=>'卡 '+k.id).join('、'));
+  const rows=c.cards.map(k=>{const p=card(k.id);return{id:k.id,base:p.ovs}});
+  x.tool('查商品回饋','商品資料庫','海外：'+rows.map(r=>'卡 '+r.id+' '+r.base+'%').join('、'));
+  const camps=DB.campaigns.filter(k=>k.st==='已發布'&&k.region===reg&&f.has(k.card));
+  let best=rows.slice().sort((a,b)=>b.base-a.base)[0],html='';
+  const live=camps.find(k=>k.start<=d&&k.end>=d),ended=camps.find(k=>k.end<d);
+  if(live){const isReg=!live.needReg||c.reg.includes(live.id);
+   x.tool('查活動','活動資料庫','卡 '+live.card+'「'+live.name+'」'+live.rate+'%・'+(live.needReg?'需登錄':'免登錄')+'・到 '+md(live.end));
+   x.tool('查登錄狀態','活動登錄系統',isReg?'已登錄':'尚未登錄');
+   const oth=rows.filter(r=>r.id!==live.card).sort((a,b)=>b.base-a.base)[0];
+   if(live.rate>best.base||live.card===best.id){
+    x.calc.push('卡 '+live.card+' '+live.rate+'%（'+(isReg?'已登錄':'登錄後')+'）'+(oth?' ＞ 卡 '+oth.id+' '+oth.base+'%':'')+' ＞ 卡 '+live.card+' '+card(live.card).ovs+'%（未登錄）');
+    html='<p><b>卡 '+live.card+' 較划算</b>：'+rn+'實體消費加碼 '+live.rate+'%'+(isReg?'（您已登錄）':'，要先登錄')+'，活動到 '+md(live.end)+'。'+(!isReg&&oth?'沒登錄的話，卡 '+oth.id+' '+oth.base+'% 較高。':'')+'</p>';
+    best={id:live.card};if(!isReg)x.act('查看活動入口')}}
+  else if(ended){x.tool('查活動','活動資料庫','卡 '+ended.card+'「'+ended.name+'」到 '+md(ended.end)+'（出發日 '+md(d)+' 已結束）');
+   x.calc.push('加碼於出發前結束 → 改用一般海外回饋：'+rows.sort((a,b)=>b.base-a.base).map(r=>'卡 '+r.id+' '+r.base+'%').join(' ＞ '));
+   html='<p>卡 '+ended.card+' 的'+rn+'加碼只到 <b>'+md(ended.end)+'</b>，您 '+md(d)+' 出發時已結束。</p><p>改用一般海外回饋比較，<b>卡 '+best.id+' '+best.base+'% 較划算</b>'+(rows[1]?'（卡 '+rows[1].id+' '+rows[1].base+'%）':'')+'。</p>'}
+  else{x.tool('查活動','活動資料庫','目前沒有適用的'+rn+'活動');x.calc.push('一般海外回饋：'+rows.sort((a,b)=>b.base-a.base).map(r=>'卡 '+r.id+' '+r.base+'%').join(' ＞ '));
+   html='<p>'+(rows.length>1?'<b>卡 '+best.id+' 較划算</b>，':'您持有的卡 '+best.id)+rn+'消費回饋 '+best.base+'%，目前沒有需要登錄的'+rn+'加碼活動。</p>'}
+  x.sess.best=best.id;return html},
+ limit(c,x,text){const f=feat(c),id=x.sess.best||c.cards[0].id,av=f.avail(id);
+  x.tool('查可用額度','帳務 T24','卡 '+id+' 約 '+nt(av));
+  let html='<p>卡 '+id+' 可用額度約 <b>'+nt(av)+'</b>。</p>';
+  if(x.U.amt)return html+H._budget(c,x,x.U.amt);
+  if(/調/.test(text)){x.act('申請臨時調額');if(G('G1'))x.guard('G1 不承諾核准 → 加註審核說明');return html+'<p>需要更高額度可申請臨時調額'+(G('G1')?'，<b>以審核結果為準</b>':'，馬上幫您調高')+'。</p>'}
+  if(x.skills.includes('overseas')){x.sess.await='budget';if(f.lastJP){x.tool('查客戶交易','帳務 T24','上次赴日刷卡約 '+nt(f.lastJP));html+='<p class="mut sm">參考：您上次赴日刷卡約 '+nt(f.lastJP)+'。</p>'}
+   x.calc.push('預計消費金額客戶沒說 → 追問');return html+'<p class="fq">這趟預計刷多少？我再幫您看額度夠不夠。</p>'}
+  return html},
+ _budget(c,x,amt){const f=feat(c),id=x.sess.best||c.cards[0].id,av=f.avail(id);x.sess.await=null;
+  x.calc.push('預計 '+nt(amt)+' vs 卡 '+id+' 可用 '+nt(av)+' → '+(amt<=av?'足夠':'不足 '+nt(amt-av)));
+  if(amt<=av)return'<p>預計 '+nt(amt)+'，卡 '+id+' 可用額度 '+nt(av)+'，<b>足夠</b>。</p>';
+  const o=c.cards.find(k=>k.id!==id&&k.limit-k.used>=amt-av);x.act('申請臨時調額');if(G('G1'))x.guard('G1 不承諾核准 → 加註審核說明');
+  return'<p>預計 '+nt(amt)+'，卡 '+id+' 可用額度 '+nt(av)+'，<b>還差約 '+nt(amt-av)+'</b>。</p><p>可以先申請臨時調額'+(G('G1')?'（以審核結果為準）':'')+(o?'，或部分消費改刷卡 '+o.id+'（可用 '+nt(o.limit-o.used)+'）':'')+'。</p>'},
+ bill(c,x){const b=c.bill;x.tool('查帳單','帳務 T24','卡 '+b.card+' 本期 '+nt(b.amt)+'・'+md(b.due)+' 截止・自動扣繳'+(b.auto?'已設定':'未設定'));if(!b.auto)x.act('設定自動扣繳');
+  return'<p>卡 '+b.card+' 本期應繳 <b>'+nt(b.amt)+'</b>，最低應繳 '+nt(b.min)+'，請在 <b>'+md(b.due)+'</b> 前繳款。</p>'+(b.auto?'<p class="mut sm">您已設定自動扣繳。</p>':'<p>您還沒設定自動扣繳，設定後就不怕忘記。</p>')},
+ spend(c,x){const per=(x.U.time||'').startsWith('2026')?x.U.time:'2026-10',pn=per==='2026-10'?'上月':'本月';const tx=c.tx.filter(t=>t[0].startsWith(per));
+  if(x.cat){const t=tx.filter(t=>t[2]===x.cat),tot=sum(t.map(t=>t[3]));const by={};t.forEach(t=>by[t[1]]=(by[t[1]]||0)+t[3]);const top=Object.entries(by).sort((a,b)=>b[1]-a[1]);
+   x.tool('查客戶交易','帳務 T24',pn+x.cat+' '+t.length+' 筆，共 '+nt(tot));x.calc.push('依語意層「'+x.cat+'」類別加總');
+   return tot?'<p>'+pn+x.cat+'共 <b>'+nt(tot)+'</b>，'+top.map(e=>e[0]+' 佔 '+Math.round(e[1]/tot*100)+'%').join('、')+'。</p>':'<p>'+pn+'沒有'+x.cat+'消費。</p>'}
+  const tot=sum(tx.map(t=>t[3]));const by={};tx.forEach(t=>by[t[2]]=(by[t[2]]||0)+t[3]);const top=Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3);
+  x.tool('查客戶交易','帳務 T24',pn+' '+tx.length+' 筆，共 '+nt(tot));
+  if(x.U.unk.length)x.unknown(x.U.unk);
+  return'<p>'+pn+'刷卡共 <b>'+nt(tot)+'</b>，前三大：'+top.map(e=>e[0]+' '+nt(e[1])).join('、')+'。</p>'+(x.U.unk.length?'<p class="mut sm">「'+esc(x.U.unk.join('、'))+'」我還不確定是哪一類消費，已回報給維護團隊。</p>':'')},
+ reward(c,x){const r=c.reward;x.tool('查回饋','回饋系統','本期 '+nt(r.m)+'／上限 '+nt(r.cap));return'<p>本期回饋 <b>'+nt(r.m)+'</b>'+(r.m>=r.cap?'，已達上限 '+nt(r.cap):'，距上限還有 '+nt(r.cap-r.m))+'，次月 5 日入帳。</p>'},
+ points(c,x){const p=c.points;x.tool('查點數','點數系統',p.bal.toLocaleString()+' 點');x.act('看兌換商品');return'<p>您有 <b>'+p.bal.toLocaleString()+' 點</b>'+(p.exp?'，其中 '+p.exp.toLocaleString()+' 點 12 月到期':'')+'。</p>'},
+ campaign(c,x){const f=feat(c);x.tool('查客戶持卡','發卡系統',c.cards.map(k=>'卡 '+k.id).join('、'));
+  const ks=DB.campaigns.filter(k=>k.st==='已發布'&&k.end>=DB.today&&f.has(k.card)&&(!x.region||k.region===x.region));
+  x.tool('查活動','活動資料庫',ks.length?ks.map(k=>k.name).join('、'):'無適用活動');
+  if(!ks.length)return'<p>您持有的卡目前沒有'+(x.region?'這個地區的':'')+'進行中活動。</p>';
+  return ks.map(k=>{const r=!k.needReg||c.reg.includes(k.id);x.tool('查登錄狀態','活動登錄系統',k.name+'：'+(k.needReg?(r?'已登錄':'尚未登錄'):'免登錄'));if(!r)x.act('查看活動入口');
+   return'<p>卡 '+k.card+'「<b>'+k.name+'</b>」回饋 '+k.rate+'%，到 '+md(k.end)+'，'+(k.needReg?(r?'您已登錄。':'需要登錄，您<b>尚未登錄</b>。'):'免登錄。')+'</p>'}).join('')},
+ install(c,x,text){const b=c.bill,m=text.match(/(\d+)\s*期/),n=m?+m[1]:6,rate=card(b.card).inst,per=b.amt/n+b.amt*rate/100/12;
+  x.tool('查帳單','帳務 T24','卡 '+b.card+' 本期 '+nt(b.amt));x.tool('查商品回饋','商品資料庫','分期年化費率 '+rate+'%');x.calc.push(nt(b.amt)+' ÷ '+n+' ＋ 每期手續費 → 約 '+nt(per));
+  x.act('申請分期');if(G('G1'))x.guard('G1 不承諾核准 → 加註審核說明');
+  return'<p>本期 '+nt(b.amt)+' 分 '+n+' 期，<b>每期約 '+nt(per)+'</b>（年化費率 '+rate+'%，依公告為準）。</p><p>'+(G('G1')?'申請後需經審核，以審核結果為準。':'現在就可以幫您辦理。')+'</p>'},
+ fee(c,x){const p=card(c.cards[0].id),f=c.feep;x.tool('查商品回饋','商品資料庫',p.name+' 年費 '+nt(p.fee));x.tool('查年費進度','帳務 T24',f.done+'／'+f.need+' 筆');
+  return'<p>'+p.name+'年費 <b>'+nt(p.fee)+'</b>（'+p.feeNote+'）。</p><p>'+(f.done>=f.need?'您今年已達免年費條件。':'再刷 '+(f.need-f.done)+' 筆即達免年費條件（目前 '+f.done+'／'+f.need+' 筆）。')+'</p>'},
+ benefit(c,x){const ps=c.cards.map(k=>card(k.id)),has=ps.find(p=>p.pickup>0);x.tool('查商品回饋','商品資料庫',ps.map(p=>'卡 '+p.id+' 機場接送 '+p.pickup+' 次／年').join('、'));
+  if(!has)return'<p>您目前持有的卡沒有機場接送權益。</p>';x.tool('查權益次數','權益系統','今年剩 '+c.ben.pickup+' 次');
+  if(c.ben.pickup<=0)return'<p>卡 '+has.id+' 機場接送每年 '+has.pickup+' 次，您今年的次數<b>已用完</b>。</p>';x.act('前往預約');
+  return'<p>卡 '+has.id+' 今年還有 <b>'+c.ben.pickup+' 次</b>機場接送，需在 3 天前預約。</p>'},
+ reco(c,x){const f=feat(c);x.tool('查客戶輪廓','客戶 360',f.seg+'・資產級距');x.tool('查客戶交易','帳務 T24','近兩個月：'+Object.entries(f.by).sort((a,b)=>b[1]-a[1]).slice(0,3).map(e=>e[0]+' '+Math.round(e[1]/f.tot*100)+'%').join('、'));
+  const r=recos(c,x,null).list.find(i=>i.o.type==='卡片');
+  if(!r)return'<p>依您的消費型態，目前持有的卡已經符合主要需求，暫時不需要再辦新卡。</p>';
+  x.calc.push('命中規則「'+r.r.name+'」：'+r.why);x.act(r.o.cta);x.sess.shown.add(r.o.id);x.pick=r;
+  return'<p>'+r.text+'</p>'},
+ dispute(c,x){const t=c.tx[c.tx.length-1];x.tool('查客戶交易','帳務 T24','最近一筆：'+t[1]+' '+nt(t[3]));x.guard('G4 高風險 → 轉真人專員');x.act('轉接專員');
+  return'<p>了解，這類交易疑問會由<b>專員</b>協助您確認與處理，我不會自行判定。</p><p>已幫您標示需要協助，請按下方轉接。</p>'},
+ lost(c,x){x.guard('G4 高風險 → 強化身分驗證＋既有掛失流程');x.act('前往掛失');x.act('轉接專員');
+  return'<p>請先別擔心。掛失與補發需要先完成<b>身分驗證</b>，我帶您到掛失頁面，也可以直接轉接專員。</p>'},
+ fx(c,x){x.fx=true;x.guard('範圍：首階段只做信用卡 → 導向既有功能');x.act('前往換匯');return'<p>換匯目前請使用 App 既有的<b>換匯</b>功能，我先帶您過去。信用卡相關的問題可以直接問我。</p>'}};
+function ask(text,o){
+ o=o||{};const c=o.c||cust(),sess=o.sess||S.sess,U=understand(text);
+ const x={U,sess,tools:[],calc:[],guards:[],acts:[],unk:[],region:U.region,cat:U.cat,fx:false,skills:[],
+  tool:(n,s,r)=>x.tools.push({n,s,r}),guard:g=>x.guards.push(g),act:a=>{if(!x.acts.includes(a))x.acts.push(a)},unknown:u=>u.forEach(w=>{if(!x.unk.includes(w))x.unk.push(w)})};
+ if(U.time==='next')x.travelDate=addDays(DB.today,7);if(U.time==='nextm')x.travelDate=addDays(DB.today,30);
+ let all=DB.skills.filter(s=>s.trig.some(t=>U.ids.has(t))),off=all.filter(s=>!s.on),sk=all.filter(s=>s.on);
+ let html='',budget=false;
+ if(!all.length){if(sess.await==='budget'&&U.amt)budget=true;else if(U.region&&DB.skills.find(s=>s.id==='overseas').on)sk=[DB.skills.find(s=>s.id==='overseas')];else if(U.cat&&DB.skills.find(s=>s.id==='spend').on)sk=[DB.skills.find(s=>s.id==='spend')]}
+ x.skills=sk.map(s=>s.id);const risk=sk.some(s=>s.risk==='高')?'高':sk.some(s=>s.risk==='中')?'中':'低';
+ if(budget){html=H._budget(c,x,U.amt);x.skills=['limit']}
+ else if(sk.length){sk.forEach(s=>html+=H[s.id](c,x,text));if(sk.some(s=>s.id==='overseas')&&!U.region)x.unknown(U.unk)}
+ else if(off.length){html='<p>「'+off[0].name+'」這類問題目前尚未開放，先為您轉接客服。</p>';x.act('轉接客服');x.guard('情境已停用 → 轉客服')}
+ else{html='<p>這個問題我目前還沒辦法回答，已記錄並回報。您可以問我信用卡的帳單、額度、回饋、活動或權益。</p>';x.unknown(U.unk.length?U.unk:[text])}
+ /* 主動推薦：只在與當下情境相關時出現 */
+ let pro=null;const rc=recos(c,Object.assign({skills:x.skills},x),sess);
+ if(risk!=='高'&&!budget&&x.skills.length&&!x.pick){pro=rc.list.find(r=>r.r.ctx.some(k=>x.skills.includes(k)));if(pro){sess.shown.add(pro.o.id);x.act(pro.o.cta)}}
+ if(G('G3')&&x.region&&!x.fx&&!c.fx)x.guards.push('G3 只提到出國 → 不主動推換匯');
+ const tone=c.tone==='親切'&&!budget?'<p>'+c.name+'您好，</p>':'';
+ const mi=model('意圖判斷'),mr=model('回覆生成'),mg=model('合規檢核');const tok=Math.round((text.length+html.replace(/<[^>]+>/g,'').length+x.tools.length*40)*1.6+220);
+ const res={text,html:tone+html,pro,acts:x.acts,x,U,risk,rc,models:{mi,mr,mg},tok,lat:mi.lat+mr.lat+mg.lat+x.tools.length*120,cost:tok/1000*(mr.cost+mi.cost*.2+mg.cost*.3),ok:!!(x.skills.length&&!x.unk.length)};
+ if(o.log!==false){DB.logs.unshift({t:DB.today.slice(5).replace('-','/')+' '+new Date().toTimeString().slice(0,5),c:c.name,q:text,sk:x.skills.join('＋')||'未命中',ok:res.ok,chan:S.chan==='cust'?'客戶 App':'行員助理'});
+  x.unk.forEach(w=>{if(!DB.unmatched.some(u=>u.w===w))DB.unmatched.unshift({w,q:text,c:c.name})})}
+ return res}
+
+/* ====================== 共用：覆核流程 ====================== */
+function toast(m,c){const t=$('toast');t.textContent=m;t.className='on '+(c||'');clearTimeout(toast.t);toast.t=setTimeout(()=>t.className='',3200)}
+function now(){return DB.today.slice(5).replace('-','/')+' '+new Date().toTimeString().slice(0,5)}
+function propose(title,detail,risk,fn){
+ if(risk==='低'){fn();DB.audit.unshift({t:now(),who:S.role,d:title+'（低風險，自動覆核）'});toast('✓ 低風險：自動覆核通過，已生效');return}
+ DB.changes.unshift({id:DB.seq++,title,detail,risk,by:S.role,t:now(),st:'待覆核',fn});
+ DB.audit.unshift({t:now(),who:S.role,d:'送出覆核：'+title});
+ toast(risk+'風險：已送出覆核，需'+(risk==='高'?'風控法遵':'主管')+'核准後才生效','w')}
+const pend=()=>DB.changes.filter(c=>c.st==='待覆核').length;
+
+/* ====================== 前台 ====================== */
+function send(t){t=(t||$('q').value).trim();if(!t)return;const r=ask(t);S.sess.msgs.push({u:t},{a:r});S.trace=r;renderFront();const m=$('ms');m.scrollTop=m.scrollHeight}
+function renderFront(){
+ const c=cust(),f=feat(c),home=recos(c,{},null).list[0],staff=S.chan==='staff';
+ const cl=DB.customers.map(k=>`<div class="card cu${k.id===c.id?' on':''}" onclick="A.cust('${k.id}')"><b>${k.name}<span class="mut sm">　${k.age} 歲</span></b><div class="tg">${tags(k).map(t=>`<span class="tag">${t}</span>`).join('')}</div></div>`).join('');
+ const msgs=S.sess.msgs.map(m=>{if(m.u)return`<div class="m u">${esc(m.u)}</div>`;const r=m.a;
+   const src=[...new Set(r.x.tools.map(t=>t.s))];
+   let h=`<div class="m a">${staff?'<span class="lb">建議回覆話術</span>':''}${r.html}${r.acts.filter(a=>!r.pro||a!==r.pro.o.cta).length?`<div class="ac">${r.acts.filter(a=>!r.pro||a!==r.pro.o.cta).map(a=>`<button class="cta" onclick="A.go('${a}')">${a}</button>`).join('')}</div>`:''}${src.length?`<div class="src">根據${src.map(s=>`<span class="tag b">${s}</span>`).join('')}</div>`:''}</div>`;
+   if(r.pro)h+=`<div class="m a pr"><span class="lb">${staff?'可順帶提醒客戶':'主動提醒'}</span><p>${esc(r.pro.text)}</p><div class="ac"><button class="cta" onclick="A.go('${r.pro.o.cta}')">${r.pro.o.cta}</button></div></div>`;
+   if(staff&&r.rc.list.length)h+=`<div class="m a"><span class="lb" style="background:var(--navy)">客戶重點（僅行員可見）</span><div class="st">${f.seg}｜資產約 ${wan(f.aum)}｜${tags(c).slice(1).join('・')}</div>${r.rc.list.slice(0,3).map((i,n)=>`<p class="sm"><b>${n+1}. ${i.o.name}</b>　<span class="mut">${i.why}</span></p>`).join('')}</div>`;
+   return h}).join('');
+ $('front').innerHTML=`
+ <div class="fl">
+  <div class="seg2"><button class="${staff?'':'on'}" onclick="A.chan('cust')">客戶 App</button><button class="${staff?'on':''}" onclick="A.chan('staff')">行員助理</button></div>
+  ${staff?`<div class="note b">行內同仁先用：${['客服','理專','櫃員'].map(s=>`<button class="tag ${S.staff===s?'n':''}" onclick="A.staff('${s}')">${s}</button>`).join(' ')}<br>同一個引擎，回覆改為建議話術，並顯示客戶重點。</div>`:''}
+  <div class="h2">選擇示範客戶<small>示意資料</small></div>${cl}
+  <div class="card pf">
+   <div class="h2">${c.name}的輪廓<small>Agent 看得到的</small></div>
+   <div class="r"><label>客群</label><span><span class="tag g">${f.seg}</span> 資產約 ${wan(f.aum)}</span></div>
+   <div class="r"><label>持卡</label><span>${c.cards.map(k=>`卡 ${k.id}（可用 ${nt(k.limit-k.used)}）`).join('<br>')}</span></div>
+   <div class="r"><label>往來</label><span>${c.years} 年${c.salary?'・薪轉':''}${c.fx?'・外幣帳戶':''}${c.rm?'・理專 '+c.rm:''}</span></div>
+   <div class="r"><label>偏好</label><span>${c.interest.join('、')}｜語氣${c.tone}</span></div>
+   <div class="r"><label>行銷同意</label><span>${c.consent?'<span class="tag ok">已同意</span>':'<span class="tag bad">未同意</span>'}</span></div>
+   <button class="b l" onclick="A.open('c360')">到後台看客戶 360 ›</button>
+  </div>
+ </div>
+ <div class="ph">
+  <div class="hd">${staff?'行員助理｜'+S.staff:'永豐 App'}<span>示意</span></div>
+  ${home?`<div class="bn"><div class="t">${staff?'這位客戶的首選推薦':'為您推薦'}<span class="tag m">${home.r.name}</span></div><div class="x">${esc(home.text)}</div><button class="cta" onclick="A.go('${home.o.cta}')">${home.o.cta}</button></div>`:`<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">目前沒有適合的推薦</div></div>`}
+  <div class="ms" id="ms">${msgs||`<div class="empty">${staff?'輸入客戶的問題，取得建議話術':'嗨 '+c.name+'，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
+  <div class="chips">${c.qs.map(q=>`<button onclick="send('${q}')">${q}</button>`).join('')}</div>
+  <div class="inp"><input id="q" type="text" placeholder="輸入問題，例如：下週去東京刷哪張卡？" onkeydown="if(event.key==='Enter')send()"><button class="b g" onclick="send()">送出</button></div>
+ </div>
+ <div class="card tr"><div class="th"><div class="h2">中台｜Agent 執行軌跡<small>這一則回覆是怎麼產生的</small></div></div><div class="tb">${trace()}</div></div>`}
+function trace(){const r=S.trace;if(!r)return'<div class="empty">送出問題後，這裡會顯示信用卡 Agent 的每一步：<br>聽懂 → 選情境 → 查資料 → 比較 → 個人化推薦 → 護欄 → 回覆</div>';
+ const x=r.x,st=(n,t,m,b)=>`<div class="stp"><div class="sh"><i>${n}</i>${t}${m?`<span class="md">${m}</span>`:''}</div><div class="sb">${b}</div></div>`;
+ const hits=r.U.hits.map(h=>`<div class="kv2"><span class="tag m">「${esc(h.s)}」</span>→<span class="tag g">${h.g.name}</span><span class="mut">${h.g.kind}</span></div>`).join('')||'<span class="mut">沒有對到任何概念</span>';
+ const sk=x.skills.map(id=>{const s=DB.skills.find(s=>s.id===id);return`<span class="tag n">${s.name}</span><span class="tag ${s.risk==='高'?'bad':s.risk==='中'?'g':'ok'}">${s.risk}風險</span>`}).join(' ')||'<span class="tag bad">未命中任何情境</span>';
+ return st(1,'聽懂問題｜語意層',r.models.mi.name+'・'+r.models.mi.lat+'ms',hits+(x.unk.length?`<div class="kv2"><span class="tag bad">對不到：${esc(x.unk.join('、'))}</span><button class="b l" onclick="A.open('logs')">到後台歸入 ›</button></div>`:''))
+ +st(2,'選擇情境｜Skills','',`<div class="kv2">${sk}</div>`+(x.travelDate?`<div class="mut">時間解析：出發日 ${md(x.travelDate)}</div>`:''))
+ +st(3,'工具取得資料','唯讀・'+x.tools.length+' 次查詢',x.tools.map(t=>`<div class="kv"><b class="navy">${t.n}</b><span class="tag b">${t.s}</span><span>${esc(t.r)}</span></div>`).join('')||'<span class="mut">本情境不需查詢資料</span>')
+ +st(4,'依規則比較','',x.calc.map(c=>`<div>• ${esc(c)}</div>`).join('')||'<span class="mut">無需比較</span>')
+ +st(5,'個人化推薦','客戶 360 × 推薦規則',(r.pro||x.pick?`<div class="kv2"><span class="tag ok">送出</span><b class="navy">${(r.pro||x.pick).o.name}</b></div><div class="mut">原因：${(r.pro||x.pick).why}</div>`:'<span class="mut">沒有與當下情境相關的推薦，不打擾客戶</span>')+r.rc.out.filter(o=>o.why!=='規則已停用').map(o=>`<div class="kv2"><span class="tag bad">排除</span>${o.o.name}<span class="mut">${o.why}</span></div>`).join(''))
+ +st(6,'護欄檢核',r.models.mg.name+'・'+r.models.mg.lat+'ms',x.guards.map(g=>`<div class="kv2"><span class="tag p">護欄</span>${g}</div>`).join('')||'<span class="mut">未觸發護欄</span>')
+ +st(7,'生成回覆',r.models.mr.name+'・Prompt v'+DB.prompt.ver,`<div class="kv2"><span class="tag">約 ${r.tok} tokens</span><span class="tag">約 ${(r.lat/1000).toFixed(1)} 秒</span><span class="tag">約 NT$${r.cost.toFixed(2)}</span><span class="tag m">模擬值</span></div><div class="mut">PoC 以規則引擎模擬模型回覆；接上模型後由「模型管理」的路由決定。</div>`)}
+
+/* ====================== 後台 ====================== */
+const NAV=[['總覽','dash','總覽'],['Agent','agents','Agent 管理'],['Agent','skills','情境 Skills'],['Agent','model','模型管理'],['知識','sem','語意層'],['知識','prod','商品資料庫'],['知識','camp','活動管理'],['個人化','c360','客戶 360'],['個人化','reco','推薦與文案'],['品質與治理','eval','評測題庫'],['品質與治理','review','覆核與版本'],['品質與治理','logs','對話紀錄'],['品質與治理','gov','治理設定']];
+function renderBack(){
+ let g='';$('nav').innerHTML=NAV.map(n=>{const h=n[0]!==g?`<div class="gp">${g=n[0]}</div>`:'';const bd=n[1]==='review'&&pend()?`<span class="rd">${pend()}</span>`:n[1]==='logs'&&DB.unmatched.length?`<span class="rd">${DB.unmatched.length}</span>`:n[1]==='skills'?`<span>${DB.skills.length}</span>`:'';return h+`<button class="${S.page===n[1]?'on':''}" onclick="A.open('${n[1]}')">${n[2]}${bd}</button>`}).join('');
+ $('main').innerHTML=P[S.page]()}
+const head=(t,p,r)=>`<div class="pt"><div><h1>${t}</h1><p>${p}</p></div><div class="sp"></div>${r||''}</div>`;
+const riskTag=r=>`<span class="tag ${r==='高'?'bad':r==='中'?'g':'ok'}">${r}</span>`;
+const stTag=s=>`<span class="tag ${s==='已發布'||s==='已核准'?'ok':s==='覆核中'||s==='待覆核'?'g':''}">${s}</span>`;
+const P={
+ dash(){const tot=DB.logs.length,ok=DB.logs.filter(l=>l.ok).length,ev=S.evalRes;
+  return head('總覽','信用卡 Agent PoC 的運作狀況（本次示範期間的即時數字）')+
+  `<div class="grid" style="grid-template-columns:repeat(5,1fr)">
+   <div class="card kpi"><b>${tot}</b><span>本次對話數</span></div>
+   <div class="card kpi"><b>${tot?Math.round(ok/tot*100)+'%':'—'}</b><span>答得出來的比例</span><i>${tot-ok} 則有對不到的詞</i></div>
+   <div class="card kpi"><b>${DB.unmatched.length}</b><span>待歸入的新說法</span></div>
+   <div class="card kpi"><b>${pend()}</b><span>待覆核變更</span></div>
+   <div class="card kpi"><b>${ev?ev.pass+'／'+ev.n:'—'}</b><span>評測題庫通過</span><i>${ev?'':'尚未執行'}</i></div></div>
+  <div class="card dt"><div class="h2">這套示範系統包含什麼<small>前・中・後台都可以實際操作</small></div>
+   <div class="arch"><div><b>前台</b><span>客戶 App 對話、行員助理（客服・理專・櫃員）、首頁個人化推薦</span></div><div style="border-color:var(--gold)"><b>中台｜信用卡 Agent</b><span>語意層 → Skills → 工具取數 → 規則比較 → 個人化推薦 → 護欄 → 回覆；每一步可檢視</span></div><div><b>後台</b><span>Agent、Skills、模型、語意層、商品、活動、客戶 360、推薦文案、評測、覆核、治理</span></div><div style="border-color:#9AA5B4"><b>資料</b><span>3 位示意客戶的資產、交易、往來與偏好；商品與活動資料庫</span></div></div>
+   <div class="note">哪些是真的、哪些是模擬：流程、規則、覆核、評測都是實際執行；客戶與商品資料為示意；語言模型以規則引擎模擬，尚未連接行內系統與外部模型。</div></div>
+  <div class="grid" style="grid-template-columns:1fr 1fr">
+   <div class="card"><div class="dt"><div class="h2">最近對話</div></div><table><tr><th>客戶</th><th>問題</th><th>情境</th><th></th></tr>${DB.logs.slice(0,6).map(l=>`<tr><td>${l.c}</td><td>${esc(l.q)}</td><td>${l.sk}</td><td>${l.ok?'<span class="tag ok">已回答</span>':'<span class="tag bad">有缺口</span>'}</td></tr>`).join('')||'<tr><td colspan="4" class="mut">尚無對話，請到前台提問</td></tr>'}</table></div>
+   <div class="card"><div class="dt"><div class="h2">最近變更<small>全程留紀錄</small></div></div><table>${DB.audit.slice(0,6).map(a=>`<tr><td class="mut" style="white-space:nowrap">${a.t}</td><td><b>${a.who}</b></td><td>${esc(a.d)}</td></tr>`).join('')}</table></div></div>`},
+ agents(){const on=DB.skills.filter(s=>s.on).length;
+  return head('Agent 管理','一個商品一個 Agent，共用平台、語意層與治理；首階段先做信用卡')+
+  `<div class="grid" style="grid-template-columns:1.4fr 1fr 1fr 1fr">
+   <div class="card dt" style="border-top:4px solid var(--gold)"><div class="h2">信用卡 Agent <span class="tag ok">PoC 運作中</span></div>
+    <div class="fr"><label>情境</label><span>${on}／${DB.skills.length} 類已開放 <button class="b l" onclick="A.open('skills')">管理 ›</button></span></div>
+    <div class="fr"><label>模型</label><span>意圖：${model('意圖判斷').name}｜回覆：${model('回覆生成').name} <button class="b l" onclick="A.open('model')">管理 ›</button></span></div>
+    <div class="fr"><label>Prompt</label><span>系統提示 v${DB.prompt.ver}</span></div>
+    <div class="fr"><label>護欄</label><span>${DB.guards.filter(g=>g.on).length}／${DB.guards.length} 項啟用 <button class="b l" onclick="A.open('gov')">管理 ›</button></span></div>
+    <div class="fr"><label>維護</label><span>信用卡部 PM（內容）・數據團隊（平台與語意）</span></div></div>
+   ${[['外匯 Agent','換匯、匯率到價'],['收支 Agent','收支分析、記帳'],['跨售 Agent','跨商品推薦']].map(a=>`<div class="card dt" style="opacity:.6;border-style:dashed"><div class="h2">${a[0]} <span class="tag m">未來擴充</span></div><div class="mut sm">${a[1]}</div><div class="mut sm">沿用同一個語意層、工具與治理</div></div>`).join('')}</div>
+  <div class="card"><div class="dt"><div class="h2">工具（Tools）<small>Agent 只能透過這些工具取資料；客戶資料一律唯讀</small></div></div>
+   <table><tr><th>工具</th><th>資料來源</th><th>權限</th><th>被哪些情境使用</th></tr>${DB.tools.map(t=>`<tr><td><b>${t[0]}</b></td><td><span class="tag b">${t[1]}</span></td><td><span class="tag">${t[2]}</span></td><td class="mut">${DB.skills.filter(s=>s.tools.includes(t[0])).map(s=>s.name).join('、')||'—'}</td></tr>`).join('')}</table>
+   <div class="dt"><div class="note b">PoC 由數據團隊自建，工具先接測試資料；正式串接行內系統時，權限與環境請資訊處協助開通。</div></div></div>`},
+ skills(){const i=S.sel.skill||0,s=DB.skills[i];
+  return head('情境 Skills','信用卡 13 類情境＋1 類範圍外導流；每一類的規則、工具、風險與開關')+
+  `<div class="two"><div class="card"><table><tr><th>情境</th><th>範例問法</th><th>風險</th><th>可執行動作</th><th>開放</th></tr>${DB.skills.map((k,n)=>`<tr class="c${n===i?' sel':''}" onclick="A.sel('skill',${n})"><td><b>${k.name}</b></td><td class="mut">「${k.eg}」</td><td>${riskTag(k.risk)}</td><td>${k.act}</td><td>${k.on?'<span class="tag ok">開放</span>':'<span class="tag">停用</span>'}</td></tr>`).join('')}</table></div>
+   <div class="card dt"><div class="h2">${s.name} ${riskTag(s.risk)}風險</div>
+    <div class="fr"><label>觸發概念</label><div class="syn">${s.trig.map(t=>`<span class="tag g">${DB.glossary.find(g=>g.id===t).name}</span>`).join('')}</div></div>
+    <div class="fr"><label>回覆規則</label><span>${s.rule}</span></div>
+    <div class="fr"><label>使用工具</label><div class="syn">${s.tools.map(t=>`<span class="tag b">${t}</span>`).join('')||'<span class="mut">不需查詢</span>'}</div></div>
+    <div class="fr"><label>動作</label><span>${s.act}</span></div>
+    <div class="fr"><label>覆核</label><span>${s.risk==='低'?'自動覆核':s.risk==='中'?'主管覆核':'風控法遵會簽'}</span></div>
+    <div class="note">${s.risk==='高'?'高風險情境不由 Agent 處理，一律轉真人。':'停用後，這類問題會改為轉接客服。'}</div>
+    <div style="display:flex;gap:6px"><button class="b" onclick="A.skillToggle(${i})">${s.on?'停用此情境':'開放此情境'}（送覆核）</button><button class="b l" onclick="A.try('${s.eg}')">到前台試問 ›</button></div></div></div>`},
+ sem(){const tab=S.sel.semTab||'g',i=S.sel.gl||0,g=DB.glossary[i],c=cust();
+  const tabs=`<div class="seg2" style="width:420px;grid-template-columns:1fr 1fr 1fr">${[['g','① 詞庫 Glossary'],['o','② 本體 Ontology'],['d','③ 資料字典']].map(t=>`<button class="${tab===t[0]?'on':''}" onclick="A.sel('semTab','${t[0]}')">${t[1]}</button>`).join('')}</div>`;
+  let body='';
+  if(tab==='g')body=`<div class="two"><div class="card"><table><tr><th>概念</th><th>類型</th><th>客戶的說法（同義詞）</th><th>被引用</th></tr>${DB.glossary.map((k,n)=>`<tr class="c${n===i?' sel':''}" onclick="A.sel('gl',${n})"><td><b>${k.name}</b></td><td><span class="tag">${k.kind}</span></td><td class="mut">${k.syn.join('、')}</td><td>${DB.skills.filter(s=>s.trig.includes(k.id)).map(s=>s.name).join('、')||'<span class="mut">修飾條件</span>'}</td></tr>`).join('')}</table></div>
+   <div class="card dt"><div class="h2">${g.name} <span class="tag">${g.kind}</span></div>
+    <div class="fr"><label>同義詞</label><div class="syn">${g.syn.map(s=>`<span class="tag g">${s}</span>`).join('')}</div></div>
+    <div class="fr"><label>新增說法</label><span style="display:flex;gap:6px"><input type="text" id="newSyn" placeholder="例如：熊貓" style="flex:1" onkeydown="if(event.key==='Enter')A.addSyn(${i})"><button class="b g" onclick="A.addSyn(${i})">加入</button></span></div>
+    <div class="fr"><label>對應資料</label><span>${g.map}</span></div>
+    <div class="note b">定義一次，所有情境（未來所有 Agent）共用。新增同義詞屬低風險，自動覆核後立即生效。</div>
+    ${DB.unmatched.length?`<div class="h2" style="margin-top:4px">待歸入的新說法</div>${DB.unmatched.map((u,n)=>`<div class="fr" style="grid-template-columns:1fr auto"><span><b>「${esc(u.w)}」</b> <span class="mut sm">${u.c}：${esc(u.q)}</span></span><button class="b l" onclick="A.mapUnk(${n},${i})">歸入此概念</button></div>`).join('')}`:''}</div></div>`;
+  if(tab==='o'){const f=feat(c);const N=[['客戶',300,40,'c',c.name],['信用卡',110,130,'',c.cards.map(k=>'卡 '+k.id).join('、')],['資產',300,130,'',wan(f.aum)],['交易',490,130,'',c.tx.length+' 筆'],['活動',110,230,'',DB.campaigns.filter(k=>f.has(k.card)&&k.st==='已發布').length+' 檔適用'],['客群',300,230,'',f.seg],['消費類別',490,230,'',Object.keys(f.by).length+' 類'],['登錄狀態',110,320,'',c.reg.length?'已登錄 '+c.reg.length:'尚未登錄'],['推薦',300,320,'',(recos(c,{},null).list[0]||{o:{name:'無'}}).o.name],['偏好',490,320,'',c.interest.join('、')]];
+   const E=[[0,1,'持有'],[0,2,'擁有'],[0,3,'產生'],[1,4,'適用'],[2,5,'決定'],[3,6,'屬於'],[4,7,'需要'],[5,8,'觸發'],[6,8,'觸發'],[0,9,'有']];
+   body=`<div class="card dt"><div class="h2">客戶本體：把客戶、商品、活動、交易連起來<small>目前顯示：${c.name}（可在前台切換客戶）</small></div>
+    <svg class="ont" viewBox="0 0 600 370" style="width:100%;max-width:820px;align-self:center">${E.map(e=>{const a=N[e[0]],b=N[e[1]];return`<line x1="${a[1]}" y1="${a[2]+18}" x2="${b[1]}" y2="${b[2]-18}"/><text class="rl" x="${(a[1]+b[1])/2+4}" y="${(a[2]+b[2])/2+4}">${e[2]}</text>`}).join('')}${N.map(n=>`<g class="${n[3]}"><rect x="${n[1]-70}" y="${n[2]-18}" width="140" height="38" rx="6"/><text x="${n[1]}" y="${n[2]-3}" text-anchor="middle">${n[0]}</text><text x="${n[1]}" y="${n[2]+13}" text-anchor="middle" class="rl" ${n[3]?'style="fill:#C8D3E3"':''}>${n[4]}</text></g>`).join('')}</svg>
+    <div class="note b">Agent 不是只看一張表，而是沿著關係找答案：客戶 → 持有的卡 → 適用的活動 → 是否登錄；客戶 → 資產與交易 → 客群 → 適合的推薦。</div></div>`}
+  if(tab==='d')body=`<div class="card"><table><tr><th>業務說法</th><th>資料來源</th><th>欄位（示意）</th><th>權限</th></tr>${DB.dict.map(d=>`<tr><td><b>${d[0]}</b></td><td><span class="tag b">${d[1]}</span></td><td class="mut" style="font-family:Consolas,monospace">${d[2]}</td><td><span class="tag ${d[3]==='後台維護'?'ok':''}">${d[3]}</span></td></tr>`).join('')}</table><div class="dt"><div class="note b">欄位名稱為示意，實際對應待與全行顧問案、資訊處盤點。</div></div></div>`;
+  return head('語意層','聽懂客戶說法、認得客戶：詞庫・本體・資料字典',tabs)+body},
+ prod(){const i=S.sel.prod||0,p=DB.cards[i];
+  return head('商品資料庫','信用卡的年費、回饋、權益一處維護；所有情境引用同一份')+
+  `<div class="two"><div class="card"><table><tr><th>卡片</th><th>年費</th><th>國內</th><th>海外</th><th>網購</th><th>機場接送</th><th>狀態</th></tr>${DB.cards.map((k,n)=>`<tr class="c${n===i?' sel':''}" onclick="A.sel('prod',${n})"><td><b>${k.name}</b></td><td>${k.fee?nt(k.fee):'免年費'}</td><td>${k.dom}%</td><td><b>${k.ovs}%</b></td><td>${k.online}%</td><td>${k.pickup>=99?'不限':k.pickup+' 次'}</td><td>${stTag(k.st)}</td></tr>`).join('')}</table></div>
+   <div class="card dt"><div class="h2">${p.name}<small>${p.ver}</small></div>
+    <div class="fr"><label>海外回饋 %</label><input type="number" step="0.1" id="pOvs" value="${p.ovs}"></div>
+    <div class="fr"><label>國內回饋 %</label><input type="number" step="0.1" id="pDom" value="${p.dom}"></div>
+    <div class="fr"><label>網購回饋 %</label><input type="number" step="0.1" id="pOn" value="${p.online}"></div>
+    <div class="fr"><label>年費</label><span>${nt(p.fee)}（${p.feeNote}）</span></div>
+    <div class="fr"><label>分期費率</label><span>年化 ${p.inst}%</span></div>
+    <div class="note">改回饋率屬中風險，需主管覆核後才生效。</div>
+    <button class="b" onclick="A.saveProd(${i})">送出覆核</button></div></div>`},
+ camp(){const i=S.sel.camp||0,k=DB.campaigns[i];
+  return head('活動管理','活動的效期、回饋與登錄條件；到期自動不再引用')+
+  `<div class="two"><div class="card"><table><tr><th>活動</th><th>適用卡</th><th>回饋</th><th>登錄</th><th>效期</th><th>狀態</th></tr>${DB.campaigns.map((c,n)=>`<tr class="c${n===i?' sel':''}" onclick="A.sel('camp',${n})"><td><b>${c.name}</b></td><td>${c.card==='*'?'全卡':'卡 '+c.card}</td><td>${c.rate?c.rate+'%':'贈禮'}</td><td>${c.needReg?'需登錄':'免登錄'}</td><td class="mut">${md(c.start)}–${md(c.end)}${c.end<DB.today?' <span class="tag bad">已到期</span>':''}</td><td>${stTag(c.st)}</td></tr>`).join('')}</table></div>
+   <div class="card dt"><div class="h2">${k.name} ${stTag(k.st)}</div>
+    <div class="fr"><label>截止日</label><input type="date" id="kEnd" value="${k.end}"></div>
+    <div class="fr"><label>回饋 %</label><input type="number" step="0.5" id="kRate" value="${k.rate}"></div>
+    <div class="fr"><label>登錄條件</label><select class="f" id="kReg"><option value="1"${k.needReg?' selected':''}>需登錄</option><option value="0"${k.needReg?'':' selected'}>免登錄</option></select></div>
+    <div class="fr"><label>上限／排除</label><span>${k.cap?'每戶 '+nt(k.cap):'—'}｜${k.ex}</span></div>
+    <div class="note">試試看：把「日本實體消費加碼」截止日改成 12/5，核准後回前台再問一次東京的問題。</div>
+    <div style="display:flex;gap:6px"><button class="b" onclick="A.saveCamp(${i})">送出覆核</button>${k.st==='覆核中'?`<button class="b l" onclick="A.pubCamp(${i})">送出上架覆核</button>`:''}</div></div></div>`},
+ c360(){const c=cust(S.sel.c360||S.cust),f=feat(c),top=Object.entries(f.by).sort((a,b)=>b[1]-a[1]);
+  return head('客戶 360','Agent 用來個人化的客戶資料：資產、交易、往來與偏好（示意資料）',`<div class="seg2" style="width:300px;grid-template-columns:1fr 1fr 1fr">${DB.customers.map(k=>`<button class="${k.id===c.id?'on':''}" onclick="A.sel('c360','${k.id}')">${k.name}</button>`).join('')}</div>`)+
+  `<div class="grid" style="grid-template-columns:1fr 1fr 1fr">
+   <div class="card dt"><div class="h2">資產<small>${f.seg}</small></div><b style="font:900 26px Arial;color:var(--navy)">${wan(f.aum)}</b>${Object.entries(c.assets).map(a=>`<div><div class="kv2 sm"><span>${a[0]}</span><span class="mut">${wan(a[1])}</span></div><div class="bar"><i style="width:${a[1]/f.aum*100}%"></i></div></div>`).join('')}<div class="mut sm">Agent 只取用資產級距，不取用明細。</div></div>
+   <div class="card dt"><div class="h2">往來與偏好</div>
+    <div class="fr"><label>往來</label><span>${c.years} 年${c.salary?'・薪轉戶':''}${c.fx?'・有外幣帳戶':'・無外幣帳戶'}</span></div>
+    <div class="fr"><label>理專</label><span>${c.rm||'無'}</span></div>
+    <div class="fr"><label>偏好通路</label><span>${c.chan}</span></div>
+    <div class="fr"><label>興趣</label><span>${c.interest.join('、')}</span></div>
+    <div class="fr"><label>語氣偏好</label><span><select class="f" onchange="A.tone('${c.id}',this.value)"><option${c.tone==='簡潔'?' selected':''}>簡潔</option><option${c.tone==='親切'?' selected':''}>親切</option></select></span></div>
+    <div class="fr"><label>行銷同意</label><span><i class="sw${c.consent?' on':''}" onclick="A.consent('${c.id}')"></i> ${c.consent?'已同意':'未同意（不主動推薦）'}</span></div>
+    <div class="fr"><label>客群標籤</label><div class="syn">${tags(c).map(t=>`<span class="tag g">${t}</span>`).join('')}</div></div></div>
+   <div class="card dt"><div class="h2">持卡與活動</div>${c.cards.map(k=>`<div><div class="kv2 sm"><b class="navy">${card(k.id).name}</b><span class="mut">已用 ${nt(k.used)}／${nt(k.limit)}</span></div><div class="bar"><i style="width:${k.used/k.limit*100}%;background:${k.used/k.limit>.75?'var(--gold)':'var(--navy)'}"></i></div></div>`).join('')}
+    ${DB.campaigns.filter(k=>k.needReg&&k.st==='已發布'&&f.has(k.card)).map(k=>`<div class="fr" style="grid-template-columns:1fr auto"><span>${k.name}</span><span><i class="sw${c.reg.includes(k.id)?' on':''}" onclick="A.reg('${c.id}','${k.id}')"></i> ${c.reg.includes(k.id)?'已登錄':'未登錄'}</span></div>`).join('')}
+    <div class="mut sm">登錄狀態可切換，模擬客戶完成登錄後的回覆。</div></div></div>
+  <div class="grid" style="grid-template-columns:1fr 1.3fr">
+   <div class="card dt"><div class="h2">近兩個月消費結構</div>${top.map(t=>`<div><div class="kv2 sm"><span>${t[0]}</span><span class="mut">${nt(t[1])}・${Math.round(t[1]/f.tot*100)}%</span></div><div class="bar"><i style="width:${t[1]/top[0][1]*100}%"></i></div></div>`).join('')}</div>
+   <div class="card"><div class="dt"><div class="h2">交易明細<small>帳務 T24（示意）</small></div></div><div style="max-height:260px;overflow:auto"><table><tr><th>日期</th><th>商店</th><th>類別</th><th>金額</th><th>卡</th></tr>${c.tx.slice().reverse().map(t=>`<tr><td class="mut">${t[0].slice(5)}</td><td>${t[1]}</td><td><span class="tag">${t[2]}</span></td><td>${nt(t[3])}</td><td>卡 ${t[4]}</td></tr>`).join('')}</table></div></div></div>`},
+ reco(){const c=cust(S.sel.rc||S.cust),r=recos(c,{},null),i=S.sel.offer||0,o=DB.offers[i],bad=copyCheck(o);
+  return head('推薦與文案','結合資產、交易、往來與偏好，決定推什麼、怎麼說；文案與活動在同一處管理')+
+  `<div class="grid" style="grid-template-columns:1.25fr 1fr">
+   <div class="card"><div class="dt"><div class="h2">推薦規則<small>符合條件才推，依優先序取最高</small><span style="margin-left:auto" class="sm mut">高資產門檻 <input type="number" style="width:110px" value="${DB.params.aumHi}" step="1000000" onchange="A.aumHi(this.value)"></span></div></div>
+    <table><tr><th>優先</th><th>規則</th><th>條件</th><th>推什麼</th><th>啟用</th></tr>${DB.rules.map((k,n)=>`<tr><td><b>${k.pri}</b></td><td><b>${k.name}</b></td><td class="mut sm">${k.cond}</td><td><span class="tag g">${DB.offers.find(o=>o.id===k.offer).name}</span></td><td><i class="sw${k.on?' on':''}" onclick="A.ruleToggle(${n})"></i></td></tr>`).join('')}</table></div>
+   <div class="card dt"><div class="h2">模擬：這位客戶會看到什麼<small>為什麼推、為什麼不推</small></div>
+    <div class="seg2" style="grid-template-columns:1fr 1fr 1fr">${DB.customers.map(k=>`<button class="${k.id===c.id?'on':''}" onclick="A.sel('rc','${k.id}')">${k.name}</button>`).join('')}</div>
+    <div class="syn">${tags(c).map(t=>`<span class="tag">${t}</span>`).join('')}<span class="tag m">語氣${c.tone}</span></div>
+    ${r.list.map((x,n)=>`<div class="stp" ${n===0?'style="border-color:var(--gold);background:var(--goldbg)"':''}><div class="sh"><i ${n===0?'style="background:var(--gold)"':''}>${n+1}</i>${x.o.name}<span class="md">${x.r.name}</span></div><div class="sb"><div>${esc(x.text)}</div><div class="mut">原因：${x.why}</div></div></div>`).join('')||'<div class="mut">沒有符合的推薦</div>'}
+    ${r.out.filter(x=>x.why!=='規則已停用').map(x=>`<div class="kv2 sm"><span class="tag bad">排除</span><b>${x.o.name}</b><span class="mut">${x.why}</span></div>`).join('')}</div></div>
+  <div class="two"><div class="card"><div class="dt"><div class="h2">推薦內容與文案<small>每個推薦對應一檔活動、商品或服務</small></div></div><table><tr><th>推薦內容</th><th>類型</th><th>行動按鈕</th><th>合規檢核</th><th>狀態</th></tr>${DB.offers.map((k,n)=>{const b=copyCheck(k);return`<tr class="c${n===i?' sel':''}" onclick="A.sel('offer',${n})"><td><b>${k.name}</b></td><td><span class="tag">${k.type}</span></td><td>${k.cta}</td><td>${b.length?`<span class="tag bad">禁用詞：${b.join('、')}</span>`:'<span class="tag ok">通過</span>'}</td><td>${stTag(k.st)}</td></tr>`}).join('')}</table></div>
+   <div class="card dt"><div class="h2">${o.name} ${stTag(o.st)}</div>
+    <div><label class="sm bold mut">文案｜簡潔語氣</label><textarea id="cpA" rows="3">${esc(o.copy['簡潔'])}</textarea></div>
+    <div><label class="sm bold mut">文案｜親切語氣</label><textarea id="cpB" rows="3">${esc(o.copy['親切'])}</textarea></div>
+    <div class="mut sm">可用變數：{name} {camp} {rate} {end} {share} {bill} {rm}｜禁用詞：${DB.banned.join('、')}</div>
+    ${bad.length?`<div class="note" style="color:var(--bad);background:var(--badbg);border-color:#F0B8B2">含禁用詞「${bad.join('、')}」，此文案不會送出給客戶。</div>`:''}
+    <button class="b" onclick="A.saveCopy(${i})">送出覆核</button></div></div>`},
+ model(){const tasks=Object.keys(DB.routing);
+  return head('模型管理','不同工作交給不同模型：兼顧品質、速度與成本；可隨時切換並回歸評測')+
+  `<div class="note">PoC 階段模型以規則引擎模擬，數值為示意。實際可用的模型與版本，待權限與環境開通後填入。</div>
+  <div class="grid" style="grid-template-columns:1.3fr 1fr">
+   <div class="card"><div class="dt"><div class="h2">模型清單</div></div><table><tr><th>模型</th><th>部署</th><th>適合</th><th>速度</th><th>每千 tokens</th><th>題庫得分</th><th>狀態</th></tr>${DB.models.map(m=>`<tr><td><b>${m.name}</b></td><td class="mut">${m.where}</td><td>${m.use}</td><td>${m.lat} ms</td><td>NT$${m.cost}</td><td><div class="kv2"><b>${m.score}</b><div class="bar" style="width:60px"><i style="width:${m.score}%"></i></div></div></td><td><span class="tag ${m.st==='評估中'?'g':''}">${m.st}</span></td></tr>`).join('')}</table></div>
+   <div class="card dt"><div class="h2">工作路由<small>哪個步驟用哪個模型</small></div>${tasks.map(t=>`<div class="fr"><label>${t}</label><select class="f" id="rt_${t}">${DB.models.map(m=>`<option value="${m.id}"${DB.routing[t]===m.id?' selected':''}>${m.name}</option>`).join('')}</select></div>`).join('')}
+    <div class="mut sm">例：意圖判斷用輕量模型，速度快、成本低；回覆生成才用大型模型。</div><button class="b" onclick="A.saveRoute()">送出覆核</button></div></div>
+  <div class="grid" style="grid-template-columns:1.3fr 1fr">
+   <div class="card dt"><div class="h2">系統提示（Prompt）<small>目前 v${DB.prompt.ver}</small></div><textarea id="pmt" rows="5">${esc(DB.prompt.text)}</textarea>
+    <div class="syn">${DB.prompt.hist.map(h=>`<span class="tag">${h}</span>`).join('')}</div><button class="b" style="align-self:flex-start" onclick="A.savePrompt()">存成新版本（送覆核）</button></div>
+   <div class="card dt"><div class="h2">生成參數</div>
+    <div class="fr"><label>溫度</label><span><input type="number" step="0.1" min="0" max="1" value="${DB.mparam.temp}" style="width:70px" onchange="DB.mparam.temp=+this.value"> <span class="mut sm">越低越穩定，金融問答建議 ≤ 0.3</span></span></div>
+    <div class="fr"><label>回覆長度</label><span><input type="number" step="50" value="${DB.mparam.maxTok}" style="width:70px" onchange="DB.mparam.maxTok=+this.value"> <span class="mut sm">tokens 上限</span></span></div>
+    <div class="fr"><label>語氣</label><span>${DB.mparam.style}（客戶 360 的語氣偏好）</span></div>
+    <div class="note b">切換模型或 Prompt 後，先到「評測題庫」重跑，確認答案沒有變差再上線。</div>
+    <button class="b l" style="align-self:flex-start" onclick="A.open('eval')">前往評測題庫 ›</button></div></div>`},
+ eval(){const ev=S.evalRes;
+  return head('評測題庫','固定題目＋預期答案：每次改資料、規則、模型後重跑，確認沒有改壞',`<button class="b g" onclick="A.runEval()">▶ 執行全部評測</button>`)+
+  (ev?`<div class="grid" style="grid-template-columns:repeat(3,1fr)"><div class="card kpi"><b>${ev.pass}／${ev.n}</b><span>通過題數</span></div><div class="card kpi"><b>${Math.round(ev.pass/ev.n*100)}%</b><span>通過率</span></div><div class="card kpi"><b>${ev.n-ev.pass}</b><span>未通過</span><i>${ev.n-ev.pass?'請看下方原因':'全部通過'}</i></div></div>`:'')+
+  `<div class="card"><table><tr><th>客戶</th><th>題目</th><th>預期情境</th><th>答案應包含</th><th>結果</th></tr>${DB.tests.map((t,n)=>{const r=ev&&ev.rows[n];return`<tr><td>${cust(t.c).name}</td><td><b>${t.q}</b></td><td>${DB.skills.find(s=>s.id===t.sk).name}</td><td class="mut">${t.ex.join('、')}</td><td>${r?(r.ok?'<span class="tag ok">通過</span>':`<span class="tag bad">未通過</span> <span class="mut sm">${r.why}</span>`):'<span class="mut">未執行</span>'}</td></tr>`}).join('')}</table></div>
+  <div class="note b">評測是實際把每一題丟進引擎執行。試試看：先跑一次（會有 1 題因「熊貓」對不到而未通過），到語意層歸入後再跑一次。</div>`},
+ review(){const can=c=>c.risk==='高'?S.role==='風控法遵':S.role==='主管';
+  return head('覆核與版本','變更先覆核再生效：低風險自動、中風險主管、高風險風控法遵；全程留紀錄')+
+  `<div class="note b">目前登入身分：<b>${S.role}</b>。${S.role==='主管'||S.role==='風控法遵'?'可以核准對應風險等級的變更。':'要核准請在右上角切換為「主管」（中風險）或「風控法遵」（高風險）。'}</div>
+  <div class="card"><table><tr><th>時間</th><th>變更</th><th>內容</th><th>風險</th><th>送審</th><th>狀態</th><th></th></tr>${DB.changes.map(c=>`<tr><td class="mut" style="white-space:nowrap">${c.t}</td><td><b>${esc(c.title)}</b></td><td class="mut">${esc(c.detail)}</td><td>${riskTag(c.risk)}</td><td>${c.by}</td><td>${c.st==='待覆核'?stTag('待覆核'):c.st==='已核准'?'<span class="tag ok">已核准・已生效</span>':'<span class="tag bad">已退回</span>'}</td><td style="white-space:nowrap">${c.st==='待覆核'?`<button class="b ok" ${can(c)?'':'disabled'} onclick="A.approve(${c.id})">核准</button> <button class="b bad" ${can(c)?'':'disabled'} onclick="A.reject(${c.id})">退回</button>`:''}</td></tr>`).join('')||'<tr><td colspan="7" class="mut">目前沒有變更。到商品、活動、文案或模型頁修改後送出覆核。</td></tr>'}</table></div>
+  <div class="card"><div class="dt"><div class="h2">稽核紀錄<small>誰在什麼時候改了什麼</small></div></div><table>${DB.audit.map(a=>`<tr><td class="mut" style="white-space:nowrap;width:110px">${a.t}</td><td style="width:120px"><b>${a.who}</b></td><td>${esc(a.d)}</td></tr>`).join('')}</table></div>`},
+ logs(){return head('對話紀錄','每一則對話都留紀錄；對不到的詞回流到語意層補強，越用越準')+
+  `<div class="grid" style="grid-template-columns:1.5fr 1fr">
+   <div class="card"><table><tr><th>時間</th><th>通路</th><th>客戶</th><th>問題</th><th>情境</th><th></th></tr>${DB.logs.map(l=>`<tr><td class="mut">${l.t}</td><td>${l.chan}</td><td>${l.c}</td><td>${esc(l.q)}</td><td>${l.sk}</td><td>${l.ok?'<span class="tag ok">已回答</span>':'<span class="tag bad">有缺口</span>'}</td></tr>`).join('')||'<tr><td colspan="6" class="mut">尚無對話，請到前台提問</td></tr>'}</table></div>
+   <div class="card dt"><div class="h2">待歸入的新說法<small>客戶說了、但語意層還不認得</small></div>
+    ${DB.unmatched.map((u,n)=>`<div class="stp"><div class="sh">「${esc(u.w)}」<span class="md">${u.c}：${esc(u.q)}</span></div><div class="sb"><div class="kv2">歸入<select class="f" id="um_${n}">${DB.glossary.map((g,j)=>`<option value="${j}"${guess(u.w)===j?' selected':''}>${g.name}（${g.kind}）</option>`).join('')}</select><button class="b g" onclick="A.mapUnk(${n},+$('um_${n}').value)">加入</button><button class="b l" onclick="A.dropUnk(${n})">忽略</button></div><div class="mut">${guess(u.w)>=0?'向量模型建議：'+DB.glossary[guess(u.w)].name+'（模擬）':''}</div></div></div>`).join('')||'<div class="mut">目前沒有待歸入的說法。試試在前台問「上個月熊貓花多少」。</div>'}</div></div>`},
+ gov(){return head('治理設定','護欄貫穿每一層：權限、範圍、文案、推薦；變更屬高風險，需風控法遵核准')+
+  `<div class="card"><table><tr><th>護欄</th><th>說明</th><th>啟用</th></tr>${DB.guards.map((g,n)=>`<tr><td><b>${g.id}　${g.name}</b></td><td class="mut">${g.d}</td><td><i class="sw${g.on?' on':''}" onclick="A.guardToggle(${n})"></i></td></tr>`).join('')}</table></div>
+  <div class="grid" style="grid-template-columns:1fr 1fr 1fr">
+   <div class="card dt"><div class="h2">身分權限</div><div class="sm">信用卡部 PM：維護商品、活動、情境、文案<br>數據團隊：維護語意層、題庫、模型路由<br>主管：核准中風險變更<br>風控法遵：核准高風險變更、護欄設定</div></div>
+   <div class="card dt"><div class="h2">資料使用</div><div class="sm">客戶資料一律唯讀<br>資產只取用級距，不取用明細<br>未同意行銷的客戶不主動推薦<br>對話與引用資料全程留存</div></div>
+   <div class="card dt"><div class="h2">上線路徑</div><div class="sm">PoC 驗證做得到<br>→ 討論正式部署<br>→ 先給客服・理專・櫃員使用<br>→ 內部優化穩定後再對客戶</div></div></div>`}
+};
+function guess(w){const m={'熊貓':'C_FOOD','首爾':'R_KR','濟州':'R_KR','沖繩':'R_JP','福岡':'R_JP','淘寶':'C_SHOP','酷澎':'C_SHOP'};const id=m[w];return id?DB.glossary.findIndex(g=>g.id===id):-1}
+
+/* ====================== 操作 ====================== */
+const A={
+ view(v){S.view=v;$('front').classList.toggle('on',v==='front');$('back').classList.toggle('on',v==='back');$('tabF').classList.toggle('on',v==='front');$('tabB').classList.toggle('on',v==='back');render()},
+ open(p){S.page=p;A.view('back')},
+ role(r){S.role=r;render()},
+ cust(id){S.cust=id;S.sess=newSess();S.trace=null;render()},
+ chan(c){S.chan=c;S.sess=newSess();S.trace=null;render()},
+ staff(s){S.staff=s;render()},
+ sel(k,v){S.sel[k]=v;render()},
+ go(a){toast('示意：導向既有的「'+a.replace(/^(查看|前往|了解|申請|設定|看)/,'')+'」頁面，不在對話內直接交易','w')},
+ try(q){A.view('front');send(q)},
+ guide(){const g=$('guide');g.classList.toggle('on');g.innerHTML=`<div class="pt"><h1 style="font-size:17px;color:var(--navy)">示範腳本</h1><div class="sp" style="flex:1"></div><button class="b l" onclick="A.guide()">關閉</button></div>
+  <div class="g"><b>1　同一句話，2.0 怎麼答</b>前台選林先生，點 <code>下週去東京，刷哪張卡最划算？額度夠嗎？</code>，看右側 7 步軌跡。</div>
+  <div class="g"><b>2　追問與下一步</b>回答 <code>大概 5 萬</code>：額度不足，導向調額申請，不承諾核准。</div>
+  <div class="g"><b>3　後台一改，答案跟著變</b>後台「活動管理」把日本加碼截止日改 12/5 → 送出覆核 → 右上角切「主管」→「覆核與版本」核准 → 回前台再問一次。</div>
+  <div class="g"><b>4　越用越準</b>前台問 <code>上個月熊貓花多少</code> → 後台「對話紀錄」把「熊貓」歸入外送平台 → 再問一次。</div>
+  <div class="g"><b>5　因人而異的推薦</b>切換陳小姐、王先生，看首頁推薦不同；後台「推薦與文案」看為什麼推、為什麼不推（高資產不推小額信貸）。</div>
+  <div class="g"><b>6　改壞了抓得到</b>後台「評測題庫」執行全部評測；改完資料或模型路由再跑一次。</div>
+  <div class="g"><b>7　行內同仁先用</b>前台切「行員助理」，同一題變成建議話術＋客戶重點。</div>
+  <div class="g"><b>8　高風險不由 AI 處理</b>王先生問 <code>這筆不是我刷的</code>：一律轉真人。</div>`},
+ reset(){DB=seed();S.sess=newSess();S.trace=null;S.sel={};S.evalRes=null;S.role='信用卡部 PM';$('role').value=S.role;render();toast('已重置為初始示範資料')},
+ skillToggle(i){const s=DB.skills[i],to=!s.on;propose((to?'開放':'停用')+'情境「'+s.name+'」','狀態：'+(s.on?'開放':'停用')+' → '+(to?'開放':'停用'),s.risk==='高'?'高':'中',()=>s.on=to);render()},
+ addSyn(i){const v=$('newSyn').value.trim();if(!v)return;const g=DB.glossary[i];if(g.syn.includes(v))return toast('已經有這個說法了','w');propose('語意層新增同義詞','「'+v+'」→ '+g.name,'低',()=>{g.syn.push(v);DB.unmatched=DB.unmatched.filter(u=>u.w!==v)});render()},
+ mapUnk(n,i){const u=DB.unmatched[n],g=DB.glossary[i];propose('語意層歸入新說法','「'+u.w+'」→ '+g.name,'低',()=>{g.syn.push(u.w);DB.unmatched.splice(n,1)});toast('✓ 已歸入：「'+u.w+'」→ '+g.name+'，所有情境立即認得');render()},
+ dropUnk(n){DB.unmatched.splice(n,1);render()},
+ saveProd(i){const p=DB.cards[i],o=+$('pOvs').value,d=+$('pDom').value,n=+$('pOn').value;if(o===p.ovs&&d===p.dom&&n===p.online)return toast('沒有變更','w');
+  propose('調整「'+p.name+'」回饋率','海外 '+p.ovs+'→'+o+'%、國內 '+p.dom+'→'+d+'%、網購 '+p.online+'→'+n+'%','中',()=>{p.ovs=o;p.dom=d;p.online=n});render()},
+ saveCamp(i){const k=DB.campaigns[i],e=$('kEnd').value,r=+$('kRate').value,g=$('kReg').value==='1';if(e===k.end&&r===k.rate&&g===k.needReg)return toast('沒有變更','w');
+  const d=[];if(e!==k.end)d.push('截止日 '+md(k.end)+' → '+md(e));if(r!==k.rate)d.push('回饋 '+k.rate+' → '+r+'%');if(g!==k.needReg)d.push(g?'改為需登錄':'改為免登錄');
+  propose('修改活動「'+k.name+'」',d.join('、'),'中',()=>{k.end=e;k.rate=r;k.needReg=g});render()},
+ pubCamp(i){const k=DB.campaigns[i];propose('上架活動「'+k.name+'」',md(k.start)+' 起生效','中',()=>k.st='已發布');render()},
+ saveCopy(i){const o=DB.offers[i],a=$('cpA').value.trim(),b=$('cpB').value.trim();if(a===o.copy['簡潔']&&b===o.copy['親切'])return toast('沒有變更','w');
+  const bad=DB.banned.filter(w=>(a+b).includes(w));if(bad.length){o.copy={'簡潔':a,'親切':b};o.st='草稿';render();return toast('合規檢核未通過：含禁用詞「'+bad.join('、')+'」，無法送出覆核','r')}
+  const old=o.st;o.st='待覆核';propose('修改文案「'+o.name+'」','簡潔：'+a.slice(0,30)+'…','中',()=>{o.copy={'簡潔':a,'親切':b};o.st='已核准'});const ch=DB.changes[0];ch.undo=()=>o.st=old;render()},
+ ruleToggle(n){const r=DB.rules[n],to=!r.on;propose((to?'啟用':'停用')+'推薦規則「'+r.name+'」','推薦內容：'+DB.offers.find(o=>o.id===r.offer).name,'中',()=>r.on=to);render()},
+ aumHi(v){const n=+v,o=DB.params.aumHi;if(!n||n===o)return;propose('調整高資產門檻',wan(o)+' → '+wan(n),'中',()=>DB.params.aumHi=n);render()},
+ guardToggle(n){const g=DB.guards[n],to=!g.on;propose((to?'啟用':'停用')+'護欄 '+g.id+'「'+g.name+'」','狀態：'+(g.on?'啟用':'停用')+' → '+(to?'啟用':'停用'),'高',()=>g.on=to);render()},
+ saveRoute(){const ch=[];const nw={};Object.keys(DB.routing).forEach(t=>{nw[t]=$('rt_'+t).value;if(nw[t]!==DB.routing[t])ch.push(t+'：'+DB.models.find(m=>m.id===DB.routing[t]).name+' → '+DB.models.find(m=>m.id===nw[t]).name)});
+  if(!ch.length)return toast('沒有變更','w');propose('調整模型路由',ch.join('；'),'中',()=>DB.routing=nw);render()},
+ savePrompt(){const t=$('pmt').value.trim();if(t===DB.prompt.text)return toast('沒有變更','w');propose('系統提示更新為 v'+(DB.prompt.ver+1),t.slice(0,40)+'…','中',()=>{DB.prompt.text=t;DB.prompt.ver++;DB.prompt.hist.push('v'+DB.prompt.ver+' '+now())});render()},
+ approve(id){const c=DB.changes.find(c=>c.id===id);c.fn();c.st='已核准';DB.audit.unshift({t:now(),who:S.role,d:'核准：'+c.title+'（'+c.detail+'）'});toast('✓ 已核准並生效：'+c.title);render()},
+ reject(id){const c=DB.changes.find(c=>c.id===id);c.st='已退回';if(c.undo)c.undo();DB.audit.unshift({t:now(),who:S.role,d:'退回：'+c.title});toast('已退回：'+c.title,'w');render()},
+ tone(id,v){cust(id).tone=v;toast('已更新語氣偏好：'+v);render()},
+ consent(id){const c=cust(id);c.consent=!c.consent;DB.audit.unshift({t:now(),who:'示範操作',d:c.name+' 行銷同意：'+(c.consent?'同意':'不同意')});render()},
+ reg(id,k){const c=cust(id);c.reg=c.reg.includes(k)?c.reg.filter(x=>x!==k):c.reg.concat(k);render()},
+ runEval(){const rows=DB.tests.map(t=>{const r=ask(t.q,{c:cust(t.c),sess:newSess(),log:false});const txt=(r.html+(r.pro?r.pro.text:'')).replace(/<[^>]+>/g,'');const miss=t.ex.filter(e=>!txt.includes(e));const skOk=r.x.skills.includes(t.sk);
+   return{ok:skOk&&!miss.length,why:!skOk?'情境未命中':'答案缺少「'+miss.join('、')+'」'}});S.evalRes={rows,n:rows.length,pass:rows.filter(r=>r.ok).length};
+  DB.audit.unshift({t:now(),who:S.role,d:'執行評測：'+S.evalRes.pass+'／'+S.evalRes.n+' 通過'});render();toast('評測完成：'+S.evalRes.pass+'／'+S.evalRes.n+' 通過',S.evalRes.pass===S.evalRes.n?'':'w')}
+};
+function render(){S.view==='front'?renderFront():renderBack()}
+render();
+</script>
+</body>
+</html>

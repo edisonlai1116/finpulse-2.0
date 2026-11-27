@@ -1,0 +1,307 @@
+"""Agent 執行與編排。
+
+一個對話回合固定走這幾步，每一步都留下執行軌跡：
+  1 輸入護欄 → 2 語意層理解 → 3 Host 路由（選 Agent 與情境）→ 4 執行情境（經工具閘道取數）
+  → 5 個人化推薦 → 6 輸出護欄 → 7 生成回覆（模型潤飾）→ 8 紀錄與指標
+
+Agent、情境、規則、護欄全部來自設定庫（cfg）。這個檔案裡沒有任何「信用卡」的業務邏輯。
+"""
+import json
+import time
+import uuid
+
+from . import expr, guards, llm, reco, semantic, tools
+from .connectors import MockBank
+from .store import now
+
+RISK_ORDER = {"低": 0, "中": 1, "高": 2}
+
+
+def route(cfg, U, channel, session):
+    """Host 路由：依問題命中的概念，從已上架 Agent 的情境裡選出要執行的。"""
+    agents = [a for a in cfg["agents"].values() if a["status"] == "已上架" and channel in a["channels"]]
+    owner = {}
+    for a in agents:
+        for sid in a["skills"]:
+            s = cfg["skills"].get(sid)
+            if s and s.get("enabled", True) and sid not in owner:
+                owner[sid] = a
+    triggered = [s for s in cfg["skills"].values() if set(U["ids"]) & set(s["triggers"])]
+    matched = [s for s in triggered if s["id"] in owner]
+    keep = {}
+    for concept in U["ids"]:
+        cands = [s for s in matched if concept in s["triggers"]]
+        if cands:
+            best = max(cands, key=lambda s: s.get("priority", 0))
+            keep[best["id"]] = best
+    chosen = sorted(keep.values(), key=lambda s: s.get("order", 99))
+    resumed = None
+    unavailable = [s for s in triggered if s["id"] not in owner] if not chosen else []
+    if not chosen and not unavailable:
+        aw = session.get("await")
+        if aw and aw["skill"] in owner and U.get(aw["slot"]) is not None:
+            chosen, resumed = [cfg["skills"][aw["skill"]]], aw
+        else:  # 沒有明確意圖，但提到地區或消費類別 → 用對應的預設情境
+            for sid in owner:
+                s = cfg["skills"][sid]
+                if set(s.get("weak_kinds", [])) & set(U["kinds"]):
+                    chosen = [s]
+                    break
+    return {"plan": [(owner[s["id"]], s) for s in chosen], "unavailable": unavailable, "resumed": resumed,
+            "agents_online": [a["name"] for a in agents]}
+
+
+def _run_skill(ctx, agent, skill, env, funcs, out):
+    """執行一個宣告式情境：依序呼叫工具，再用樣板與條件組出回覆。"""
+    local = dict(env)
+    for step in skill.get("steps", []):
+        if step.get("when") and not expr.evaluate(step["when"], local, funcs):
+            continue
+        res = tools.call(ctx, agent, step["tool"], step.get("args"))
+        local[step.get("as") or step["tool"]] = res
+        if isinstance(res, dict) and res.get("calc"):
+            out["calcs"].append(res["calc"])
+    for item in skill.get("reply", []):
+        rows = [local]
+        if item.get("each"):
+            var, src = [p.strip() for p in item["each"].split(" in ", 1)]
+            rows = [dict(local, **{var: v}) for v in (expr.evaluate(src, local, funcs) or [])]
+        for row in rows:
+            if item.get("when") and not expr.evaluate(item["when"], row, funcs):
+                continue
+            if item.get("text"):
+                text = expr.render(item["text"], row, funcs)
+                if item.get("kind") == "cont" and out["blocks"]:
+                    out["blocks"][-1]["text"] += text  # 接在上一段後面
+                elif text:
+                    out["blocks"].append({"kind": item.get("kind", "p"), "text": text, "agent": agent["name"], "skill": skill["name"]})
+            if item.get("action"):
+                a = expr.render(item["action"], row, funcs)
+                if a and a not in out["actions"]:
+                    out["actions"].append(a)
+            if item.get("guard"):
+                gtxt = expr.render(item["guard"], row, funcs)
+                if gtxt and gtxt not in out["guards"]:
+                    out["guards"].append(gtxt)
+            if item.get("await"):
+                ctx.session["await"] = {"skill": skill["id"], "slot": item["await"]}
+
+
+def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None):
+    t0 = time.perf_counter()
+    cfg = cfg or store.snapshot()
+    bank = MockBank(cfg)
+    customer = bank.customer(cid)
+    spans = []
+
+    def span(name, kind, t_start, **attrs):
+        spans.append({"name": name, "kind": kind, "ms": round((time.perf_counter() - t_start) * 1000, 2), "attrs": attrs})
+
+    if session is None:
+        session = {}
+        if log and session_id:
+            rows = store.q("SELECT state FROM sessions WHERE id=?", (session_id,))
+            if rows:
+                session = json.loads(rows[0]["state"])
+    session_id = session_id or uuid.uuid4().hex[:12]
+    session.setdefault("shown", [])
+
+    out = {"blocks": [], "actions": [], "calcs": [], "guards": []}
+    g = guards.flags(cfg)
+    trace = {"understand": {}, "route": {}, "accesses": [], "calcs": [], "reco": {"picked": None, "excluded": []}, "guards": [], "usage": {}}
+    proactive, insight, handoff, blocked = None, None, False, False
+    skills_run, agents_run, risk = [], [], "低"
+
+    # 1 輸入護欄
+    ts = time.perf_counter()
+    safe_text, pii = guards.mask_pii(cfg, text)
+    if pii:
+        out["guards"].append("輸入含" + "、".join(sorted(set(pii))) + " → 已遮蔽，不進入紀錄與模型")
+    blk = guards.blocked_input(cfg, safe_text)
+    span("guardrail.input", "guardrail", ts, pii=len(pii), blocked=bool(blk))
+
+    # 2 語意層
+    ts = time.perf_counter()
+    U = semantic.understand(cfg, safe_text)
+    ctx = tools.Ctx(cfg, bank, cid, U, session, safe_text, channel)
+    span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"])
+    trace["understand"] = {"hits": U["hits"], "amount": U["amount"], "travel_date": ctx.travel_date}
+
+    unknown = []
+    if blk:
+        blocked = True
+        out["blocks"].append({"kind": "p", "text": cfg["settings"]["host"]["blocked_reply"], "agent": "Host", "skill": ""})
+        out["guards"].append(f"{blk['id']} {blk['name']} → 拒絕處理")
+        plan = {"plan": [], "unavailable": [], "resumed": None, "agents_online": []}
+    else:
+        # 3 路由
+        ts = time.perf_counter()
+        plan = route(cfg, U, channel, session)
+        skills_run = [s["id"] for _, s in plan["plan"]]
+        agents_run = list(dict.fromkeys(a["name"] for a, _ in plan["plan"]))
+        ctx.skills = skills_run
+        span("host.route", "router", ts, agents=agents_run, skills=skills_run)
+        if plan["resumed"]:
+            session.pop("await", None)
+
+        # 4 執行情境
+        funcs = {}
+        env = {"g": g, "p": cfg["settings"]["business"]["params"], "c": {"name": customer["name"], "tone": customer.get("tone")},
+               "x": {"text": safe_text, "skills": skills_run, "region": U["region"], "amount": U["amount"], "channel": channel,
+                     "unknown": "、".join(U["unknown"]), "resumed": bool(plan["resumed"])}}
+        for agent, skill in plan["plan"]:
+            ts = time.perf_counter()
+            if RISK_ORDER[skill["risk"]] > RISK_ORDER[risk]:
+                risk = skill["risk"]
+            need = skill.get("entity_kind")
+            if need and need not in U["kinds"] and U["unknown"]:
+                unknown += [w for w in U["unknown"] if w not in unknown]
+            n0 = len(ctx.accesses)
+            try:
+                _run_skill(ctx, agent, skill, env, funcs, out)
+            except tools.ToolDenied as e:
+                out["blocks"].append({"kind": "p", "text": cfg["settings"]["host"]["denied_reply"], "agent": agent["name"], "skill": skill["name"]})
+                out["guards"].append(f"工具閘道拒絕：{e}")
+                handoff = True
+            if skill["risk"] == "高" and g.get("high_risk_handoff", True):
+                handoff = True
+                out["guards"].append(f"高風險情境「{skill['name']}」→ 轉真人，不由 Agent 處理")
+            span(f"skill.{skill['id']}", "skill", ts, agent=agent["id"], risk=skill["risk"], tool_calls=len(ctx.accesses) - n0)
+        if not plan["plan"]:
+            host = cfg["settings"]["host"]
+            if plan["unavailable"]:
+                out["blocks"].append({"kind": "p", "text": expr.render(host["unavailable_reply"], {"skill": plan["unavailable"][0]}), "agent": "Host", "skill": ""})
+                out["actions"].append("轉接客服")
+                out["guards"].append(f"情境「{plan['unavailable'][0]['name']}」未開放 → 轉客服")
+                handoff = True
+            else:
+                out["blocks"].append({"kind": "p", "text": host["fallback_reply"], "agent": "Host", "skill": ""})
+                unknown = U["unknown"] or [safe_text]
+
+        # 5 個人化
+        ts = time.perf_counter()
+        x = {"skills": skills_run, "region": U["region"], "travel_date": ctx.travel_date, "fx_intent": "FX" in U["ids"] or ctx.fx_intent}
+        cross = any(a.get("cross_sell") for a, _ in plan["plan"])
+        rec = reco.recommend(cfg, bank, cid, x, session["shown"])
+        trace["reco"]["excluded"] = [e for e in rec["excluded"] if not e.get("silent")]
+        if cross and risk != "高" and not plan["resumed"] and not handoff:
+            proactive = next((r for r in rec["list"] if set(r["contexts"]) & set(skills_run)), None)
+            if proactive:
+                session["shown"].append(proactive["offer_id"])
+        if g.get("no_fx_push") and U["region"] and not x["fx_intent"] and not customer.get("fx_account") and "overseas" in skills_run:
+            out["guards"].append("只提到出國 → 不主動推換匯")
+        ch = cfg["channels"].get(channel, {})
+        if ch.get("show_insight"):
+            f = rec["features"]
+            all_rec = reco.recommend(cfg, bank, cid, x, ())
+            topic = U["region"] or ("JP" if f["travel_soon"] else "ALL")
+            mk = [m for m in cfg.get("market", {}).values() if m.get("enabled", True) and (topic in m["topics"] or "ALL" in m["topics"])]
+            mk.sort(key=lambda m: (topic in m["topics"], m["date"]), reverse=True)
+            insight = {"segment": f["segment"], "personas": f["personas"], "aum": expr.fmt_wan(f["aum"]),
+                       "top": [{"offer": r["offer"], "why": r["why"]} for r in all_rec["list"][:3]],
+                       "market": mk[0] if mk else None}
+        span("personalize.nbo", "reco", ts, picked=proactive and proactive["offer_id"], excluded=len(trace["reco"]["excluded"]))
+
+    # 6 輸出護欄
+    ts = time.perf_counter()
+    bad = guards.banned_in(cfg, [b["text"] for b in out["blocks"]])
+    if bad:
+        out["blocks"] = [{"kind": "p", "text": cfg["settings"]["host"]["denied_reply"], "agent": "Host", "skill": ""}]
+        out["actions"] = ["轉接客服"]
+        out["guards"].append("回覆含禁用詞「" + "、".join(bad) + "」→ 攔下，改為轉接")
+        handoff = True
+    if proactive and guards.banned_in(cfg, [proactive["text"]]):
+        out["guards"].append("推薦文案含禁用詞 → 不送出")
+        proactive = None
+    span("guardrail.output", "guardrail", ts, banned=bad)
+
+    # 7 生成回覆（模型潤飾；預設 mock 原樣回傳）
+    ts = time.perf_counter()
+    routes = cfg["settings"]["model_routes"]["routes"]
+    m_gen, m_int, m_grd = (cfg["models"][routes[k]] for k in ("回覆生成", "意圖判斷", "合規檢核"))
+    agent0 = plan["plan"][0][0] if plan["plan"] else None
+    prompt = (agent0 or {}).get("prompt", {}).get("text", "")
+    provider_used = m_gen.get("provider", "mock")
+    if provider_used != "mock" and out["blocks"] and not blocked:
+        try:
+            p = llm.provider_for(m_gen)
+            for b in out["blocks"]:
+                b["text"] = p.polish(prompt, b["text"], ctx.accesses)
+            if guards.banned_in(cfg, [b["text"] for b in out["blocks"]]):
+                raise llm.NotConfigured("模型改寫後含禁用詞")
+        except Exception as e:  # 模型不可用時退回規則產生的草稿，服務不中斷
+            provider_used = "mock"
+            out["guards"].append(f"模型 {m_gen['name']} 無法使用（{e}）→ 退回規則草稿")
+    chars = len(text) + sum(len(b["text"]) for b in out["blocks"]) + len(ctx.accesses) * 40 + len(prompt) // 2
+    u_gen, u_int, u_grd = llm.estimate(m_gen, chars), llm.estimate(m_int, len(text) + 200), llm.estimate(m_grd, chars // 2)
+    usage = {"tokens": u_gen["tokens"] + u_int["tokens"] + u_grd["tokens"],
+             "latency_ms": u_gen["latency_ms"] + u_int["latency_ms"] + u_grd["latency_ms"] + len(ctx.accesses) * 120,
+             "cost": round(u_gen["cost"] + u_int["cost"] + u_grd["cost"], 4), "simulated": True,
+             "models": {"意圖判斷": m_int["name"], "回覆生成": m_gen["name"], "合規檢核": m_grd["name"]},
+             "provider": provider_used, "prompt_version": (agent0 or {}).get("prompt", {}).get("version")}
+    span("model.generate", "llm", ts, model=m_gen["id"], provider=provider_used, tokens=usage["tokens"])
+
+    if customer.get("tone") == "親切" and plan["plan"] and not plan["resumed"] and channel == "cust":
+        out["blocks"].insert(0, {"kind": "greet", "text": f"{customer['name']}您好，", "agent": "", "skill": ""})
+
+    actions = [a for a in out["actions"] if not proactive or a != proactive["cta"]]
+    ok = bool(skills_run) and not unknown and not blocked and not bad
+    trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for _, s in plan["plan"]],
+                        "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"])},
+                 accesses=ctx.accesses, calcs=out["calcs"], guards=out["guards"], usage=usage, unknown=unknown)
+    trace["reco"]["picked"] = proactive and {"offer": proactive["offer"], "rule": proactive["rule"], "why": proactive["why"]}
+    reasons = []
+    if out["guards"] and (bad or blocked or pii):
+        reasons.append("護欄觸發")
+    if not skills_run and not blocked:
+        reasons.append("未命中情境")
+    elif unknown:
+        reasons.append("有對不到的詞")
+    if risk == "高":
+        reasons.append("高風險")
+
+    reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight,
+             "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses))}
+    conv_id = None
+    total_ms = round((time.perf_counter() - t0) * 1000, 1)
+    if log:
+        rate = cfg["settings"]["governance"].get("review_sample_rate", 0)
+        conv_id = store.x(
+            "INSERT INTO conversations(session_id,at,channel,customer_id,text,reply,agents,skills,ok,risk,handoff,latency_ms,tokens,cost,guards,review_reason,review_status,simulated)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (session_id, now(), channel, cid, safe_text, json.dumps(reply, ensure_ascii=False), "、".join(agents_run), "、".join(skills_run),
+             int(ok), risk, int(handoff), usage["latency_ms"], usage["tokens"], usage["cost"], json.dumps(out["guards"], ensure_ascii=False),
+             "、".join(reasons), "", int(simulated)))
+        if not reasons and rate and conv_id % max(1, round(1 / rate)) == 0:
+            reasons.append("隨機抽檢")
+        if reasons:
+            store.x("UPDATE conversations SET review_reason=?, review_status='待審' WHERE id=?", ("、".join(reasons), conv_id))
+        store.x("INSERT INTO traces VALUES(?,?)", (conv_id, json.dumps({"trace": trace, "spans": spans, "wall_ms": total_ms}, ensure_ascii=False)))
+        store.x("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)", (session_id, cid, channel, json.dumps(session, ensure_ascii=False), now()))
+        if proactive:
+            store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "reco_shown", json.dumps({"offer": proactive["offer"], "rule": proactive["rule"]}, ensure_ascii=False)))
+        for w in unknown:
+            row = store.q("SELECT count FROM unmatched WHERE term=?", (w,))
+            if row:
+                store.x("UPDATE unmatched SET count=count+1, at=? WHERE term=?", (now(), w))
+            else:
+                store.x("INSERT INTO unmatched VALUES(?,?,?,?,?)", (w, safe_text, customer["name"], 1, now()))
+    return {"conv_id": conv_id, "session_id": session_id, "reply": reply, "trace": trace, "spans": spans,
+            "meta": {"skills": skills_run, "agents": agents_run, "risk": risk, "ok": ok, "handoff": handoff, "unknown": unknown,
+                     "tokens": usage["tokens"], "latency_ms": usage["latency_ms"], "cost": usage["cost"]}}
+
+
+def home(store, cid, channel="cust", cfg=None):
+    """首頁的個人化推薦（還沒開口問之前）。"""
+    cfg = cfg or store.snapshot()
+    bank = MockBank(cfg)
+    rec = reco.recommend(cfg, bank, cid, {}, ())
+    return {"top": rec["list"][0] if rec["list"] else None, "features": rec["features"]}
+
+
+def reply_text(res):
+    """把回覆攤平成純文字，給評測與審核用。"""
+    parts = [b["text"] for b in res["reply"]["blocks"]]
+    if res["reply"]["proactive"]:
+        parts.append(res["reply"]["proactive"]["text"])
+    return "\n".join(parts).replace("**", "")

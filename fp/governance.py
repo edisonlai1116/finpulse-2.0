@@ -1,0 +1,273 @@
+"""治理：身分與權限、變更單與覆核、版本復原、稽核。
+
+原則：
+  - 任何設定變更都是一張變更單，不能直接改正式設定
+  - 依風險分流：低風險自動生效；中風險主管覆核；高風險風控法遵覆核
+  - 四眼原則：送審人不能核准自己的變更
+  - 存檔前先驗證（運算式、樣板、禁用詞、參照的工具與情境是否存在）
+  - 每個動作都寫稽核紀錄；每個版本都留存，可復原
+"""
+import json
+import re
+
+from . import expr, reco, tools
+from .store import now
+
+
+class Forbidden(Exception):
+    pass
+
+
+class Invalid(Exception):
+    pass
+
+
+def user_of(store, uid):
+    cfg = store.snapshot()
+    u = cfg["users"].get(uid) or next(iter(cfg["users"].values()))
+    r = cfg["roles"][u["role"]]
+    return {"id": u["id"], "name": u["name"], "role": r["id"], "role_name": r["name"], "approve": r.get("approve", []), "review": bool(r.get("review"))}
+
+
+def policy(cfg, coll):
+    p = cfg["policies"].get(coll)
+    if not p:
+        raise Forbidden(f"集合 {coll} 不開放在後台維護")
+    return p
+
+
+def risk_of(cfg, coll, before, after):
+    risk = policy(cfg, coll)["risk"]
+    doc = after or before or {}
+    if coll == "skills" and "高" in ((before or {}).get("risk"), (after or {}).get("risk")):
+        risk = "高"
+    if coll == "glossary" and before is None:
+        risk = "低"
+    if coll == "settings" and doc.get("id") == "governance":
+        risk = "高"
+    return risk
+
+
+# ---------------------------------------------------------------- 驗證
+
+def _need(body, *keys):
+    for k in keys:
+        if body.get(k) in (None, "", []):
+            raise Invalid(f"缺少必要欄位「{k}」")
+
+
+def validate(cfg, coll, body):
+    if not isinstance(body, dict) or not body.get("id"):
+        raise Invalid("文件必須有 id")
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+", str(body["id"])):
+        raise Invalid("id 只能用英數字、底線與連字號")
+    try:
+        if coll == "skills":
+            _need(body, "name", "risk", "triggers", "reply")
+            if body["risk"] not in ("低", "中", "高"):
+                raise Invalid("風險必須是 低／中／高")
+            for t in body["triggers"]:
+                if t not in cfg["glossary"]:
+                    raise Invalid(f"觸發概念 {t} 不在詞庫裡")
+            for s in body.get("steps", []):
+                if s["tool"] not in tools.REGISTRY:
+                    raise Invalid(f"工具 {s['tool']} 不存在")
+                if s.get("when"):
+                    expr.validate(s["when"])
+            for it in body["reply"]:
+                if it.get("when"):
+                    expr.validate(it["when"])
+                if it.get("each"):
+                    if " in " not in it["each"]:
+                        raise Invalid("each 的寫法是「變數 in 清單」")
+                    expr.validate(it["each"].split(" in ", 1)[1])
+                for k in ("text", "action", "guard"):
+                    if it.get(k):
+                        expr.validate_template(it[k])
+                bad = [w for w in reco.banned_words(cfg) if w in (it.get("text") or "")]
+                if bad:
+                    raise Invalid("回覆樣板含禁用詞「" + "、".join(bad) + "」")
+        elif coll == "rules":
+            _need(body, "name", "offer", "when")
+            if body["offer"] not in cfg["offers"]:
+                raise Invalid(f"推薦內容 {body['offer']} 不存在")
+            for src in list((body.get("let") or {}).values()) + [body["when"]] + list((body.get("vars") or {}).values()):
+                expr.validate(src, reco.RULE_FUNCS)
+            expr.validate_template(body.get("why", ""), reco.RULE_FUNCS)
+        elif coll == "personas":
+            _need(body, "name", "when")
+            expr.validate(body["when"])
+        elif coll == "offers":
+            _need(body, "name", "cta", "copy")
+            for text in body["copy"].values():
+                expr.validate_template(text)
+            bad = reco.copy_issues(cfg, body)
+            if bad:
+                raise Invalid("文案含禁用詞「" + "、".join(bad) + "」，無法送出覆核")
+        elif coll == "guardrails":
+            _need(body, "name", "type")
+            if body["type"] == "reco_exclude":
+                expr.validate(body.get("when", ""), reco.RULE_FUNCS)
+            for p in body.get("patterns", []):
+                re.compile(p["regex"])
+        elif coll == "agents":
+            _need(body, "name", "status", "channels")
+            if body["status"] not in ("草稿", "已上架", "已下架"):
+                raise Invalid("狀態必須是 草稿／已上架／已下架")
+            for s in body.get("skills", []):
+                if s not in cfg["skills"]:
+                    raise Invalid(f"情境 {s} 不存在")
+            for t in body.get("tools", []):
+                if t not in cfg["tools"]:
+                    raise Invalid(f"工具 {t} 不存在")
+            for c in body["channels"]:
+                if c not in cfg["channels"]:
+                    raise Invalid(f"通路 {c} 不存在")
+            if body["status"] == "已上架":
+                for s in body.get("skills", []):
+                    missing = [st["tool"] for st in cfg["skills"][s].get("steps", []) if st["tool"] not in body.get("tools", [])]
+                    if missing:
+                        raise Invalid(f"情境「{cfg['skills'][s]['name']}」需要工具 {'、'.join(missing)}，但尚未授權給這個 Agent")
+        elif coll == "campaigns":
+            _need(body, "name", "card", "start", "end")
+            for k in ("start", "end"):
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(body[k])):
+                    raise Invalid("日期格式必須是 YYYY-MM-DD")
+            if body["start"] > body["end"]:
+                raise Invalid("截止日不能早於開始日")
+            if body["card"] not in cfg["products"]:
+                raise Invalid(f"卡片 {body['card']} 不存在")
+            if not isinstance(body.get("rate"), (int, float)) or body["rate"] < 0:
+                raise Invalid("回饋率必須是不小於 0 的數字")
+        elif coll == "products":
+            _need(body, "name")
+            for k in ("domestic", "overseas", "online", "fee"):
+                if not isinstance(body.get(k), (int, float)) or body[k] < 0:
+                    raise Invalid(f"「{k}」必須是不小於 0 的數字")
+        elif coll == "glossary":
+            _need(body, "name", "kind", "synonyms")
+        elif coll == "tests":
+            _need(body, "customer", "turns")
+    except expr.ExprError as e:
+        raise Invalid(str(e))
+    except re.error as e:
+        raise Invalid(f"正規表示式錯誤：{e}")
+    return True
+
+
+# ---------------------------------------------------------------- 變更單
+
+def _short(v):
+    s = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
+    return s if len(s) <= 46 else s[:44] + "…"
+
+
+def describe(cfg, coll, before, after):
+    pname = cfg["policies"][coll]["name"]
+    name = (after or before or {}).get("name") or (after or before or {}).get("id")
+    if before is None:
+        return f"新增{pname}「{name}」", ""
+    if after is None:
+        return f"刪除{pname}「{name}」", ""
+    diffs = [f"{k}：{_short(before.get(k))} → {_short(after.get(k))}" for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)]
+    return f"修改{pname}「{name}」", "；".join(diffs)
+
+
+def submit(store, user, coll, doc_id, body, op="update", note=""):
+    cfg = store.snapshot()
+    pol = policy(cfg, coll)
+    if user["role"] not in pol["editors"]:
+        raise Forbidden(f"{user['role_name']}沒有修改「{pol['name']}」的權限")
+    before = cfg.get(coll, {}).get(doc_id)
+    if op == "delete":
+        if before is None:
+            raise Invalid("要刪除的文件不存在")
+        after = None
+    else:
+        body = dict(body, id=doc_id)
+        validate(cfg, coll, body)
+        after = body
+        if before == after:
+            raise Invalid("內容沒有變更")
+    risk = risk_of(cfg, coll, before, after)
+    title, detail = describe(cfg, coll, before, after)
+    status = "已生效" if risk == "低" else "待覆核"
+    cid = store.x("INSERT INTO changes(coll,doc_id,op,before,after,risk,title,detail,by,at,status,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (coll, doc_id, "delete" if after is None else ("create" if before is None else "update"),
+                   json.dumps(before, ensure_ascii=False), json.dumps(after, ensure_ascii=False), risk, title, detail, user["id"], now(), status, note))
+    if risk == "低":
+        _apply(store, user, coll, doc_id, after, f"變更單 #{cid}（低風險自動生效）")
+        store.audit(user, "變更生效（自動覆核）", title, detail)
+    else:
+        store.audit(user, "送出覆核", title, detail)
+    return get_change(store, cid)
+
+
+def _apply(store, user, coll, doc_id, after, note):
+    if after is None:
+        store.delete(coll, doc_id)
+    else:
+        store.put(coll, doc_id, after, user["name"], note)
+
+
+def get_change(store, cid):
+    rows = store.q("SELECT * FROM changes WHERE id=?", (cid,))
+    if not rows:
+        raise Invalid("變更單不存在")
+    return _load(store, rows[0])
+
+
+def _load(store, r):
+    r["before"], r["after"] = json.loads(r["before"]), json.loads(r["after"])
+    users = store.snapshot()["users"]
+    r["by_name"] = users.get(r["by"], {}).get("name", r["by"])
+    r["decided_by_name"] = users.get(r["decided_by"] or "", {}).get("name", r["decided_by"] or "")
+    return r
+
+
+def list_changes(store):
+    return [_load(store, r) for r in store.q("SELECT * FROM changes ORDER BY id DESC LIMIT 200")]
+
+
+def decide(store, user, cid, approve, note=""):
+    ch = get_change(store, cid)
+    if ch["status"] != "待覆核":
+        raise Invalid("這張變更單已經處理過了")
+    if ch["risk"] not in user["approve"]:
+        need = "風控法遵" if ch["risk"] == "高" else "主管"
+        raise Forbidden(f"{ch['risk']}風險變更需要{need}核准，{user['role_name']}沒有這個權限")
+    cfg = store.snapshot()
+    if cfg["settings"]["governance"].get("four_eyes", True) and ch["by"] == user["id"]:
+        raise Forbidden("送審人不能核准自己的變更（四眼原則）")
+    if approve:
+        current = cfg.get(ch["coll"], {}).get(ch["doc_id"])
+        if current != ch["before"]:
+            raise Invalid("這份設定在送審後已被其他變更修改，請退回後重新送審")
+        if ch["after"] is not None:
+            try:
+                validate(cfg, ch["coll"], ch["after"])
+            except Invalid as e:
+                raise Invalid(f"核准前驗證未通過：{e}")
+        _apply(store, user, ch["coll"], ch["doc_id"], ch["after"], f"變更單 #{cid}，{user['name']}核准")
+    store.x("UPDATE changes SET status=?, decided_by=?, decided_at=?, note=? WHERE id=?",
+            ("已核准" if approve else "已退回", user["id"], now(), note or ch.get("note") or "", cid))
+    store.audit(user, "核准變更" if approve else "退回變更", ch["title"], ch["detail"])
+    return get_change(store, cid)
+
+
+def rollback(store, user, coll, doc_id, version):
+    v = next((x for x in store.versions(coll, doc_id) if x["version"] == int(version)), None)
+    if not v:
+        raise Invalid("找不到這個版本")
+    return submit(store, user, coll, doc_id, v["body"], note=f"復原至 v{version}")
+
+
+def candidate_cfg(store, ch):
+    """把一張變更單套在設定副本上（不寫入），給影響評估用。"""
+    cfg = {k: dict(v) for k, v in store.snapshot().items()}
+    cfg.setdefault(ch["coll"], {})
+    if ch["after"] is None:
+        cfg[ch["coll"]].pop(ch["doc_id"], None)
+    else:
+        cfg[ch["coll"]][ch["doc_id"]] = ch["after"]
+    return cfg
