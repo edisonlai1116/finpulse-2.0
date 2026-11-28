@@ -10,9 +10,11 @@ const D = {};
 let renderSeq = 0;
 
 async function api(method, path, body) {
-  const r = await fetch(path, {method, headers: {'Content-Type': 'application/json', 'X-User': S.uid}, body: body === undefined ? undefined : JSON.stringify(body)});
+  const r = await fetch(path, {method, headers: {'Content-Type': 'application/json', 'X-User': S.uid, 'X-FP-Request': '1'}, body: body === undefined ? undefined : JSON.stringify(body)});
   const j = await r.json().catch(() => ({error: '伺服器沒有回應'}));
   if (r.status === 401 && j.login) { location.href = '/login'; throw new Error('請先輸入存取密碼'); }
+  if (r.status === 401 && j.auth && !path.startsWith('/api/auth/')) { authWall(j.auth === 'accounts' ? 'login' : 'sso', j.error); throw new Error(j.error); }
+  if (r.status === 403 && j.must_change && !path.startsWith('/api/auth/')) { authWall('change'); throw new Error(j.error); }
   if (!r.ok) throw new Error(j.error || ('錯誤 ' + r.status));
   return j;
 }
@@ -21,7 +23,35 @@ async function guard(fn) { try { return await fn(); } catch (e) { toast(e.messag
 async function need(...colls) { await Promise.all(colls.map(async c => { D[c] = (await api('GET', '/api/cfg/' + c)).items; })); }
 const byId = (coll, id) => (D[coll] || []).find(x => x.id === id);
 const skillNames = s => (s || '').split('、').filter(Boolean).map(i => byId('skills', i)?.name || i).join('、');
-const me = () => S.boot.users.find(u => u.id === S.uid);
+const me = () => S.boot.user || S.boot.users.find(u => u.id === S.uid);
+const demoMode = () => !S.boot || !S.boot.auth || S.boot.auth.mode === 'demo';
+/* ---- 登入畫面（帳號密碼模式才會出現）---- */
+function authWall(kind, msg) {
+  const w = $('authwall'); S.walled = kind; $('drawer').classList.remove('on');
+  const box = body => `<form class="awbox" onsubmit="return false"><h1>Fin<em>Pulse</em> Agent Platform</h1>${body}<div id="aw_e" class="awe">${esc(msg && kind !== 'login' ? msg : '')}</div></form>`;
+  if (kind === 'login') w.innerHTML = box(`<p>請用您的帳號登入</p><label>帳號</label><input type="text" id="aw_u" autocomplete="username" autocapitalize="off" spellcheck="false">
+    <label>密碼</label><input type="password" id="aw_p" autocomplete="current-password"><button class="b g" onclick="A.login()">登入</button>
+    <small>連續輸入錯誤會暫時鎖定帳號。忘記密碼請洽系統管理員發臨時密碼。</small>`);
+  else if (kind === 'change') w.innerHTML = box(`<p>${S.pwOptional ? '變更密碼' : '為了安全，請先設定新的密碼（臨時密碼或已到期的密碼不能繼續使用）'}</p><label>目前的密碼</label><input type="password" id="aw_o" autocomplete="current-password">
+    <label>新密碼</label><input type="password" id="aw_n" autocomplete="new-password"><label>再輸入一次新密碼</label><input type="password" id="aw_n2" autocomplete="new-password">
+    <button class="b g" onclick="A.pwChange()">變更密碼</button>${S.pwOptional ? '<button class="b l" type="button" onclick="A.wallOff()">取消</button>' : '<button class="b l" type="button" onclick="A.logout()">登出</button>'}
+    <small>${esc(S.pwHint || '至少 12 個字元，包含大寫、小寫、數字、符號其中三種；不可包含自己的帳號或姓名，也不可重複最近用過的密碼。')}</small>`);
+  else w.innerHTML = box(`<p>這個環境使用行內單一登入</p><small>${esc(msg || '')}</small>`);
+  w.classList.add('on'); const f = w.querySelector('input'); if (f) f.focus();
+  w.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); kind === 'login' ? A.login() : kind === 'change' && A.pwChange(); } };
+}
+function topBar() {
+  const demo = demoMode(), u = S.boot.user;
+  $('userLb').style.display = $('user').style.display = demo ? '' : 'none';
+  $('whoName').style.display = $('btnOut').style.display = demo ? 'none' : '';
+  $('btnPw').style.display = S.boot.auth.mode === 'accounts' ? '' : 'none';
+  $('whoName').innerHTML = demo ? '' : `<b>${esc(u.name)}</b>｜${esc(u.role_name)}`;
+  if (demo) { $('user').innerHTML = S.boot.users.filter(x => x.enabled !== false).map(x => `<option value="${x.id}">${esc(x.name)}｜${esc(x.role_name)}</option>`).join(''); $('user').value = S.uid; }
+  else S.uid = u.id;
+  document.querySelector('.top .tbtn.g').style.display = demo ? '' : 'none';
+  document.querySelector('.top .env').textContent = demo ? 'PoC・只使用模擬資料' : 'PoC・模擬資料・' + S.boot.auth.mode_name;
+}
+async function boot() { S.boot = await api('GET', '/api/bootstrap'); topBar(); $('authwall').classList.remove('on'); S.walled = null; }
 const riskTag = r => `<span class="tag ${r === '高' ? 'bad' : r === '中' ? 'g' : 'ok'}">${r}</span>`;
 const stTag = s => `<span class="tag ${/已發布|已核准|已上架|已生效|合格$/.test(s) && s !== '不合格' ? 'ok' : /覆核|草稿|待審/.test(s) ? 'g' : /退回|不合格|下架/.test(s) ? 'bad' : ''}">${esc(s)}</span>`;
 const head = (t, p, r) => `<div class="pt"><div><h1>${t}</h1><p>${p}</p></div><div class="sp"></div>${r || ''}</div>`;
@@ -122,7 +152,7 @@ function genHtml(u) {
 const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'],
   ['語意層', 'sem', '詞庫・本體・字典'], ['語意層', 'graph', '知識圖譜'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
-  ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '權限'], ['治理', 'audit', '稽核紀錄'],
+  ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '帳號與權限'], ['治理', 'audit', '稽核紀錄'],
   ['品質', 'evals', '評測題庫'], ['品質', 'logs', '對話與追蹤']];
 // ---------- 知識圖譜：力導向版面（節點互斥、關係像彈簧拉近），以及拖曳、縮放、平移
 const KGR = {customer: 32, card: 28, campaign: 27, offer: 24, tier: 23, segment: 23, region: 22, category: 22, note: 25};
@@ -258,7 +288,7 @@ async function collPage(o) {
   const canEdit = pol.editors.includes(me().role);
   const spec = (o.spec || SPECS[o.coll]).concat(o.extraSpec ? o.extraSpec(doc) : []);
   SPECS['_' + o.coll] = spec; SPECS['_blank_' + o.coll] = o.blank || {};
-  return head(o.title, o.desc, `<span class="mut sm">變更風險 ${riskTag(pol.risk)}</span><button class="b g" onclick="A.sel('${o.coll}','__new')">＋ 新增</button>`)
+  return (o.bare ? '' : head(o.title, o.desc, `<span class="mut sm">變更風險 ${riskTag(pol.risk)}</span><button class="b g" onclick="A.sel('${o.coll}','__new')">＋ 新增</button>`))
     + (o.top ? o.top(items) : '') + (!isNew && !doc.id ? '<div class="card dt"><div class="mut">沒有符合的項目。</div></div>' : '')
     + `<div class="two${o.wide ? ' w' : ''}"><div class="card"><table><tr>${o.cols.map(c => `<th>${c[0]}</th>`).join('')}</tr>${items.map(x => `<tr class="c${!isNew && x.id === doc.id ? ' sel' : ''}" onclick="A.sel('${o.coll}','${x.id}')">${o.cols.map(c => `<td>${c[1](x)}</td>`).join('')}</tr>`).join('')}</table></div>
     <div class="card dt"><div class="h2">${isNew ? '新增' : esc(doc.name || doc.title || doc.id)}${isNew ? '' : `<span class="r"><button class="b l s" onclick="A.versions('${o.coll}','${doc.id}')">版本紀錄</button></span>`}</div>
@@ -366,7 +396,7 @@ const P = {
   },
   async dash() {
     const m = D.metrics, ev = m.last_eval;
-    return head('總覽與監控', '營運指標全部由對話、事件與覆核紀錄即時算出', `<button class="b l" onclick="A.simulate()">產生 60 則模擬流量</button><button class="b l" onclick="A.exportCfg()">匯出設定（JSON）</button><button class="b l" onclick="A.pkg()">下載公司電腦版</button>`)
+    return head('總覽與監控', '營運指標全部由對話、事件與覆核紀錄即時算出', `${demoMode() ? '<button class="b l" onclick="A.simulate()">產生 60 則模擬流量</button>' : ''}<button class="b l" onclick="A.exportCfg()">匯出設定（JSON）</button><button class="b l" onclick="A.pkg()">下載公司電腦版</button>`)
       + `<div class="grid" style="grid-template-columns:repeat(6,1fr)">
         <div class="card kpi"><b>${m.conversations}</b><span>對話數</span><i>${m.simulated ? '其中模擬 ' + m.simulated : ''}</i></div>
         <div class="card kpi"><b>${m.answer_rate}%</b><span>答得出來</span><i>未命中 ${m.fallback_rate}%</i></div>
@@ -773,17 +803,57 @@ const P = {
   },
 
   async roles() {
-    await need('roles', 'users', 'policies', 'channels');
-    return head('權限', '誰可以改什麼、誰可以核准什麼。PoC 以右上角切換身分模擬登入；正式環境接行內單一登入')
-      + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">角色與使用者</div></div><table><tr><th>角色</th><th>職責</th><th>可核准</th><th>審核回覆</th><th>使用者</th></tr>${D.roles.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="mut sm">${esc(r.desc)}</td><td>${(r.approve || []).map(riskTag).join(' ') || '<span class="mut">—</span>'}</td><td>${r.review ? '<span class="tag ok">可</span>' : '<span class="mut">—</span>'}</td><td>${D.users.filter(u => u.role === r.id).map(u => esc(u.name)).join('、')}</td></tr>`).join('')}</table></div>
+    await need('roles', 'users', 'policies', 'channels', 'settings');
+    const acc = await api('GET', '/api/accounts'), tab = S.tab.acc || 'acc', admin = !!me().admin, real = acc.mode === 'accounts';
+    S.tab.accPol = acc.policy; D.users.forEach(u => { if (u.enabled === undefined) u.enabled = true; if (u.dept === undefined) u.dept = ''; });
+    const modeTxt = {demo: '右上角自由切換身分，不用密碼。給展示與教育訓練用，不能放真實資料。', accounts: '每人一組帳號密碼；密碼只存雜湊、連續錯誤會鎖定、閒置自動登出、定期更換。', sso: `由行內的單一登入閘道驗證後帶入員工代號（標頭 ${esc(acc.sso.header)}），平台不保存密碼。部署時指定。`};
+    const top = `<div class="card dt"><div class="h2">登入方式<small>同一套角色與權限，只差「怎麼確認你是誰」</small></div>
+      <div class="grid" style="grid-template-columns:repeat(3,1fr)">${Object.entries(acc.modes).map(([k, v]) => `<div class="mode${k === acc.mode ? ' on' : ''}"><b>${esc(v)}${k === acc.mode ? '<span class="tag ok">目前</span>' : ''}</b><span>${modeTxt[k]}</span></div>`).join('')}</div>
+      ${acc.pinned ? '<div class="note b">登入方式已由部署設定指定，不能在畫面上切換。</div>' : admin ? `<div class="syn">${acc.mode === 'demo' ? '<button class="b" onclick="A.modeAsk()">切換為帳號密碼登入</button>' : '<button class="b l" onclick="A.modeSet(\'demo\')">切回示範模式</button>'}<span class="mut sm">切換會寫入稽核紀錄</span></div>` : `<div class="note b">切換登入方式需要系統管理員${acc.mode === 'demo' ? '（示範模式可在右上角切換成「林管理員」）' : ''}。</div>`}</div>`;
+    const seg = `<div class="seg2" style="max-width:520px;margin-bottom:10px">${[['acc', '帳號'], ['pol', '密碼與登入政策'], ['role', '角色與變更政策']].map(([k, v]) => `<button class="${tab === k ? 'on' : ''}" onclick="A.accTab('${k}')">${v}</button>`).join('')}</div>`;
+    const pw = a => !a.has_password ? '<span class="mut">未設定</span>' : a.must_change ? '<span class="tag g">臨時，須變更</span>' : a.password_expired ? '<span class="tag bad">已到期</span>' : `<span class="mut">${a.password_days ? a.password_days + ' 天前設定' : '今天設定'}</span>`;
+    let body;
+    if (tab === 'acc') {
+      const st = Object.fromEntries(acc.items.map(a => [a.id, a]));
+      body = await collPage({coll: 'users', needs: ['roles'], title: '', desc: '', del: true, wide: true, bare: true,
+        spec: [['name', '姓名', 'text'], ['role', '角色', 'select', () => D.roles.map(r => [r.id, r.name])], ['dept', '單位', 'text'], ['enabled', '狀態', 'bool', '啟用（取消勾選＝停用，立刻不能登入）']],
+        blank: {name: '', role: 'pm', dept: '', enabled: true},
+        cols: [['帳號', u => `<b>${esc(u.name)}</b><div class="mut sm">${u.id}${u.dept ? '・' + esc(u.dept) : ''}</div>`], ['角色', u => esc(byId('roles', u.role)?.name || u.role)],
+          ['狀態', u => u.enabled === false ? '<span class="tag bad">停用</span>' : (st[u.id] || {}).locked_minutes ? `<span class="tag bad">鎖定 ${st[u.id].locked_minutes} 分</span>` : '<span class="tag ok">啟用</span>'],
+          ['密碼', u => st[u.id] ? pw(st[u.id]) : '<span class="mut">—</span>'], ['最近登入', u => st[u.id] && st[u.id].last_login ? `<span class="sm">${st[u.id].last_login.slice(5)}</span>${st[u.id].sessions ? ' <span class="tag ok">線上</span>' : ''}` : '<span class="mut">—</span>']],
+        note: '新增、停用、調整角色屬高風險：系統管理員送出，風控法遵核准後才生效（管理員自己不能核准）。至少保留一位啟用中的系統管理員。',
+        bottom: (items, doc) => !doc.id || !st[doc.id] ? '' : `<div class="card dt"><div class="h2">${esc(doc.name)} 的登入管理<small>${real ? '立即生效，並寫入稽核紀錄' : '帳號密碼登入時才用得到'}</small></div>
+          ${admin && real ? `<div class="syn"><button class="b" onclick="A.accAct('${doc.id}','temp')"${doc.id === me().id ? ' disabled title="自己的密碼請用右上角「變更密碼」"' : ''}>發臨時密碼</button><button class="b l" onclick="A.accAct('${doc.id}','unlock')"${st[doc.id].locked_minutes ? '' : ' disabled'}>解除鎖定</button><button class="b l" onclick="A.accAct('${doc.id}','revoke')"${st[doc.id].sessions ? '' : ' disabled'}>強制登出</button></div>` : `<div class="note b">${real ? '發臨時密碼、解除鎖定、強制登出需要系統管理員。' : '目前是示範模式，沒有密碼可以管理。切換為帳號密碼登入後，這裡可以發臨時密碼、解除鎖定、強制登出。'}</div>`}</div>`});
+    } else if (tab === 'pol') {
+      const canPol = admin;
+      body = `<div class="card dt"><div class="h2">密碼與登入政策<small>帳號密碼登入時套用；變更屬高風險，風控法遵核准後生效</small></div>
+        ${Object.keys(acc.policy).map(k => `<div class="fr polr"><label>${esc(acc.labels[k])}</label><div><input type="number" id="pol_${k}" min="${acc.limits[k][0]}" max="${acc.limits[k][1]}" value="${acc.policy[k]}"${canPol ? '' : ' disabled'}></div><span class="mut sm">可設 ${acc.limits[k][0]}～${acc.limits[k][1]}</span></div>`).join('')}
+        ${canPol ? '<div class="syn"><button class="b" onclick="A.polSave()">送出覆核</button></div>' : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改。可修改的角色：系統管理員</div>`}</div>
+        <div class="card dt"><div class="h2">平台怎麼保護登入</div><table class="kgp">
+          <tr><td>密碼保存</td><td>只存 PBKDF2-HMAC-SHA256 雜湊（每人一把鹽、60 萬次運算），資料庫、設定匯出、稽核紀錄都看不到密碼</td></tr>
+          <tr><td>登入狀態</td><td>代碼只放在瀏覽器的 HttpOnly Cookie（程式讀不到、不跨站送出），伺服器只存代碼的雜湊；可由管理員強制登出</td></tr>
+          <tr><td>猜密碼</td><td>帳號連續錯誤即鎖定；同一來源短時間大量失敗也會暫停；錯誤訊息不透露帳號是否存在</td></tr>
+          <tr><td>跨站攻擊</td><td>非本站來源的寫入請求一律拒絕；頁面不允許被別的網站內嵌，只載入本站的程式</td></tr>
+          <tr><td>稽核簽章</td><td>${acc.audit_signed ? '<span class="tag ok">已啟用</span> 稽核紀錄以伺服器金鑰簽章' : '<span class="tag g">未設定</span> 可在部署時設定 FP_AUDIT_KEY，稽核紀錄改以金鑰簽章，只拿到資料庫的人也無法重算'}</td></tr>
+          <tr><td>單一登入</td><td>部署時設定 FP_AUTH=sso：只接受受信任代理（${esc(acc.sso.proxies)}）帶入的 ${esc(acc.sso.header)} 標頭</td></tr></table>
+          <div class="note">這些是程式已經做到並有自動化測試的項目。正式上線前仍需要行內的弱點掃描、滲透測試與原始碼檢測，這個雛形沒有做過。</div></div>`;
+    } else body = `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">角色</div></div><table><tr><th>角色</th><th>職責</th><th>可核准</th><th>審核回覆</th><th>使用者</th></tr>${D.roles.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="mut sm">${esc(r.desc)}</td><td>${(r.approve || []).map(riskTag).join(' ') || '<span class="mut">—</span>'}</td><td>${r.review ? '<span class="tag ok">可</span>' : '<span class="mut">—</span>'}</td><td>${D.users.filter(u => u.role === r.id).map(u => esc(u.name)).join('、')}</td></tr>`).join('')}</table></div>
       <div class="card"><div class="dt"><div class="h2">各類設定的變更政策</div></div><table><tr><th>設定</th><th>變更風險</th><th>誰可以改</th><th>誰核准</th></tr>${D.policies.map(p => `<tr><td><b>${esc(p.name)}</b></td><td>${riskTag(p.risk)}</td><td>${p.editors.map(e => esc(byId('roles', e)?.name || e)).join('、')}</td><td class="mut">${p.risk === '低' ? '自動生效，留紀錄' : p.risk === '中' ? '主管' : '風控法遵'}</td></tr>`).join('')}</table></div></div>
       <div class="card"><div class="dt"><div class="h2">通路<small>Agent 上架時要指定開放哪些通路</small></div></div><table><tr><th>通路</th><th>對象</th><th>狀態</th><th>顯示客戶重點</th></tr>${D.channels.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.audience)}</td><td>${esc(c.status)}</td><td>${c.show_insight ? '是' : '否'}</td></tr>`).join('')}</table></div>`;
+    return head('帳號與權限', '誰可以登入、誰可以改什麼、誰可以核准什麼。帳號異動與政策調整都走覆核，並留下稽核紀錄', tab === 'acc' ? `<span class="mut sm">變更風險 ${riskTag('高')}</span><button class="b g" onclick="A.sel('users','__new')">＋ 新增帳號</button>` : '') + top + seg + body;
   },
 
   async audit() {
-    const items = (await api('GET', '/api/audit')).items;
-    return head('稽核紀錄', '誰在什麼時候做了什麼。只能新增，不能修改或刪除')
-      + `<div class="card"><table><tr><th>時間</th><th>人員</th><th>角色</th><th>動作</th><th>對象</th><th>內容</th></tr>${items.map(a => `<tr><td class="mut" style="white-space:nowrap">${a.at.slice(5, 19)}</td><td><b>${esc(a.who)}</b></td><td>${esc(a.role)}</td><td>${esc(a.action)}</td><td>${esc(a.target)}</td><td class="mut sm">${esc(a.detail)}</td></tr>`).join('') || '<tr><td colspan="6" class="mut">尚無紀錄</td></tr>'}</table></div>`;
+    const q = S.tab.aud || {}, qs = Object.entries(q).filter(([, v]) => v).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+    const r = await api('GET', '/api/audit' + (qs ? '?' + qs : '')), items = r.items, v = S.tab.audV;
+    return head('稽核紀錄', '誰在什麼時候做了什麼。只能新增；每一筆都帶著上一筆的指紋，中間被改、被刪都驗得出來', `<button class="b l" onclick="A.auditVerify()">驗證完整性</button><button class="b g" onclick="A.auditExport('${qs}')">匯出 CSV</button>`)
+      + (v ? `<div class="note ${v.ok ? 'b' : 'r'}" id="audv">${v.ok ? `✓ ${v.at} 驗證：${v.count} 筆紀錄的指紋鏈完整，沒有被修改、刪除或插入。` : `✗ ${v.at} 驗證：第 ${v.broken_at} 筆開始對不起來——${esc(v.reason)}。`}最後一筆指紋 <code title="${esc(v.head)}">${esc((v.head || '').slice(0, 16))}…</code>${v.signed ? '（已用伺服器金鑰簽章）' : '（未設定簽章金鑰）'}</div>` : '')
+      + `<div class="card dt"><div class="kv2"><input type="text" placeholder="人員" value="${esc(q.who || '')}" onchange="A.auditQ('who',this.value)" style="width:120px">
+        <select class="f" onchange="A.auditQ('action',this.value)" style="width:170px"><option value="">全部動作</option>${r.actions.map(a => `<option${q.action === a ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select>
+        <input type="text" placeholder="對象或內容" value="${esc(q.q || '')}" onchange="A.auditQ('q',this.value)" style="width:170px">
+        <input type="date" value="${esc(q.since || '')}" onchange="A.auditQ('since',this.value)" title="起日"><input type="date" value="${esc(q.until || '')}" onchange="A.auditQ('until',this.value)" title="迄日">
+        <span class="mut sm">顯示 ${items.length} 筆／共 ${r.total} 筆${items.length >= 300 ? '（畫面最多 300 筆，完整內容請匯出）' : ''}</span></div></div>`
+      + `<div class="card"><table><tr><th>編號</th><th>時間</th><th>人員</th><th>角色</th><th>動作</th><th>對象</th><th>內容</th></tr>${items.map(a => `<tr><td class="mut">${a.id}</td><td class="mut" style="white-space:nowrap">${a.at.slice(5, 19)}</td><td><b>${esc(a.who)}</b></td><td>${esc(a.role)}</td><td>${esc(a.action)}</td><td>${esc(a.target)}</td><td class="mut sm">${esc(a.detail)}</td></tr>`).join('') || '<tr><td colspan="7" class="mut">沒有符合的紀錄</td></tr>'}</table></div>`;
   },
 
   async evals() {
@@ -838,6 +908,36 @@ const A = {
   view(v) { S.view = v; $('drawer').classList.remove('on'); guard(render); },
   open(p) { S.page = p; S.view = 'back'; $('drawer').classList.remove('on'); guard(render); },
   user(id) { S.uid = id; guard(async () => { S.boot = await api('GET', '/api/bootstrap'); await render(); }); },
+  async login() { const e = $('aw_e'); e.textContent = ''; try { await api('POST', '/api/auth/login', {user: $('aw_u').value, password: $('aw_p').value}); } catch (x) { e.textContent = x.message; $('aw_p').value = ''; return; }
+    try { await boot(); await render(); } catch (x) { /* 需要先改密碼時，畫面已換成變更密碼 */ } },
+  async logout() { try { await api('POST', '/api/auth/logout', {}); } catch (x) { /* 已經登出也沒關係 */ } S.sid = null; S.msgs = []; S.trace = null; S.pwOptional = false; authWall('login'); },
+  pwDialog() { S.pwOptional = true; authWall('change'); },
+  wallOff() { S.pwOptional = false; S.walled = null; $('authwall').classList.remove('on'); },
+  async pwChange() { const e = $('aw_e'); e.textContent = ''; if ($('aw_n').value !== $('aw_n2').value) { e.textContent = '兩次輸入的新密碼不一樣'; return; }
+    try { await api('POST', '/api/auth/password', {old: $('aw_o').value, new: $('aw_n').value}); } catch (x) { e.textContent = x.message; return; }
+    S.pwOptional = false; toast('✓ 密碼已變更'); try { await boot(); await render(); } catch (x) { /* 交給登入畫面 */ } },
+  accTab(v) { S.tab.acc = v; guard(renderBack); },
+  modeAsk() { const pol = S.tab.accPol || {}; drawer(closeBtn('切換為帳號密碼登入') + `<div class="g"><b>切換之後會發生什麼</b>右上角不能再切換身分，每個人要用自己的帳號密碼登入；示範用的功能（示範腳本、重置、產生模擬流量、調整示意客戶）會關閉。</div>
+    <div class="g"><b>先替自己設定密碼</b>切換後您會直接以「${esc(me().name)}」登入；其他同仁由您在帳號清單發臨時密碼，第一次登入時必須改掉。</div>
+    <div class="fr"><label>新密碼</label><div><input type="password" id="md_p" autocomplete="new-password"></div></div><div class="fr"><label>再輸入一次</label><div><input type="password" id="md_p2" autocomplete="new-password"></div></div>
+    <div class="note">至少 ${pol.min_len || 12} 個字元，大寫、小寫、數字、符號至少 ${pol.classes || 3} 種，不可包含自己的帳號或姓名。</div>
+    <div class="syn"><button class="b" onclick="A.modeSet('accounts')">確定切換</button></div>`); },
+  async modeSet(m) { await guard(async () => { const body = {mode: m};
+    if (m === 'accounts') { if ($('md_p').value !== $('md_p2').value) throw new Error('兩次輸入的密碼不一樣'); body.password = $('md_p').value; }
+    else if (!confirm('切回示範模式後，任何人都能在右上角切換身分、不用密碼。確定嗎？')) return;
+    await api('POST', '/api/security/mode', body); $('drawer').classList.remove('on'); await boot(); toast(m === 'accounts' ? '✓ 已改為帳號密碼登入' : '已切回示範模式', m === 'accounts' ? '' : 'w'); await render(); }); },
+  async accAct(id, act) { await guard(async () => { if (act === 'temp' && !confirm('發臨時密碼會讓這個帳號原本的密碼失效，並登出它所有裝置。確定嗎？')) return;
+    const r = await api('POST', `/api/accounts/${id}/${act}`, {});
+    if (act === 'temp') drawer(closeBtn('臨時密碼') + `<div class="g"><b>請當面或以行內安全管道交給本人</b>這組密碼只顯示這一次，關閉後無法再查；本人第一次登入時系統會要求改掉。</div><div class="tmpw" id="tmpw">${esc(r.password)}</div><div class="note">平台不會寄出密碼，也不會寫進稽核紀錄；稽核只記「誰在何時替誰發了臨時密碼」。</div>`);
+    else toast(act === 'unlock' ? '✓ 已解除鎖定' : '✓ 已登出該帳號所有裝置');
+    await renderBack(); }); },
+  async polSave() { await guard(async () => { const cur = byId('settings', 'security') || {id: 'security'}, body = Object.assign({}, cur);
+    Object.keys(S.tab.accPol || {}).forEach(k => { const el = $('pol_' + k); if (el) body[k] = parseInt(el.value, 10); });
+    const ch = await api('PUT', '/api/cfg/settings/security', {body}); toast(`已送出覆核（#${ch.id}），風控法遵核准後生效`, 'w'); await renderBack(); }); },
+  auditQ(k, v) { S.tab.aud = Object.assign({}, S.tab.aud, {[k]: v}); guard(renderBack); },
+  async auditExport(qs) { await guard(async () => { const r = await fetch('/api/audit/export' + (qs ? '?' + qs : ''), {headers: {'X-User': S.uid, 'X-FP-Request': '1'}}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '匯出失敗');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get('Content-Disposition') || '').replace(/.*filename="([^"]+)".*/, '$1') || 'audit.csv'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('✓ 已匯出；這次匯出也記在稽核紀錄'); await renderBack(); }); },
+  async auditVerify() { await guard(async () => { S.tab.audV = await api('GET', '/api/audit/verify'); S.tab.audV.at = new Date().toLocaleTimeString('zh-TW', {hour12: false}); toast(S.tab.audV.ok ? '✓ 稽核紀錄完整，沒有被改動' : '✗ 稽核紀錄不完整', S.tab.audV.ok ? '' : 'r'); await renderBack(); }); },
   cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; if (/^S?\d{1,7}$/.test(id)) id = 'S' + id.replace('S', '').padStart(7, '0');  // 「42」「S42」都當成 S0000042
     const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
     render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S0000001 到 S' + String(S.boot.population).padStart(7, '0') + '）', 'r'); await render(); }); },
@@ -972,7 +1072,7 @@ const A = {
   async exportCfg() { await guard(async () => { const c = await api('GET', '/api/export'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], {type: 'application/json'})); a.download = 'finpulse-config.json'; a.click(); toast('已匯出全部設定（不含客戶資料）'); }); },
   async reset() { if (!confirm('確定要重置？所有對話、變更與稽核紀錄都會清空，設定回到初始狀態。')) return; await guard(async () => { await api('POST', '/api/reset', {confirm: 'RESET'}); S.sid = null; S.msgs = []; S.trace = null; S.sel = {}; S.draft = {}; S.boot = await api('GET', '/api/bootstrap'); $('drawer').classList.remove('on'); toast('已重置為初始示範資料'); await render(); }); },
   /* ===== 示範腳本：每一段按「執行」就自動切換身分與客戶、實際發問、實際操作 ===== */
-  guide() { const d = $('drawer'); if (d.classList.contains('on') && d.dataset.k === 'guide') { d.classList.remove('on'); d.dataset.k = ''; return; } d.dataset.k = 'guide'; if ($('demobar')) $('demobar').className = '';  // 腳本清單打開時收起下方的示範列，才不會擋到按鈕
+  guide() { if (!demoMode()) { toast('示範腳本只在示範模式提供', 'w'); return; } const d = $('drawer'); if (d.classList.contains('on') && d.dataset.k === 'guide') { d.classList.remove('on'); d.dataset.k = ''; return; } d.dataset.k = 'guide'; if ($('demobar')) $('demobar').className = '';  // 腳本清單打開時收起下方的示範列，才不會擋到按鈕
     drawer(closeBtn('示範腳本') + `<div class="mut sm" style="margin-bottom:8px">每一段按「▶ 執行」，平台會自己切換客戶與身分、實際發問、實際操作，畫面下方會說明現在在做什麼。全部是模擬資料，示範完可按最下面的「重置」。</div>` +
       DEMOS.map((s, i) => `<div class="g dm"><b>${i + 1}　${s.t}</b><span>${s.d}</span><button class="b g s" onclick="A.demo(${i})">▶ 執行</button></div>`).join('') +
       `<button class="b bad" onclick="A.reset()">重置所有示範資料</button>`); },
@@ -985,9 +1085,7 @@ const A = {
 };
 (async function start() {
   try {
-    S.boot = await api('GET', '/api/bootstrap');
-    $('user').innerHTML = S.boot.users.map(u => `<option value="${u.id}">${u.name}｜${u.role_name}</option>`).join('');
-    $('user').value = S.uid;
+    await boot();
     await render();
-  } catch (e) { document.body.innerHTML = `<div style="padding:40px;font-size:16px">無法連上伺服器：${esc(e.message)}<br>請確認已執行 <code>python server.py</code></div>`; }
+  } catch (e) { if (S.walled) return; document.body.innerHTML = `<div style="padding:40px;font-size:16px">無法連上伺服器：${esc(e.message)}<br>請確認已執行 <code>python server.py</code></div>`; }
 })();

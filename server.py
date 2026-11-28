@@ -5,7 +5,7 @@
     python server.py --reset      清空並載入初始示意資料後啟動
     python server.py --port 9000  指定連接埠
 
-登入是示範用的：前端以 X-User 標頭帶使用者代號，沒有密碼。正式環境要換成行內單一登入。
+登入方式有三種（見 fp/accounts.py）：示範模式（右上角切換身分）、帳號密碼、行內單一登入。預設是示範模式。
 """
 import argparse
 import hashlib
@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -29,6 +29,7 @@ STORE = None
 VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記憶體資料庫不寫檔
 GATE = auth.Gate()
 ROUTES = []
+QUIET = ("/api/population",)  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
 
 def route(method, pattern):
@@ -43,6 +44,22 @@ class Http(Exception):
         self.code, self.msg = code, msg
 
 
+class Raw:
+    """不是 JSON 的回應（例如匯出檔）。"""
+    def __init__(self, data, ctype, filename=None):
+        self.data, self.ctype, self.filename = data, ctype, filename
+
+
+def demo_only(what):
+    if accounts.mode(STORE) != "demo":
+        raise governance.Forbidden(f"「{what}」只在示範模式提供；正式登入後不能使用")
+
+
+def admin_only(req):
+    if not req.user.get("admin"):
+        raise governance.Forbidden(f"這個動作需要系統管理員，{req.user['role_name']}沒有這個權限")
+
+
 # ---------------------------------------------------------------- 設定
 
 @route("GET", "/api/bootstrap")
@@ -55,7 +72,8 @@ def bootstrap(req):
         customers.append({"id": c["id"], "name": c["name"], "age": c["age"], "samples": c["samples"], "segment": f["segment"], "personas": f["personas"]})
     return {"user": req.user, "users": [governance.user_of(STORE, u) for u in cfg["users"]], "policies": list(cfg["policies"].values()),
             "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers,
-            "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"]}
+            "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"],
+            "auth": {"mode": req.auth_mode, "mode_name": accounts.MODES[req.auth_mode], "pinned": bool(accounts.pinned()), "must_change": req.must_change}}
 
 
 @route("GET", "/api/cfg/([a-z_]+)")
@@ -122,9 +140,150 @@ def impact(req, cid):
     return evals.impact(STORE, int(cid))
 
 
+def _audit_rows(q, limit):
+    where, args = [], []
+    for col, key in (("who", "who"), ("action", "action")):
+        if q.get(key):
+            where.append(f"{col} LIKE ?")
+            args.append(f"%{q[key]}%")
+    if q.get("q"):
+        where.append("(target LIKE ? OR detail LIKE ?)")
+        args += [f"%{q['q']}%"] * 2
+    if q.get("since"):
+        where.append("at >= ?")
+        args.append(q["since"])
+    if q.get("until"):
+        where.append("at <= ?")
+        args.append(q["until"] + " 23:59:59")
+    sql = "SELECT * FROM audit" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?"
+    return STORE.q(sql, args + [limit])
+
+
 @route("GET", "/api/audit")
 def audit(req):
-    return {"items": STORE.q("SELECT * FROM audit ORDER BY id DESC LIMIT 300")}
+    total = STORE.q("SELECT COUNT(*) n FROM audit")[0]["n"]
+    return {"items": _audit_rows(req.query, 300), "total": total,
+            "actions": [r["action"] for r in STORE.q("SELECT action, COUNT(*) n FROM audit GROUP BY action ORDER BY n DESC LIMIT 40")]}
+
+
+@route("GET", "/api/audit/verify")
+def audit_verify(req):
+    return STORE.audit_verify()
+
+
+@route("GET", "/api/audit/export")
+def audit_export(req):
+    """匯出成 CSV（Excel 可直接開）。匯出這件事本身也留紀錄；檔尾附上鏈的指紋，可交給外部系統留存比對。"""
+    import csv
+    import io
+    rows = list(reversed(_audit_rows(req.query, 100000)))
+    ver = STORE.audit_verify()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["編號", "時間", "人員", "角色", "動作", "對象", "內容", "指紋"])
+    for r in rows:
+        w.writerow([r["id"], r["at"]] + [("'" + v if str(v)[:1] in "=+-@" else v) for v in (r["who"], r["role"], r["action"], r["target"], r["detail"])] + [r["hash"]])
+    w.writerow([])
+    w.writerow(["匯出時間", now(), "匯出人", req.user["name"], "筆數", len(rows), "鏈完整", "是" if ver["ok"] else f"否（第 {ver['broken_at']} 筆）"])
+    w.writerow(["最後一筆指紋", ver["head"], "金鑰簽章", "是" if ver["signed"] else "否"])
+    STORE.audit(req.user, "匯出稽核紀錄", f"{len(rows)} 筆", "條件：" + (json.dumps({k: v for k, v in req.query.items() if v}, ensure_ascii=False) if any(req.query.values()) else "全部"))
+    return Raw(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"finpulse_audit_{now()[:10]}.csv")
+
+
+# ---------------------------------------------------------------- 帳號與登入
+
+def _session_cookie(req, token, clear=False):
+    https = req.headers.get("X-Forwarded-Proto", "") == "https"
+    req.out_headers.append(("Set-Cookie", f"{accounts.COOKIE}={'' if clear else token}; Path=/; HttpOnly; SameSite=Strict" + ("; Max-Age=0" if clear else "") + ("; Secure" if https else "")))
+
+
+@route("POST", "/api/auth/login")
+def auth_login(req):
+    if req.auth_mode != "accounts":
+        raise Http(400, "目前不是帳號密碼登入")
+    try:
+        token, uid = accounts.login(STORE, STORE.snapshot(), req.body.get("user", ""), req.body.get("password", ""), req._client())
+    except accounts.Denied as e:
+        raise Http(401, str(e))
+    _session_cookie(req, token)
+    return {"ok": True, "user": governance.user_of(STORE, uid, strict=True)}
+
+
+@route("POST", "/api/auth/logout")
+def auth_logout(req):
+    if req.user:
+        STORE.audit(req.user, "登出", req.user["id"])
+    accounts.logout(STORE, req._cookie(accounts.COOKIE))
+    _session_cookie(req, "", clear=True)
+    return {"ok": True}
+
+
+@route("POST", "/api/auth/password")
+def auth_password(req):
+    if req.auth_mode != "accounts" or not req.user:
+        raise Http(400, "目前不是帳號密碼登入")
+    try:
+        accounts.change_password(STORE, STORE.snapshot(), req.user["id"], req.body.get("old", ""), req.body.get("new", ""))
+    except accounts.Denied as e:
+        raise Http(422, str(e))
+    STORE.audit(req.user, "變更密碼", req.user["id"])
+    return {"ok": True}
+
+
+@route("GET", "/api/accounts")
+def accounts_list(req):
+    cfg = STORE.snapshot()
+    can = req.user.get("admin") or req.user.get("readonly") or bool(req.user.get("approve"))
+    return {"mode": req.auth_mode, "modes": accounts.MODES, "pinned": bool(accounts.pinned()), "policy": accounts.policy(cfg), "labels": accounts.LABELS,
+            "limits": accounts.LIMITS, "sso": {"header": os.environ.get("FP_SSO_HEADER", "X-Forwarded-User"), "proxies": os.environ.get("FP_SSO_PROXIES", "127.0.0.1,::1")},
+            "audit_signed": bool(os.environ.get("FP_AUDIT_KEY")),
+            "items": accounts.status(STORE, cfg) if can else [a for a in accounts.status(STORE, cfg) if a["id"] == req.user["id"]]}
+
+
+@route("POST", "/api/accounts/([A-Za-z0-9_\\-]+)/(temp|unlock|revoke)")
+def accounts_act(req, uid, act):
+    admin_only(req)
+    cfg = STORE.snapshot()
+    target = cfg["users"].get(uid)
+    if not target:
+        raise Http(404, "沒有這個帳號")
+    if act == "temp":
+        if uid == req.user["id"]:
+            raise governance.Forbidden("自己的密碼請用右上角「變更密碼」，不能替自己發臨時密碼")
+        pw = accounts.issue_temp(STORE, cfg, uid)
+        STORE.audit(req.user, "發臨時密碼", uid, f"{target['name']}・首次登入須變更・已登出該帳號所有裝置")
+        return {"ok": True, "password": pw}
+    if act == "unlock":
+        accounts.unlock(STORE, uid)
+        STORE.audit(req.user, "解除帳號鎖定", uid, target["name"])
+    else:
+        accounts.revoke(STORE, uid)
+        STORE.audit(req.user, "強制登出", uid, target["name"])
+    return {"ok": True}
+
+
+@route("POST", "/api/security/mode")
+def security_mode(req):
+    admin_only(req)
+    cfg, want = STORE.snapshot(), req.body.get("mode", "")
+    if want == req.auth_mode:
+        raise Http(400, "已經是這個登入方式")
+    try:
+        if want == "accounts":
+            # 切過去之前，操作的管理員要先替自己設好密碼，否則切完沒有人進得來
+            accounts.set_password(STORE, cfg, req.user["id"], req.body.get("password", ""))
+            accounts.set_mode(STORE, want)
+            _session_cookie(req, accounts.start_session(STORE, req.user["id"], req._client()))
+        elif want == "sso":
+            if not accounts.pinned():
+                raise accounts.Denied("單一登入要搭配行內的反向代理，請在部署時用環境變數 FP_AUTH=sso 指定，不能在畫面上切換")
+        else:
+            accounts.set_mode(STORE, want)
+            _session_cookie(req, "", clear=True)
+    except accounts.Denied as e:
+        raise Http(422, str(e))
+    STORE.audit(req.user, "切換登入方式", accounts.MODES.get(want, want), f"原為{accounts.MODES[req.auth_mode]}")
+    return {"ok": True, "mode": want}
 
 
 # ---------------------------------------------------------------- 對話
@@ -457,6 +616,7 @@ def customer(req, cid):
     cfg = STORE.snapshot()
     bank = MockBank(cfg)
     c = bank.customer(cid)
+    _viewed(req, c["id"])
     rec = reco.recommend(cfg, bank, cid, {}, ())
     f = rec["features"]
     camps = [{"id": k["id"], "name": k["name"], "registered": k["id"] in c.get("registered", [])}
@@ -469,6 +629,7 @@ def customer(req, cid):
 @route("POST", "/api/demo/customer/([A-Za-z0-9]+)")
 def demo_customer(req, cid):
     """示範用：切換示意客戶的行銷同意、語氣偏好、活動登錄狀態。只影響模擬資料。"""
+    demo_only("調整示意客戶")
     cfg = STORE.snapshot()
     if population.norm(cid):
         raise Http(400, "模擬母體的客戶是由編號產生的，不能修改；請用三位示範客戶操作")
@@ -500,6 +661,22 @@ def population_rebuild(req):
     started = population.index_async(STORE, force=bool(req.body.get("force")))
     STORE.audit(req.user, "重新試算客戶名單", f"{population.N:,} 位模擬客戶")
     return {"ok": True, "started": started}
+
+
+_VIEWS, _VIEWS_LOCK = {}, threading.Lock()
+
+
+def _viewed(req, cid):
+    """同仁查看單一客戶資料要留軌跡（誰、何時、看了誰）。同一人十分鐘內重看同一位只記一次，避免畫面重整洗版。"""
+    import time
+    key, t = (req.user["id"], cid), time.time()
+    with _VIEWS_LOCK:
+        if t - _VIEWS.get(key, 0) < 600:
+            return
+        _VIEWS[key] = t
+        for k in [k for k, v in _VIEWS.items() if t - v > 3600]:
+            del _VIEWS[k]
+    STORE.audit(req.user, "查看客戶資料", cid, "客戶 360")
 
 
 @route("GET", "/api/customers")
@@ -534,6 +711,8 @@ def llm_get(req):
 
 @route("PUT", "/api/llm")
 def llm_put(req):
+    if req.auth_mode != "demo" and req.user["role"] not in ("admin", "data"):
+        raise governance.Forbidden(f"模型連線只有系統管理員或數據團隊能設定，{req.user['role_name']}沒有這個權限")
     # PoC：模型連線是環境設定，通過存取密碼的人都能設定，稽核會記下是誰改的。行內正式環境由 AI 閘道統一管理金鑰。
     if req.body.get("api_key") and not req.secret_ok:
         raise governance.Forbidden("金鑰只能在執行伺服器的這台電腦上輸入，或在已設定存取密碼的 HTTPS 環境輸入")
@@ -587,6 +766,7 @@ def metrics_get(req):
 
 @route("POST", "/api/simulate")
 def simulate(req):
+    demo_only("產生模擬流量")
     n = max(1, min(300, int(req.body.get("n", 60))))
     made = metrics.simulate(STORE, n, seed=int(req.body.get("seed", 7)))
     if AUTOLEARN:
@@ -597,9 +777,11 @@ def simulate(req):
 
 @route("POST", "/api/reset")
 def reset(req):
+    demo_only("重置示範資料")
     if req.body.get("confirm") != "RESET":
         raise Http(400, "需要確認字串")
     STORE.reset(seed.CONFIG)
+    _VIEWS.clear()
     STORE.audit(req.user, "重置示範資料", "載入初始設定，清空營運資料")
     population.index_async(STORE)
     return {"ok": True}
@@ -624,6 +806,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        # 只載入本站的程式與樣式、不准被別的網站內嵌；畫面的按鈕事件寫在標籤上，所以 script 仍需允許 inline（弱點掃描會列為待改善）
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                         "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if self.headers.get("X-Forwarded-Proto", "") == "https":
+            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
@@ -636,12 +824,38 @@ class Handler(BaseHTTPRequestHandler):
         fwd = self.headers.get("X-Forwarded-For", "")
         return fwd.split(",")[0].strip() if GATE.hosted and fwd else self.client_address[0]
 
-    def _cookie(self):
+    def _cookie(self, name=auth.COOKIE):
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _, v = part.strip().partition("=")
-            if k == auth.COOKIE:
+            if k == name:
                 return v
         return ""
+
+    def _identify(self, method, path):
+        """依登入方式確認身分，設定 self.user／auth_mode／must_change。沒登入時 user 是 None。"""
+        cfg = STORE.snapshot()
+        self.auth_mode, self.must_change, self.user = accounts.mode(STORE), False, None
+        if self.auth_mode == "demo":
+            self.user = governance.user_of(STORE, self.headers.get("X-User", ""))
+        elif self.auth_mode == "accounts":
+            s = accounts.session(STORE, cfg, self._cookie(accounts.COOKIE), touch=not (method == "GET" and path in QUIET))
+            if s:
+                self.user, self.must_change = governance.user_of(STORE, s["uid"], strict=True), s["must_change"]
+        else:
+            uid = accounts.sso_user(cfg, self.headers, self.client_address[0])
+            if uid:
+                self.user = governance.user_of(STORE, uid, strict=True)
+
+    def _same_site(self):
+        """擋跨站請求：瀏覽器帶來的 Origin 必須是本站；正式登入時另外要求只有本站程式會加的標頭。"""
+        origin = self.headers.get("Origin")
+        if origin and origin != "null":
+            hosts = {self.headers.get("Host", ""), self.headers.get("X-Forwarded-Host", "")}
+            if urlparse(origin).netloc not in hosts:
+                return False
+        elif origin == "null":
+            return False
+        return self.auth_mode == "demo" or self.headers.get("X-FP-Request") == "1"
 
     def _gate(self, method, path):
         """存取密碼檢查。回傳 True 表示這個請求已經處理完（登入頁、被擋下）。"""
@@ -727,11 +941,24 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._send(400, {"error": "請求內容不是合法的 JSON"})
         try:
-            self.user = governance.user_of(STORE, self.headers.get("X-User", ""))
+            self.out_headers = []
+            self._identify(method, u.path)
+            if method != "GET" and not self._same_site():
+                return self._send(403, {"error": "來源不明的請求，已拒絕"})
+            if not u.path.startswith("/api/auth/"):
+                if self.user is None:
+                    return self._send(401, {"error": "請先登入" if self.auth_mode == "accounts" else "單一登入沒有帶入可辨識的員工代號，請洽系統管理員", "auth": self.auth_mode})
+                if self.must_change:
+                    return self._send(403, {"error": "請先變更密碼", "must_change": True})
+                if self.user.get("readonly") and method != "GET":
+                    return self._send(403, {"error": f"{self.user['role_name']}只能檢視，不能執行這個動作"})
             for m, pat, fn in ROUTES:
                 mt = pat.match(u.path)
                 if m == method and mt:
-                    return self._send(200, fn(self, *mt.groups()))
+                    out = fn(self, *mt.groups())
+                    if isinstance(out, Raw):
+                        return self._send(200, out.data, out.ctype, self.out_headers + ([("Content-Disposition", f'attachment; filename="{out.filename}"')] if out.filename else []))
+                    return self._send(200, out, headers=self.out_headers)
             self._send(404, {"error": "找不到這個 API"})
         except Http as e:
             self._send(e.code, {"error": e.msg})
@@ -766,10 +993,17 @@ def make_store(path, reset=False):
     global VAULT
     STORE = Store(path)
     population.attach(STORE)
+    accounts.attach(STORE)
     VAULT = None if path == ":memory:" else os.environ.get("FP_VAULT", seed.VAULT)
     llm.CONN = llm.Connection(None if path == ":memory:" else os.path.join(os.path.dirname(path), "llm_connection.json"))
     if reset or STORE.is_empty():
         STORE.reset(seed.CONFIG)
+    else:
+        added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
+        if "security" not in STORE.snapshot().get("settings", {}):
+            added += STORE.ensure({"settings": [d for d in seed.CONFIG["settings"] if d["id"] == "security"]}, ("settings",))
+        if added:
+            STORE.audit("system", "版本升級", __version__, "補上：" + "、".join(added))
     return STORE
 
 

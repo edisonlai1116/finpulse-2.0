@@ -28,6 +28,8 @@ SETTINGS = [
      "blocked_reply": "這個要求我無法處理。我可以協助您查詢信用卡的帳單、額度、回饋、活動或權益。"},
     {"id": "model_routes", "routes": {"意圖判斷": "S", "語意比對": "E", "回覆生成": "L", "合規檢核": "G", "備援": "H"}, "temperature": 0.2, "max_tokens": 400},
     {"id": "governance", "review_sample_rate": 0.1, "four_eyes": True},
+    # 登入與密碼政策（帳號密碼模式才用得到）；改這份屬高風險，只有系統管理員能送、風控法遵核准
+    {"id": "security", "min_len": 12, "classes": 3, "history": 5, "max_age_days": 90, "lock_after": 5, "lock_minutes": 15, "idle_minutes": 15, "session_hours": 8},
     # AI 學習：enabled 開關；min_count 出現幾次才成為建議；auto_apply＋auto_min_count 自動套用的條件；review_cap 每週最多請人審幾件；every_n 每幾則對話學一輪
     # 評測：pass_rate_min 發布門檻（題庫通過率）；guidelines 給「模型裁判」逐條檢查的規範，用白話寫
     {"id": "eval", "pass_rate_min": 0.85, "guidelines": [
@@ -422,15 +424,17 @@ ROLES = [
     {"id": "data", "name": "數據團隊", "desc": "維護語意層、Persona、Agent、工具、模型、題庫", "approve": []},
     {"id": "manager", "name": "主管", "desc": "核准中風險變更、審核回覆", "approve": ["中"], "review": True},
     {"id": "risk", "name": "風控法遵", "desc": "核准高風險變更、維護護欄、審核回覆", "approve": ["中", "高"], "review": True},
-    {"id": "auditor", "name": "稽核（唯讀）", "desc": "檢視所有紀錄，不能變更", "approve": []},
+    {"id": "auditor", "name": "稽核（唯讀）", "desc": "檢視所有紀錄，不能變更", "approve": [], "readonly": True},
+    {"id": "admin", "name": "系統管理員", "desc": "管理帳號、登入方式與密碼政策；不能改業務設定，也不能核准變更（職務分離）", "approve": [], "admin": True},
 ]
 
 USERS = [
-    {"id": "u_pm", "name": "陳專員", "role": "pm"},
-    {"id": "u_data", "name": "李分析師", "role": "data"},
-    {"id": "u_mgr", "name": "黃經理", "role": "manager"},
-    {"id": "u_risk", "name": "吳法遵", "role": "risk"},
-    {"id": "u_audit", "name": "稽核同仁", "role": "auditor"},
+    {"id": "u_pm", "name": "陳專員", "role": "pm", "dept": "信用卡部", "enabled": True},
+    {"id": "u_data", "name": "李分析師", "role": "data", "dept": "數據經營科", "enabled": True},
+    {"id": "u_mgr", "name": "黃經理", "role": "manager", "dept": "數位客群部", "enabled": True},
+    {"id": "u_risk", "name": "吳法遵", "role": "risk", "dept": "法令遵循處", "enabled": True},
+    {"id": "u_audit", "name": "稽核同仁", "role": "auditor", "dept": "稽核處", "enabled": True},
+    {"id": "u_admin", "name": "林管理員", "role": "admin", "dept": "資訊處", "enabled": True},
 ]
 
 # 每個設定集合：顯示名稱、變更風險、誰可以改
@@ -453,6 +457,7 @@ POLICIES = [
     {"id": "settings", "name": "平台設定", "risk": "中", "editors": ["data"]},
     {"id": "tools", "name": "工具", "risk": "高", "editors": ["data"]},
     {"id": "guardrails", "name": "護欄", "risk": "高", "editors": ["risk", "data"]},
+    {"id": "users", "name": "帳號", "risk": "高", "editors": ["admin"]},
 ]
 
 TESTS = [

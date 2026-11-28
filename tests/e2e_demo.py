@@ -17,7 +17,7 @@ MOBILE = len(sys.argv) > 3 and sys.argv[3] == "mobile"
 async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"))
-        ctx = await b.new_context(**({"viewport": {"width": 390, "height": 844}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True} if MOBILE else {"viewport": {"width": 1440, "height": 900}}))
+        ctx = await b.new_context(bypass_csp=True, **({"viewport": {"width": 390, "height": 844}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True} if MOBILE else {"viewport": {"width": 1440, "height": 900}}))
         pg = await ctx.new_page()
         errs = []
         pg.on("pageerror", lambda e: errs.append(str(e)))

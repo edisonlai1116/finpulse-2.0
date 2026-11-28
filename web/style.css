@@ -230,3 +230,22 @@ table.kgp{min-width:0}table.kgp td{padding:4px 6px;font-size:13px;border-bottom:
  #demobar{flex-direction:column;align-items:stretch;bottom:8px;padding:9px 11px;padding-bottom:calc(9px + env(safe-area-inset-bottom))}.dbb{justify-content:flex-start}.dbt span{font-size:13.5px}
  .nav button span{margin-left:8px}
 }
+
+/* ---- 登入畫面、帳號與權限 ---- */
+#authwall{position:fixed;inset:0;z-index:90;background:var(--navy);display:none;align-items:center;justify-content:center;padding:16px;overflow:auto}
+#authwall.on{display:flex}
+.awbox{background:#fff;border-radius:12px;padding:28px 30px;width:360px;max-width:100%;box-shadow:0 12px 40px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:6px}
+.awbox h1{font-size:20px;color:var(--navy);font-weight:900}.awbox h1 em{font-style:normal;color:var(--gold)}
+.awbox p{font-size:13px;font-weight:700;color:var(--mut);margin-bottom:8px;line-height:1.6}
+.awbox label{font-size:12.5px;font-weight:800;color:var(--mut);margin-top:4px}
+.awbox input{width:100%;font-size:15px;padding:9px 11px;border:1px solid #CBD2DC;border-radius:6px}
+.awbox button{margin-top:8px;padding:10px;font-size:15px;justify-content:center}
+.awbox small{font-size:12px;color:#98A2B3;line-height:1.6;margin-top:6px}
+.awe{min-height:18px;font-size:13px;font-weight:800;color:var(--bad)}
+#whoName{font-size:13px;color:#C8D3E3;white-space:nowrap}#whoName b{color:#fff}
+.mode{border:1.5px solid var(--line);border-radius:8px;padding:9px 12px;display:flex;flex-direction:column;gap:3px;background:var(--gray2)}
+.mode.on{border-color:var(--navy);background:#fff}
+.mode b{font-size:14.5px;color:var(--navy);display:flex;gap:8px;align-items:center}.mode span{font-size:12.5px;font-weight:700;color:var(--mut);line-height:1.6}.mode b span{color:#1E7A4D}
+.tmpw{font:900 22px Consolas,Menlo,monospace;letter-spacing:1px;color:var(--navy);background:var(--goldbg);border:1.5px dashed var(--gold);border-radius:8px;padding:14px;text-align:center;user-select:all;word-break:break-all}
+.fr.polr{grid-template-columns:minmax(0,340px) 120px 1fr}
+@media(max-width:820px){.fr.polr{grid-template-columns:1fr 84px}.fr.polr>span{display:none}#whoName{order:5;flex:1 1 34%;min-width:0;overflow:hidden;text-overflow:ellipsis}#btnPw,#btnOut{order:6}}

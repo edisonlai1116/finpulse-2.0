@@ -3,7 +3,10 @@
 所有可管理的東西（Agent、情境、規則、護欄…）都是 docs 表裡的一份 JSON 文件，
 每次變更留版本。對話、執行軌跡、事件、稽核紀錄另存。
 """
+import hashlib
+import hmac
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -13,7 +16,7 @@ CREATE TABLE IF NOT EXISTS docs(coll TEXT, id TEXT, body TEXT, version INTEGER, 
 CREATE TABLE IF NOT EXISTS versions(coll TEXT, id TEXT, version INTEGER, body TEXT, at TEXT, by TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS changes(id INTEGER PRIMARY KEY AUTOINCREMENT, coll TEXT, doc_id TEXT, op TEXT, before TEXT, after TEXT,
   risk TEXT, title TEXT, detail TEXT, by TEXT, at TEXT, status TEXT, decided_by TEXT, decided_at TEXT, note TEXT);
-CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, action TEXT, target TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, action TEXT, target TEXT, detail TEXT, prev TEXT, hash TEXT);
 CREATE TABLE IF NOT EXISTS conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, at TEXT, channel TEXT, customer_id TEXT,
   text TEXT, reply TEXT, agents TEXT, skills TEXT, ok INTEGER, risk TEXT, handoff INTEGER, latency_ms INTEGER, tokens INTEGER, cost REAL,
   guards TEXT, review_reason TEXT, review_status TEXT, review_by TEXT, review_note TEXT, simulated INTEGER DEFAULT 0);
@@ -45,7 +48,11 @@ class Store:
         self._snap = None
         with self.lock:
             self.db.executescript(SCHEMA)
+            if "hash" not in [r["name"] for r in self.db.execute("PRAGMA table_info(audit)")]:  # 舊版資料庫：補上雜湊鏈欄位並回填
+                self.db.execute("ALTER TABLE audit ADD COLUMN prev TEXT")
+                self.db.execute("ALTER TABLE audit ADD COLUMN hash TEXT")
             self.db.commit()
+            self._seal()
 
     def close(self):
         with self.lock:
@@ -120,7 +127,67 @@ class Store:
         return rows
 
     # ---------- 稽核 ----------
+    # 每筆紀錄帶著「上一筆的指紋」算出自己的指紋，串成一條鏈：中間任何一筆被改、被刪、被插入，後面全部對不起來。
+    # 設了環境變數 FP_AUDIT_KEY 就用金鑰簽章（HMAC），只拿到資料庫的人也無法重算整條鏈。
+    @staticmethod
+    def _digest(prev, row):
+        msg = "\x1f".join([prev or ""] + [str(row[k] or "") for k in ("at", "who", "role", "action", "target", "detail")]).encode("utf-8")
+        key = os.environ.get("FP_AUDIT_KEY", "")
+        return hmac.new(key.encode("utf-8"), msg, hashlib.sha256).hexdigest() if key else hashlib.sha256(msg).hexdigest()
+
+    def _seal(self):
+        """把還沒有指紋的紀錄（舊版留下的）接到鏈上。"""
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM audit WHERE hash IS NULL ORDER BY id").fetchall()
+            if not rows:
+                return
+            last = self.db.execute("SELECT hash FROM audit WHERE id < ? AND hash IS NOT NULL ORDER BY id DESC LIMIT 1", (rows[0]["id"],)).fetchone()
+            prev = last["hash"] if last else ""
+            for r in rows:
+                h = self._digest(prev, r)
+                self.db.execute("UPDATE audit SET prev=?, hash=? WHERE id=?", (prev, h, r["id"]))
+                prev = h
+            self.db.commit()
+
     def audit(self, user, action, target="", detail=""):
         who = user.get("name", "system") if isinstance(user, dict) else str(user)
         role = user.get("role_name", "") if isinstance(user, dict) else ""
-        self.x("INSERT INTO audit(at,who,role,action,target,detail) VALUES(?,?,?,?,?,?)", (now(), who, role, action, target, detail))
+        with self.lock:
+            last = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+            prev = (last["hash"] if last else "") or ""
+            row = {"at": now(), "who": who, "role": role, "action": action, "target": target, "detail": detail}
+            self.db.execute("INSERT INTO audit(at,who,role,action,target,detail,prev,hash) VALUES(?,?,?,?,?,?,?,?)",
+                            (row["at"], who, role, action, target, detail, prev, self._digest(prev, row)))
+            self.db.commit()
+
+    def audit_verify(self):
+        """從第一筆驗到最後一筆。回傳 {ok, count, head, signed, broken_at, reason}。"""
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM audit ORDER BY id").fetchall()
+        prev, out = "", {"ok": True, "count": len(rows), "head": "", "signed": bool(os.environ.get("FP_AUDIT_KEY")), "broken_at": None, "reason": ""}
+        for r in rows:
+            if (r["prev"] or "") != prev:
+                out.update(ok=False, broken_at=r["id"], reason="與上一筆接不起來（中間有紀錄被刪除或插入）")
+                break
+            if r["hash"] != self._digest(prev, r):
+                out.update(ok=False, broken_at=r["id"], reason="內容與指紋不符（這一筆被改過）")
+                break
+            prev = r["hash"]
+        out["head"] = prev
+        return out
+
+    def ensure(self, config, colls):
+        """舊資料庫升級：把新版才有的系統文件（角色、帳號、政策、設定）補進去，已經有的不動。"""
+        added = []
+        with self.lock:
+            for coll in colls:
+                for doc in config.get(coll, []):
+                    if not self.db.execute("SELECT 1 FROM docs WHERE coll=? AND id=?", (coll, doc["id"])).fetchone():
+                        body = json.dumps(doc, ensure_ascii=False)
+                        self.db.execute("INSERT INTO docs VALUES(?,?,?,?,?,?)", (coll, doc["id"], body, 1, now(), "system"))
+                        self.db.execute("INSERT INTO versions VALUES(?,?,?,?,?,?,?)", (coll, doc["id"], 1, body, now(), "system", "版本升級時補上"))
+                        added.append(f"{coll}/{doc['id']}")
+            if added:
+                self.db.commit()
+                self._snap = None
+        return added

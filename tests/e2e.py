@@ -35,7 +35,7 @@ SAMPLE_DOCX = _sample_docx()
 async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path=CHROME)
-        pg = await b.new_page(viewport={"width": 1500, "height": 900})
+        pg = await b.new_page(viewport={"width": 1500, "height": 900}, bypass_csp=True)  # 測試工具的等待函式需要 eval；內容安全政策另外在最後一段用沒有繞過的頁面檢查
         errs = []
         pg.on("pageerror", lambda e: errs.append(str(e)))
         pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
@@ -424,6 +424,92 @@ async def main():
         await settle()
         assert await pg.evaluate("document.querySelectorAll('svg.kg .kgn.t-note').length") == 0
         await shot("graph")
+
+        # 15 帳號與登入：切到帳號密碼 → 發臨時密碼 → 登出 → 錯誤密碼 → 臨時密碼登入被要求先改 → 稽核可驗證 → 切回示範模式
+        n_err = len(errs)
+        pw_admin, pw_pm = "Tulip-River-2026!", "Maple-Bridge-4471"
+        await pg.select_option("#user", "u_admin")
+        await settle()
+        await open_("roles")
+        await pg.wait_for_selector(".mode.on")
+        assert "示範模式" in await pg.inner_text(".mode.on")
+        await pg.click("text=切換為帳號密碼登入")
+        await pg.fill("#md_p", "weak")
+        await pg.fill("#md_p2", "weak")
+        await pg.click("text=確定切換")
+        await settle()
+        assert await pg.is_visible("#user"), "密碼太弱不應該切換成功"
+        await pg.fill("#md_p", pw_admin)
+        await pg.fill("#md_p2", pw_admin)
+        await pg.click("text=確定切換")
+        await pg.wait_for_selector("#whoName b")
+        await settle()
+        assert "林管理員" in await pg.inner_text("#whoName") and not await pg.is_visible("#user")
+        assert not await pg.is_visible(".top .tbtn.g"), "正式登入後不應該有示範腳本"
+        assert "帳號密碼" in await pg.inner_text(".mode.on")
+        await pg.evaluate("A.sel('users','u_pm')")
+        await settle()
+        pg.once("dialog", lambda d: asyncio.ensure_future(d.accept()))
+        await pg.click("text=發臨時密碼")
+        await pg.wait_for_selector("#tmpw")
+        tmp = await pg.inner_text("#tmpw")
+        await shot("accounts")
+        await pg.click("#btnOut")
+        await pg.wait_for_selector("#aw_u")
+        await pg.fill("#aw_u", "u_pm")
+        await pg.fill("#aw_p", "not-the-password")
+        await pg.click(".awbox .b.g")
+        await pg.wait_for_function("document.getElementById('aw_e').textContent.includes('不正確')")
+        await pg.fill("#aw_p", tmp)
+        await pg.click(".awbox .b.g")
+        await pg.wait_for_selector("#aw_n")
+        assert "請先設定新的密碼" in await pg.inner_text(".awbox")
+        await shot("login_change")
+        await pg.fill("#aw_o", tmp)
+        await pg.fill("#aw_n", pw_pm)
+        await pg.fill("#aw_n2", pw_pm)
+        await pg.click(".awbox .b.g")
+        await pg.wait_for_selector("#whoName b")
+        await settle()
+        assert "陳專員" in await pg.inner_text("#whoName")
+        await open_("roles")
+        await pg.wait_for_selector(".mode.on")
+        assert "切換登入方式需要系統管理員" in await pg.inner_text("#main")
+        await open_("audit")
+        await pg.click("text=驗證完整性")
+        await pg.wait_for_selector("#audv")
+        assert "指紋鏈完整" in await pg.inner_text("#audv")
+        body = await pg.inner_text("#main")
+        assert "發臨時密碼" in body and "登入失敗" in body and "切換登入方式" in body and tmp not in body, body[:300]
+        await shot("audit")
+        await pg.click("#btnOut")
+        await pg.wait_for_selector("#aw_u")
+        await pg.fill("#aw_u", "u_admin")
+        await pg.fill("#aw_p", pw_admin)
+        await pg.click(".awbox .b.g")
+        await pg.wait_for_selector("#whoName b")
+        await open_("roles")
+        await pg.wait_for_selector(".mode.on")
+        pg.once("dialog", lambda d: asyncio.ensure_future(d.accept()))
+        await pg.click("text=切回示範模式")
+        await pg.wait_for_function("getComputedStyle(document.getElementById('user')).display !== 'none'")
+        await settle()
+        assert await pg.is_visible(".top .tbtn.g")
+        assert all("401" in e or "403" in e or "422" in e for e in errs[n_err:]), errs[n_err:]  # 登入失敗與被擋下的請求是這一段預期的
+        del errs[n_err:]
+
+        # 16 內容安全政策：用沒有繞過政策的頁面把每一頁走一遍，不能有任何東西被擋
+        strict, blocked = await b.new_page(viewport={"width": 1500, "height": 900}), []
+        strict.on("console", lambda m: blocked.append(m.text) if "Content Security Policy" in m.text else None)
+        strict.on("pageerror", lambda e: blocked.append(str(e)))
+        await strict.goto(BASE)
+        await strict.wait_for_selector("#user option", state="attached")
+        for page in await strict.evaluate("NAV.map(n => n[1])"):
+            await strict.evaluate(f"A.open('{page}')")
+            await strict.wait_for_timeout(350)
+        await strict.evaluate("A.view('front')")
+        await strict.wait_for_timeout(500)
+        assert not blocked, blocked
 
         await b.close()
         assert not errs, errs

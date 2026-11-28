@@ -18,7 +18,7 @@ PAGES = ["dash", "learn", "arch", "agents", "skills", "tools", "models", "sem", 
 async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"))
-        ctx = await b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+        ctx = await b.new_context(bypass_csp=True, viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
         pg = await ctx.new_page()
         errs = []
         pg.on("pageerror", lambda e: errs.append(str(e)))
@@ -44,8 +44,7 @@ async def main():
         await no_sideways("前台對話後")
         await shot("front")
         await pg.tap(".cus .cu >> nth=2")
-        await pg.wait_for_timeout(500)
-        assert "王先生" in await pg.inner_text(".ph")
+        await pg.wait_for_function("document.querySelector('.ph').innerText.includes('王先生')")  # 伺服器忙的時候（例如正在重建客戶索引）會慢一點，等到出現為止
         await pg.tap("#tabB")
         await pg.wait_for_selector(".navsel")
         assert await pg.is_visible(".navsel") and not await pg.is_visible("#nav button >> nth=0")

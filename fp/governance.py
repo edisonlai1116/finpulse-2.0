@@ -10,7 +10,7 @@
 import json
 import re
 
-from . import expr, reco, tools
+from . import accounts, expr, reco, tools
 from .store import now
 
 
@@ -22,11 +22,22 @@ class Invalid(Exception):
     pass
 
 
-def user_of(store, uid):
+def user_of(store, uid, strict=False):
+    """strict=False 是示範模式：認不得的代號就當成第一位使用者。正式登入一定要 strict。"""
     cfg = store.snapshot()
-    u = cfg["users"].get(uid) or next(iter(cfg["users"].values()))
+    u = cfg["users"].get(uid)
+    if u is None:
+        if strict:
+            raise Forbidden("沒有這個帳號")
+        u = next(iter(cfg["users"].values()))
     r = cfg["roles"][u["role"]]
-    return {"id": u["id"], "name": u["name"], "role": r["id"], "role_name": r["name"], "approve": r.get("approve", []), "review": bool(r.get("review"))}
+    return {"id": u["id"], "name": u["name"], "role": r["id"], "role_name": r["name"], "approve": r.get("approve", []), "review": bool(r.get("review")),
+            "admin": bool(r.get("admin")), "readonly": bool(r.get("readonly")), "dept": u.get("dept", ""), "enabled": u.get("enabled", True)}
+
+
+def editors_of(pol, coll, doc_id):
+    """誰能改：一般看集合的政策；登入與密碼政策（settings/security）只有系統管理員能改。"""
+    return ["admin"] if coll == "settings" and doc_id == "security" else pol["editors"]
 
 
 def policy(cfg, coll):
@@ -43,7 +54,7 @@ def risk_of(cfg, coll, before, after):
         risk = "高"
     if coll == "glossary" and before is None:
         risk = "低"
-    if coll == "settings" and doc.get("id") == "governance":
+    if coll == "settings" and doc.get("id") in ("governance", "security"):
         risk = "高"
     return risk
 
@@ -62,7 +73,20 @@ def validate(cfg, coll, body):
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", str(body["id"])):
         raise Invalid("id 只能用英數字、底線與連字號")
     try:
-        if coll == "skills":
+        if coll == "users":
+            _need(body, "name", "role")
+            if body["role"] not in cfg["roles"]:
+                raise Invalid(f"角色 {body['role']} 不存在")
+            if not isinstance(body.get("enabled", True), bool):
+                raise Invalid("「啟用」只能是 是／否")
+            others = [u for u in cfg["users"].values() if u["id"] != body["id"] and u.get("enabled", True) and cfg["roles"][u["role"]].get("admin")]
+            if not others and not (body.get("enabled", True) and cfg["roles"][body["role"]].get("admin")):
+                raise Invalid("至少要保留一位啟用中的系統管理員，否則沒有人能管理帳號")
+        elif coll == "settings" and body["id"] == "security":
+            bad = accounts.check_policy(body)
+            if bad:
+                raise Invalid(bad)
+        elif coll == "skills":
             _need(body, "name", "risk", "triggers", "reply")
             if body["risk"] not in ("低", "中", "高"):
                 raise Invalid("風險必須是 低／中／高")
@@ -204,12 +228,17 @@ def describe(cfg, coll, before, after):
 def submit(store, user, coll, doc_id, body, op="update", note=""):
     cfg = store.snapshot()
     pol = policy(cfg, coll)
-    if user["role"] not in pol["editors"]:
-        raise Forbidden(f"{user['role_name']}沒有修改「{pol['name']}」的權限")
+    if user["role"] not in editors_of(pol, coll, doc_id):
+        raise Forbidden(f"{user['role_name']}沒有修改「{'登入與密碼政策' if doc_id == 'security' and coll == 'settings' else pol['name']}」的權限")
     before = cfg.get(coll, {}).get(doc_id)
     if op == "delete":
         if before is None:
             raise Invalid("要刪除的文件不存在")
+        if coll == "users":
+            if doc_id == user["id"]:
+                raise Invalid("不能刪除自己的帳號")
+            if not [u for u in cfg["users"].values() if u["id"] != doc_id and u.get("enabled", True) and cfg["roles"][u["role"]].get("admin")]:
+                raise Invalid("至少要保留一位啟用中的系統管理員")
         after = None
     else:
         body = dict(body, id=doc_id)
