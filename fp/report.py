@@ -1,0 +1,159 @@
+"""成效報告：PoC 要回答「有沒有用、穩不穩、花多少」，用同一批對話紀錄算出來，並對照事先訂好的驗收門檻。
+
+門檻放在設定（settings/poc），先訂再看結果；樣本太少或含模擬流量時不判定達標與否，照實標示。
+"""
+import csv
+import html
+import io
+import json
+
+from .store import now
+
+MIN_SAMPLE = 30
+TARGETS = [  # 代號、名稱、方向、預設門檻、單位
+    ("answer_rate", "回答率", ">=", 80, "%"), ("handoff_rate", "轉真人率", "<=", 20, "%"), ("satisfaction", "滿意度（按讚占比）", ">=", 80, "%"),
+    ("eval_pass", "題庫通過率", ">=", 85, "%"), ("p95_latency_ms", "回覆時間（95% 的對話在這之內）", "<=", 5000, "毫秒"), ("review_backlog", "待審回覆", "<=", 30, "則"),
+]
+SCOPES = {"all": "全部對話", "real": "只看實際對話", "sim": "只看模擬流量"}
+
+
+def targets(cfg):
+    doc = (cfg.get("settings") or {}).get("poc") or {}
+    return {k: (doc.get("targets") or {}).get(k, d) for k, _, _, d, _ in TARGETS}
+
+
+def check_targets(doc):
+    t = doc.get("targets")
+    if not isinstance(t, dict):
+        return "缺少 targets"
+    for k, name, _, _, unit in TARGETS:
+        v = t.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or (unit == "%" and v > 100):
+            return f"「{name}」要是合理的數字"
+    return None
+
+
+def build(store, cfg, scope="all"):
+    scope = scope if scope in SCOPES else "all"
+    conv = store.q("SELECT id,at,channel,skills,ok,handoff,latency_ms,tokens,cost,guards,simulated,review_status FROM conversations ORDER BY id")
+    sim_n = sum(c["simulated"] for c in conv)
+    rows = [c for c in conv if scope == "all" or (scope == "sim") == bool(c["simulated"])]
+    n, ids = len(rows), {c["id"] for c in rows}
+    pct = lambda k, d=None: round(k / (n if d is None else d) * 100, 1) if (n if d is None else d) else 0
+    up = down = shown = clicked = 0
+    for e in store.q("SELECT conv_id,type,data FROM events"):
+        if e["conv_id"] not in ids:
+            continue
+        d = json.loads(e["data"] or "{}")
+        if e["type"] == "feedback":
+            up += d.get("value") == "up"
+            down += d.get("value") == "down"
+        elif e["type"] == "reco_shown":
+            shown += 1
+        elif e["type"] == "cta_click" and d.get("offer"):
+            clicked += 1
+    lat = sorted(c["latency_ms"] for c in rows)
+    ev = store.q("SELECT passed,total,at FROM evalruns ORDER BY id DESC LIMIT 1")
+    ch_names = {c["id"]: c["name"] for c in cfg["channels"].values()}
+    sk_names = {s["id"]: s["name"] for s in cfg["skills"].values()}
+    by_ch, by_sk, by_day = {}, {}, {}
+    for c in rows:
+        d = by_ch.setdefault(c["channel"], {"name": ch_names.get(c["channel"], c["channel"]), "n": 0, "ok": 0, "handoff": 0})
+        d["n"] += 1
+        d["ok"] += c["ok"]
+        d["handoff"] += c["handoff"]
+        for s in filter(None, c["skills"].split("、")):
+            k = by_sk.setdefault(s, {"name": sk_names.get(s, s), "n": 0, "ok": 0})
+            k["n"] += 1
+            k["ok"] += c["ok"]
+        by_day[c["at"][:10]] = by_day.get(c["at"][:10], 0) + 1
+    cost = round(sum(c["cost"] for c in rows), 2)
+    val = {"answer_rate": pct(sum(c["ok"] for c in rows)), "handoff_rate": pct(sum(c["handoff"] for c in rows)),
+           "satisfaction": pct(up, up + down) if up + down else None, "eval_pass": round(ev[0]["passed"] / ev[0]["total"] * 100, 1) if ev and ev[0]["total"] else None,
+           "p95_latency_ms": lat[max(0, int(n * 0.95) - 1)] if n else None, "review_backlog": sum(1 for c in rows if c["review_status"] == "待審")}
+    tg, real_n = targets(cfg), n - sum(c["simulated"] for c in rows)
+    checks = []
+    for k, name, op, _, unit in TARGETS:
+        v, goal = val[k], tg[k]
+        if v is None:
+            state, why = "尚無資料", {"satisfaction": "還沒有人按讚或倒讚", "eval_pass": "還沒有執行評測"}.get(k, "沒有對話")
+        elif k not in ("eval_pass",) and n < MIN_SAMPLE:
+            state, why = "樣本不足", f"只有 {n} 則對話，至少 {MIN_SAMPLE} 則才判定"
+        elif k == "satisfaction" and up + down < 10:
+            state, why = "樣本不足", f"只有 {up + down} 筆評價，至少 10 筆才判定"
+        else:
+            state, why = ("達標" if (v >= goal if op == ">=" else v <= goal) else "未達標"), ""
+        checks.append({"id": k, "name": name, "op": "不低於" if op == ">=" else "不高於", "goal": goal, "unit": unit, "value": v, "state": state, "why": why})
+    api = store.q("SELECT client_id, SUM(calls) calls, SUM(errors) errors, SUM(limited) limited FROM api_usage GROUP BY client_id")
+    names = {c["id"]: c["name"] for c in (cfg.get("api_clients") or {}).values()}
+    return {
+        "at": now(), "scope": scope, "scope_name": SCOPES[scope], "scopes": SCOPES, "n": n, "real": real_n, "simulated": n - real_n, "all_simulated": sim_n, "all": len(conv),
+        "period": [rows[0]["at"][:10], rows[-1]["at"][:10]] if rows else [], "values": val, "checks": checks, "min_sample": MIN_SAMPLE,
+        "caveat": ("這份報告含 " + str(n - real_n) + " 則模擬流量，數字只能說明「系統算得出這些指標」，不能當成 PoC 的成果。" if n - real_n else "") if n else "還沒有對話紀錄。",
+        "feedback": {"up": up, "down": down}, "reco": {"shown": shown, "clicked": clicked, "ctr": pct(clicked, shown)},
+        "usage": {"avg_latency_ms": round(sum(lat) / n) if n else 0, "tokens": sum(c["tokens"] for c in rows), "cost": cost, "cost_per_conv": round(cost / n, 3) if n else 0,
+                  "guard_hits": sum(1 for c in rows if c["guards"] not in ("", "[]")), "fallback_rate": pct(sum(1 for c in rows if not c["skills"]))},
+        "by_channel": [dict(d, answer_rate=round(d["ok"] / d["n"] * 100, 1), handoff_rate=round(d["handoff"] / d["n"] * 100, 1)) for d in by_ch.values()],
+        "by_skill": [dict(d, answer_rate=round(d["ok"] / d["n"] * 100, 1)) for d in sorted(by_sk.values(), key=lambda d: -d["n"])[:12]],
+        "by_day": [{"day": k, "n": v} for k, v in sorted(by_day.items())][-31:],
+        "api": [{"name": names.get(a["client_id"], a["client_id"]), "calls": a["calls"] or 0, "errors": a["errors"] or 0, "limited": a["limited"] or 0} for a in api],
+        "backlog": {"kb_gaps": len(store.q("SELECT 1 FROM kb_gaps WHERE status='待處理'")), "unmatched": len(store.q("SELECT 1 FROM unmatched")),
+                    "changes": len(store.q("SELECT 1 FROM changes WHERE status='待覆核'"))},
+        "cost_note": "成本與 token 數在沒有接模型時是依字數估的模擬值。",
+    }
+
+
+def _fmt(c):
+    return "—" if c["value"] is None else f"{c['value']:,}{'%' if c['unit'] == '%' else ' ' + c['unit']}"
+
+
+def to_csv(d):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["FinPulse Agent Platform 成效報告", d["at"], d["scope_name"], f"{d['n']} 則對話（實際 {d['real']}、模擬 {d['simulated']}）"])
+    if d["caveat"]:
+        w.writerow([d["caveat"]])
+    w.writerow([])
+    w.writerow(["驗收指標", "門檻", "目前", "結果", "說明"])
+    for c in d["checks"]:
+        w.writerow([c["name"], f"{c['op']} {c['goal']}{'%' if c['unit'] == '%' else ' ' + c['unit']}", _fmt(c), c["state"], c["why"]])
+    w.writerow([])
+    w.writerow(["通路", "對話數", "回答率%", "轉真人率%"])
+    for r in d["by_channel"]:
+        w.writerow([r["name"], r["n"], r["answer_rate"], r["handoff_rate"]])
+    w.writerow([])
+    w.writerow(["情境", "次數", "回答率%"])
+    for r in d["by_skill"]:
+        w.writerow([r["name"], r["n"], r["answer_rate"]])
+    w.writerow([])
+    w.writerow(["日期", "對話數"])
+    for r in d["by_day"]:
+        w.writerow([r["day"], r["n"]])
+    w.writerow([])
+    u = d["usage"]
+    w.writerow(["平均回覆毫秒", u["avg_latency_ms"], "token", u["tokens"], "成本 NT$", u["cost"], "每則成本", u["cost_per_conv"], d["cost_note"]])
+    return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+def to_html(d, version, who):
+    q = lambda s: html.escape(str(s if s is not None else ""))
+    cls = {"達標": "ok", "未達標": "td", "樣本不足": "pt", "尚無資料": "og"}
+    u = d["usage"]
+    mx = max([r["n"] for r in d["by_day"]] or [1])
+    return f"""<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>成效報告｜FinPulse Agent Platform</title><style>
+body{{font-family:"Microsoft JhengHei","PingFang TC","Noto Sans CJK TC",sans-serif;color:#1F2937;margin:28px auto;max-width:980px;padding:0 20px;font-size:13px;line-height:1.6}}
+h1{{color:#13294B;font-size:22px;margin:0}}h2{{color:#13294B;font-size:16px;border-left:4px solid #D4892A;padding-left:8px;margin:24px 0 8px}}
+table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #E2E6EC;padding:5px 8px;text-align:left}}th{{background:#F6F7F9;color:#13294B}}
+.s{{font-weight:800;border-radius:3px;padding:1px 7px}}.ok{{background:#E6F4EC;color:#1E7A4D}}.pt{{background:#FDF4E7;color:#A3621A}}.td{{background:#FBE9E7;color:#B5382B}}.og{{background:#EEF1F5;color:#4F5B6B}}
+.m{{color:#6B7685}}.box{{background:#FDF4E7;border:1px solid #EBC88F;border-radius:6px;padding:8px 12px;margin:10px 0}}.bar{{display:inline-block;height:9px;background:#13294B;border-radius:2px;vertical-align:middle}}
+@media print{{body{{margin:0;max-width:none}}tr{{break-inside:avoid}}}}</style></head><body>
+<h1>成效報告</h1><div class="m">FinPulse Agent Platform v{q(version)}｜{q(d['scope_name'])}｜{q(' ～ '.join(d['period']))}｜{d['n']} 則對話（實際 {d['real']}、模擬 {d['simulated']}）｜產出 {q(d['at'])}｜{q(who)}</div>
+{f'<div class="box">{q(d["caveat"])}</div>' if d['caveat'] else ''}
+<h2>驗收指標</h2><table><tr><th>指標</th><th>門檻</th><th>目前</th><th>結果</th><th>說明</th></tr>{''.join(f"<tr><td>{q(c['name'])}</td><td>{q(c['op'])} {c['goal']}{'%' if c['unit'] == '%' else ' ' + q(c['unit'])}</td><td><b>{q(_fmt(c))}</b></td><td><span class='s {cls[c['state']]}'>{q(c['state'])}</span></td><td class='m'>{q(c['why'])}</td></tr>" for c in d['checks'])}</table>
+<h2>各通路</h2><table><tr><th>通路</th><th>對話數</th><th>回答率</th><th>轉真人率</th></tr>{''.join(f"<tr><td>{q(r['name'])}</td><td>{r['n']}</td><td>{r['answer_rate']}%</td><td>{r['handoff_rate']}%</td></tr>" for r in d['by_channel'])}</table>
+<h2>客戶問什麼</h2><table><tr><th>情境</th><th>次數</th><th>回答率</th></tr>{''.join(f"<tr><td>{q(r['name'])}</td><td>{r['n']}</td><td>{r['answer_rate']}%</td></tr>" for r in d['by_skill'])}</table>
+<h2>每日對話量</h2><table>{''.join(f"<tr><td style='width:110px'>{q(r['day'])}</td><td><span class='bar' style='width:{max(2, round(r['n'] / mx * 420))}px'></span> {r['n']}</td></tr>" for r in d['by_day'])}</table>
+<h2>用量與成本</h2><table><tr><th>平均回覆時間</th><th>token</th><th>成本</th><th>每則成本</th><th>觸發護欄</th><th>推薦曝光／點擊</th><th>評價 讚／倒讚</th></tr>
+<tr><td>{u['avg_latency_ms']:,} 毫秒</td><td>{u['tokens']:,}</td><td>NT${u['cost']:,}</td><td>NT${u['cost_per_conv']}</td><td>{u['guard_hits']} 則</td><td>{d['reco']['shown']}／{d['reco']['clicked']}（{d['reco']['ctr']}%）</td><td>{d['feedback']['up']}／{d['feedback']['down']}</td></tr></table>
+<div class="m">{q(d['cost_note'])}</div>
+<h2>待處理</h2><div>知識缺口 {d['backlog']['kb_gaps']} 題、沒聽懂的說法 {d['backlog']['unmatched']} 個、待覆核變更 {d['backlog']['changes']} 張。</div></body></html>""".encode("utf-8")

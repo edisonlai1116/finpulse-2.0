@@ -266,3 +266,10 @@ a.lk{color:var(--gold);font-weight:900;cursor:pointer;white-space:nowrap}
 /* ---- 對外 API ---- */
 pre.apipre{font-family:Consolas,Menlo,"Courier New",monospace;font-size:12px;line-height:1.55;background:#0F1F3A;color:#E6ECF5;border-radius:6px;padding:10px 12px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-all}
 a.b{display:inline-flex;align-items:center;border-radius:5px;padding:5px 12px;font-weight:900;font-size:13px;white-space:nowrap;text-decoration:none;background:#fff;color:var(--navy);border:1px solid var(--line)}
+
+/* ---- 成效報告、環境搬遷 ---- */
+.grid.rpg{grid-template-columns:repeat(3,1fr)}.rpg .kpi b small{font-size:13px;color:var(--mut)}.rpg .kpi>div{margin-top:5px}
+.pkgl{font-size:12.5px;line-height:1.9;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px 10px;margin:6px 0}
+#pkgfile{font-size:13px;max-width:100%}
+.rpb .brow{grid-template-columns:110px 1fr 128px}
+@media(max-width:820px){.grid.rpg{grid-template-columns:1fr 1fr!important}.rpb .brow{grid-template-columns:84px 1fr 112px}}

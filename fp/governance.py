@@ -10,7 +10,7 @@
 import json
 import re
 
-from . import accounts, expr, reco, tools
+from . import accounts, expr, reco, report, tools
 from .store import now
 
 
@@ -84,6 +84,10 @@ def validate(cfg, coll, body):
                 raise Invalid("至少要保留一位啟用中的系統管理員，否則沒有人能管理帳號")
         elif coll == "settings" and body["id"] == "security":
             bad = accounts.check_policy(body)
+            if bad:
+                raise Invalid(bad)
+        elif coll == "settings" and body["id"] == "poc":
+            bad = report.check_targets(body)
             if bad:
                 raise Invalid(bad)
         elif coll == "api_clients":

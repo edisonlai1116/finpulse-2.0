@@ -51,6 +51,8 @@ function topBar() {
   document.querySelector('.top .tbtn.g').style.display = demo ? '' : 'none';
   document.querySelector('.top .env').textContent = demo ? 'PoC・只使用模擬資料' : 'PoC・模擬資料・' + S.boot.auth.mode_name;
 }
+async function dl(path, fallback) { const r = await fetch(path, {headers: {'X-User': S.uid, 'X-FP-Request': '1'}}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '下載失敗');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get('Content-Disposition') || '').replace(/.*filename="([^"]+)".*/, '$1') || fallback; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
 async function boot() { S.boot = await api('GET', '/api/bootstrap'); topBar(); $('authwall').classList.remove('on'); S.walled = null; }
 const riskTag = r => `<span class="tag ${r === '高' ? 'bad' : r === '中' ? 'g' : 'ok'}">${r}</span>`;
 const stTag = s => `<span class="tag ${/已發布|已核准|已上架|已生效|合格$/.test(s) && s !== '不合格' ? 'ok' : /覆核|草稿|待審/.test(s) ? 'g' : /退回|不合格|下架/.test(s) ? 'bad' : ''}">${esc(s)}</span>`;
@@ -150,10 +152,10 @@ function genHtml(u) {
 }
 
 /* ============================== 後台：共用 ============================== */
-const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'], ['Agent', 'api', '對外 API'],
+const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'report', '成效報告'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'], ['Agent', 'api', '對外 API'],
   ['語意層', 'sem', '詞庫・本體・字典'], ['語意層', 'graph', '知識圖譜'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
-  ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '帳號與權限'], ['治理', 'comply', '合規對照'], ['治理', 'audit', '稽核紀錄'],
+  ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '帳號與權限'], ['治理', 'comply', '合規對照'], ['治理', 'migrate', '環境搬遷'], ['治理', 'audit', '稽核紀錄'],
   ['品質', 'evals', '評測題庫'], ['品質', 'logs', '對話與追蹤']];
 // ---------- 知識圖譜：力導向版面（節點互斥、關係像彈簧拉近），以及拖曳、縮放、平移
 const KGR = {customer: 32, card: 28, campaign: 27, offer: 24, tier: 23, segment: 23, region: 22, category: 22, note: 25};
@@ -844,6 +846,42 @@ const P = {
     return head('帳號與權限', '誰可以登入、誰可以改什麼、誰可以核准什麼。帳號異動與政策調整都走覆核，並留下稽核紀錄', tab === 'acc' ? `<span class="mut sm">變更風險 ${riskTag('高')}</span><button class="b g" onclick="A.sel('users','__new')">＋ 新增帳號</button>` : '') + top + seg + body;
   },
 
+  async report() {
+    await need('settings');
+    const scope = S.tab.rpScope || 'all', d = await api('GET', '/api/report?scope=' + scope), u = d.usage, cls = {'達標': 'ok', '未達標': 'bad', '樣本不足': 'g', '尚無資料': 'b'};
+    const fmt = c => c.value == null ? '—' : c.value.toLocaleString('en-US') + (c.unit === '%' ? '%' : ''), canEdit = me().role === 'data', mx = Math.max(1, ...d.by_day.map(x => x.n));
+    return head('成效報告', 'PoC 要回答三件事：有沒有用、穩不穩、花多少。門檻先訂好，數字由對話紀錄算出來', `<button class="b l" onclick="A.rpExport('csv')">匯出 CSV</button><button class="b g" onclick="A.rpExport('html')">下載報告</button>`)
+      + `<div class="seg2" style="max-width:480px;margin-bottom:10px">${Object.entries(d.scopes).map(([k, v]) => `<button class="${scope === k ? 'on' : ''}" onclick="A.tabs('rpScope','${k}')">${v}</button>`).join('')}</div>`
+      + (d.caveat ? `<div class="note" id="rpcav">${esc(d.caveat)}</div>` : '')
+      + `<div class="mut sm" style="margin:4px 0 8px">${d.n.toLocaleString('en-US')} 則對話（實際 ${d.real}、模擬 ${d.simulated}）${d.period.length ? '・' + d.period.join(' ～ ') : ''}・少於 ${d.min_sample} 則不判定達標與否</div>
+      <div class="grid rpg">${d.checks.map(c => `<div class="card kpi" id="rp_${c.id}"><b>${fmt(c)}${c.unit !== '%' && c.value != null ? `<small> ${esc(c.unit)}</small>` : ''}</b><span>${esc(c.name)}</span><i>門檻：${c.op} ${c.goal.toLocaleString('en-US')}${c.unit === '%' ? '%' : ' ' + esc(c.unit)}</i><div><span class="tag ${cls[c.state]}">${c.state}</span>${c.why ? ` <span class="mut sm">${esc(c.why)}</span>` : ''}</div></div>`).join('')}</div>
+      <div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">各通路</div></div><table><tr><th>通路</th><th>對話數</th><th>回答率</th><th>轉真人率</th></tr>${d.by_channel.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${r.n}</td><td>${r.answer_rate}%</td><td>${r.handoff_rate}%</td></tr>`).join('') || '<tr><td colspan="4" class="mut">尚無資料</td></tr>'}</table>
+          <div class="dt"><div class="h2">用量與成本<small>${esc(d.cost_note)}</small></div><table class="kgp"><tr><td>平均回覆時間</td><td>${u.avg_latency_ms.toLocaleString('en-US')} 毫秒</td></tr><tr><td>成本</td><td>NT$${u.cost.toLocaleString('en-US')}（每則 NT$${u.cost_per_conv}）・${u.tokens.toLocaleString('en-US')} tokens</td></tr>
+            <tr><td>觸發護欄</td><td>${u.guard_hits} 則・答不了 ${u.fallback_rate}%</td></tr><tr><td>推薦</td><td>曝光 ${d.reco.shown}、點擊 ${d.reco.clicked}（${d.reco.ctr}%）</td></tr><tr><td>客戶評價</td><td>讚 ${d.feedback.up}、倒讚 ${d.feedback.down}</td></tr>
+            <tr><td>待處理</td><td>知識缺口 ${d.backlog.kb_gaps} 題、沒聽懂的說法 ${d.backlog.unmatched} 個、待覆核變更 ${d.backlog.changes} 張</td></tr>${d.api.map(a => `<tr><td>API：${esc(a.name)}</td><td>${a.calls} 次呼叫${a.limited ? `，被限流 ${a.limited} 次` : ''}</td></tr>`).join('')}</table></div></div>
+        <div class="card dt"><div class="h2">客戶問什麼<small>前 12 種情境</small></div><div class="rpb">${bars(d.by_skill, r => r.name, r => r.n, r => `${r.n} 次・答得出 ${r.answer_rate}%`)}</div>
+          <div class="h2" style="margin-top:12px">每日對話量</div>${d.by_day.map(r => `<div class="brow"><span>${r.day.slice(5)}</span><div class="bar"><i style="width:${r.n / mx * 100}%"></i></div><span class="mut">${r.n}</span></div>`).join('') || '<div class="mut sm">尚無資料</div>'}</div></div>
+      <div class="card dt"><div class="h2">驗收門檻<small>示意值，請依 PoC 計畫調整；改門檻屬中風險，主管核准後生效</small></div>
+        <div class="grid rpg">${d.checks.map(c => `<div class="fr" style="grid-template-columns:1fr 96px"><label>${esc(c.name)}（${c.op}，${esc(c.unit)}）</label><div><input type="number" id="tg_${c.id}" value="${c.goal}"${canEdit ? '' : ' disabled'}></div></div>`).join('')}</div>
+        ${canEdit ? '<div class="syn"><button class="b" onclick="A.rpTargets()">送出覆核</button></div>' : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改門檻。可修改的角色：數據團隊</div>`}</div>`;
+  },
+
+  async migrate() {
+    const r = await api('GET', '/api/package'), pv = S.tab.pkgDiff, tag = {'待覆核': 'g', '已套用': 'ok', '已退回': 'n', '已還原': 'b'};
+    const sum = pv && !pv.problems.length ? Object.values(pv.summary).filter(x => x.added || x.changed) : [];
+    return head('環境搬遷', '把一個環境的設定整包搬到另一個環境（示範站 → 公司電腦、測試 → 正式）。先看差異，一張搬遷單核准後整包套用，可整包還原', '')
+      + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card dt"><div class="h2">① 從這個環境匯出</div><div class="cmpt">下載一個設定包（JSON），內含：${esc(r.colls.join('、'))}。</div>
+          <div class="note b">不會帶出去的：帳號與密碼、登入與密碼政策、API 用戶端與金鑰、模型金鑰、模擬客戶、對話與稽核紀錄。這些屬於各環境自己的。</div><div class="syn"><button class="b" onclick="A.pkgExport()">下載設定包</button></div></div>
+        <div class="card dt"><div class="h2">② 匯入到這個環境</div><div class="cmpt">選擇從另一個環境下載的設定包。只會新增與更新，不會刪除這裡多出來的設定。</div>
+          <div class="syn"><input type="file" id="pkgfile" accept=".json,application/json" onchange="A.pkgFile(this)"></div>
+          ${pv ? (pv.problems.length ? `<div class="note r" id="pkgbad">${esc(pv.problems.join('；'))}</div>` : pv.total ? `<div class="note" id="pkgok">和這個環境比較：新增 ${sum.reduce((a, x) => a + x.added, 0)} 份、更新 ${sum.reduce((a, x) => a + x.changed, 0)} 份（${esc(sum.map(x => `${x.name} ${x.added + x.changed}`).join('、'))}）。來源：${esc(S.tab.pkg.source || '未註明')}，${esc((S.tab.pkg.exported_at || '').slice(0, 16))} 由 ${esc(S.tab.pkg.exported_by || '')} 匯出。</div>
+            <div class="pkgl">${pv.items.slice(0, 60).map(i => `<span class="tag ${i.op === '新增' ? 'ok' : 'g'}">${i.op}</span> ${esc(i.coll_name)}｜${esc(i.name)}`).join('<br>')}${pv.total > 60 ? `<br><span class="mut">…還有 ${pv.total - 60} 份</span>` : ''}</div>
+            ${r.can_submit ? `<div class="fr"><label>說明</label><div><input type="text" id="pkgnote" placeholder="例如：示範站 11/29 的設定搬到公司電腦"></div></div><div class="syn"><button class="b" onclick="A.pkgSubmit()">送出搬遷單</button><span class="mut sm">高風險：風控法遵核准後才套用</span></div>` : `<div class="note b">送出搬遷單需要數據團隊或系統管理員。</div>`}` : '<div class="note b" id="pkgsame">設定包和這個環境完全相同，沒有需要搬遷的。</div>') : ''}</div></div>
+      <div class="card"><div class="dt"><div class="h2">搬遷單</div></div><table><tr><th>#</th><th>時間</th><th>來源</th><th>送出</th><th>內容</th><th>狀態</th><th></th></tr>${r.items.map(m => `<tr><td>${m.id}</td><td class="mut" style="white-space:nowrap">${m.at.slice(5, 16)}</td><td>${esc(m.source || '未註明')}<div class="mut sm">${esc(m.note || '')}</div></td><td>${esc(S.boot.users.find(u => u.id === m.by)?.name || m.by)}</td>
+        <td class="sm">新增 ${m.summary.added}、更新 ${m.summary.changed}<div class="mut">${esc(Object.entries(m.summary.by_coll || {}).map(([k, v]) => `${k} ${v[0] + v[1]}`).join('、'))}</div></td><td><span class="tag ${tag[m.status]}">${m.status}</span>${m.decided_by ? `<div class="mut sm">${esc(S.boot.users.find(u => u.id === m.decided_by)?.name || m.decided_by)}</div>` : ''}</td>
+        <td style="white-space:nowrap">${m.status === '待覆核' && r.can_decide ? `<button class="b ok s" onclick="A.pkgDecide(${m.id},'approve')">核准並套用</button> <button class="b l s" onclick="A.pkgDecide(${m.id},'reject')">退回</button>` : m.status === '已套用' && r.can_decide ? `<button class="b bad s" onclick="A.pkgDecide(${m.id},'revert')">整包還原</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="mut">還沒有搬遷單</td></tr>'}</table></div>`;
+  },
+
   async api() {
     await need('channels');
     const st = Object.fromEntries((await api('GET', '/api/apiclients')).items.map(x => [x.id, x])), canKey = ['admin', 'data'].includes(me().role), key = S.tab.apiKey;
@@ -1002,6 +1040,16 @@ const A = {
   async apiTry() { await guard(async () => { const k = S.tab.apiKey, c = byId('api_clients', k.id), staff = (c.channels || [])[0] === 'staff';
     const r = await fetch('/v1/chat', {method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + k.key}, body: JSON.stringify({customer_id: 'C001', text: staff ? '有沒有更適合我的卡？' : '幣倍卡機場貴賓室可以用幾次'})});
     S.tab.apiOut = 'HTTP ' + r.status + '\n' + JSON.stringify(await r.json(), null, 2); await renderBack(); }); },
+  async rpExport(fmt) { await guard(async () => { await dl(`/api/report/export?fmt=${fmt}&scope=${S.tab.rpScope || 'all'}`, 'report.' + fmt); toast(fmt === 'csv' ? '✓ 已匯出 CSV' : '✓ 已下載；用瀏覽器開啟後可列印或另存 PDF'); }); },
+  async rpTargets() { await guard(async () => { const cur = byId('settings', 'poc') || {id: 'poc', targets: {}}, t = Object.assign({}, cur.targets);
+    document.querySelectorAll('[id^="tg_"]').forEach(el => { t[el.id.slice(3)] = Number(el.value); }); const ch = await api('PUT', '/api/cfg/settings/poc', {body: Object.assign({}, cur, {targets: t})}); toast(`已送出覆核（#${ch.id}），主管核准後生效`, 'w'); await renderBack(); }); },
+  async pkgExport() { await guard(async () => { await dl('/api/package/export', 'finpulse_config.json'); toast('✓ 已下載設定包'); await renderBack(); }); },
+  pkgFile(el) { const f = el.files && el.files[0]; if (!f) return; const rd = new FileReader();
+    rd.onload = () => guard(async () => { let pkg; try { pkg = JSON.parse(rd.result); } catch (e) { throw new Error('這個檔案不是合法的 JSON'); } S.tab.pkg = pkg; S.tab.pkgDiff = await api('POST', '/api/package/preview', {package: pkg}); await renderBack(); }); rd.readAsText(f); },
+  async pkgSubmit() { await guard(async () => { const m = await api('POST', '/api/package/submit', {package: S.tab.pkg, note: $('pkgnote').value}); S.tab.pkg = S.tab.pkgDiff = null; toast(`搬遷單 #${m.id} 已送出，等風控法遵核准`, 'w'); await renderBack(); }); },
+  async pkgDecide(id, act) { await guard(async () => { if (act === 'revert' && !confirm('整包還原：這張搬遷單更新過的設定改回原樣、新增的拿掉（之後又被改過的不動）。確定嗎？')) return;
+    const m = await api('POST', `/api/package/${id}/${act}`, {}); Object.keys(D).forEach(k => delete D[k]); S.boot = await api('GET', '/api/bootstrap');
+    toast(act === 'approve' ? `✓ 搬遷單 #${id} 已套用` : act === 'reject' ? '已退回' : `已還原 ${m.reverted} 份${m.skipped.length ? '；' + m.skipped.length + ' 份之後又被改過，沒有動' : ''}`, act === 'approve' ? '' : 'w'); await renderBack(); }); },
   async auditVerify() { await guard(async () => { S.tab.audV = await api('GET', '/api/audit/verify'); S.tab.audV.at = new Date().toLocaleTimeString('zh-TW', {hour12: false}); toast(S.tab.audV.ok ? '✓ 稽核紀錄完整，沒有被改動' : '✗ 稽核紀錄不完整', S.tab.audV.ok ? '' : 'r'); await renderBack(); }); },
   cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; if (/^S?\d{1,7}$/.test(id)) id = 'S' + id.replace('S', '').padStart(7, '0');  // 「42」「S42」都當成 S0000042
     const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;

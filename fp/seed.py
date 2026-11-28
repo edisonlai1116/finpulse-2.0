@@ -28,6 +28,8 @@ SETTINGS = [
      "blocked_reply": "這個要求我無法處理。我可以協助您查詢信用卡的帳單、額度、回饋、活動或權益。"},
     {"id": "model_routes", "routes": {"意圖判斷": "S", "語意比對": "E", "回覆生成": "L", "合規檢核": "G", "備援": "H"}, "temperature": 0.2, "max_tokens": 400},
     {"id": "governance", "review_sample_rate": 0.1, "four_eyes": True},
+    # PoC 驗收門檻（示意值，請依 PoC 計畫調整）：成效報告用它判定達標與否
+    {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30}},
     # 登入與密碼政策（帳號密碼模式才用得到）；改這份屬高風險，只有系統管理員能送、風控法遵核准
     {"id": "security", "min_len": 12, "classes": 3, "history": 5, "max_age_days": 90, "lock_after": 5, "lock_minutes": 15, "idle_minutes": 15, "session_hours": 8},
     # AI 學習：enabled 開關；min_count 出現幾次才成為建議；auto_apply＋auto_min_count 自動套用的條件；review_cap 每週最多請人審幾件；every_n 每幾則對話學一輪

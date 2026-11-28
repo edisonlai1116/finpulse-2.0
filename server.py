@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, apigw, compliance, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, apigw, compliance, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -190,6 +190,63 @@ def audit_export(req):
     w.writerow(["最後一筆指紋", ver["head"], "金鑰簽章", "是" if ver["signed"] else "否"])
     STORE.audit(req.user, "匯出稽核紀錄", f"{len(rows)} 筆", "條件：" + (json.dumps({k: v for k, v in req.query.items() if v}, ensure_ascii=False) if any(req.query.values()) else "全部"))
     return Raw(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"finpulse_audit_{now()[:10]}.csv")
+
+
+# ---------------------------------------------------------------- 成效報告、環境搬遷
+
+@route("GET", "/api/report")
+def report_get(req):
+    return report.build(STORE, STORE.snapshot(), req.query.get("scope", "all"))
+
+
+@route("GET", "/api/report/export")
+def report_export(req):
+    d = report.build(STORE, STORE.snapshot(), req.query.get("scope", "all"))
+    fmt = "csv" if req.query.get("fmt") == "csv" else "html"
+    STORE.audit(req.user, "匯出成效報告", d["scope_name"], f"{d['n']} 則對話・{fmt.upper()}")
+    if fmt == "csv":
+        return Raw(report.to_csv(d), "text/csv; charset=utf-8", f"finpulse_report_{now()[:10]}.csv")
+    return Raw(report.to_html(d, __version__, f"{req.user['name']}（{req.user['role_name']}）"), "text/html; charset=utf-8", f"finpulse_report_{now()[:10]}.html")
+
+
+def _sync_notes(notes, title):
+    for note_id, old in notes:
+        _to_vault({"coll": "notes", "status": "已核准", "doc_id": note_id, "before": old, "title": title}, old)
+
+
+@route("GET", "/api/package")
+def package_list(req):
+    return {"items": migrate.listing(STORE), "colls": [STORE.snapshot()["policies"].get(c, {}).get("name", c) for c in migrate.COLLS],
+            "can_submit": req.user["role"] in ("data", "admin"), "can_decide": "高" in req.user["approve"]}
+
+
+@route("GET", "/api/package/export")
+def package_export(req):
+    pkg = migrate.export(STORE.snapshot(), __version__, req.user["name"], req.headers.get("X-Forwarded-Host") or req.headers.get("Host", ""))
+    STORE.audit(req.user, "匯出設定包", f"{sum(len(v) for v in pkg['collections'].values())} 份設定", f"指紋 {pkg['sha256'][:16]}")
+    return Raw(json.dumps(pkg, ensure_ascii=False, indent=1).encode("utf-8"), "application/json; charset=utf-8", f"finpulse_config_{now()[:10]}.json")
+
+
+@route("POST", "/api/package/preview")
+def package_preview(req):
+    return migrate.diff(STORE.snapshot(), req.body.get("package"))
+
+
+@route("POST", "/api/package/submit")
+def package_submit(req):
+    return migrate.submit(STORE, req.user, req.body.get("package"), str(req.body.get("note") or ""))
+
+
+@route("POST", "/api/package/(\\d+)/(approve|reject|revert)")
+def package_decide(req, mid, act):
+    if act == "revert":
+        out, notes = migrate.revert(STORE, req.user, mid)
+    else:
+        out, notes = migrate.decide(STORE, req.user, mid, act == "approve")
+    _sync_notes(notes, f"搬遷單 #{mid}")
+    if notes or act != "reject":
+        population.index_async(STORE)  # 客群與推薦規則可能變了：背景重算推薦名單
+    return out
 
 
 # ---------------------------------------------------------------- 對外 API（/v1）：靠 API 金鑰，不靠登入身分
@@ -1105,14 +1162,16 @@ def make_store(path, reset=False):
     population.attach(STORE)
     accounts.attach(STORE)
     apigw.attach(STORE)
+    migrate.attach(STORE)
     VAULT = None if path == ":memory:" else os.environ.get("FP_VAULT", seed.VAULT)
     llm.CONN = llm.Connection(None if path == ":memory:" else os.path.join(os.path.dirname(path), "llm_connection.json"))
     if reset or STORE.is_empty():
         STORE.reset(seed.CONFIG)
     else:
         added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies", "api_clients"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
-        if "security" not in STORE.snapshot().get("settings", {}):
-            added += STORE.ensure({"settings": [d for d in seed.CONFIG["settings"] if d["id"] == "security"]}, ("settings",))
+        missing = [d for d in seed.CONFIG["settings"] if d["id"] in ("security", "poc") and d["id"] not in STORE.snapshot().get("settings", {})]
+        if missing:
+            added += STORE.ensure({"settings": missing}, ("settings",))
         if added:
             STORE.audit("system", "版本升級", __version__, "補上：" + "、".join(added))
     return STORE

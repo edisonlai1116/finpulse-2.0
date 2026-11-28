@@ -199,7 +199,7 @@ async def main():
         await pg.click("button:has-text('產生 60 則模擬流量')")
         await pg.wait_for_function("document.querySelector('.kpi b') && +document.querySelector('.kpi b').textContent >= 60", timeout=30000)
         await shot("dashboard")
-        for page in ["kb", "arch", "tools", "models", "products", "market", "personas", "guardrails", "roles", "comply", "audit", "evals", "logs", "api"]:
+        for page in ["kb", "arch", "tools", "models", "products", "market", "personas", "guardrails", "roles", "comply", "audit", "evals", "logs", "api", "report", "migrate"]:
             await open_(page)
             assert await pg.locator("#main h1").count() == 1, page
             assert "note r" not in await pg.inner_html("#main"), f"{page} 顯示錯誤"
@@ -473,6 +473,61 @@ async def main():
         await settle()
         assert api_key not in await pg.inner_text("#main"), "換一個用戶端後不應該還看得到金鑰"
 
+        # 14d 成效報告：有門檻、有結果；含模擬流量時要明講
+        await open_("report")
+        await pg.wait_for_selector("#rp_answer_rate")
+        body = await pg.inner_text("#main")
+        assert "驗收門檻" in body and "回答率" in body and "各通路" in body, body[:300]
+        await pg.evaluate("A.tabs('rpScope','sim')")
+        await settle()
+        assert "模擬" in await pg.inner_text("#main")
+
+        # 14e 環境搬遷：匯入一個改過的設定包 → 看差異 → 送搬遷單 → 風控法遵核准套用 → 整包還原
+        import hashlib
+        import json as _json
+        import tempfile
+        import urllib.request
+        raw = urllib.request.urlopen(urllib.request.Request(BASE + "/api/package/export", headers={"X-User": "u_data"})).read()
+        pkg = _json.loads(raw)
+        m3 = next(d for d in pkg["collections"]["market"] if d["id"] == "M3")
+        old_title = m3["title"]
+        m3["title"] = old_title + "（搬遷測試）"
+        tampered = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        _json.dump(pkg, tampered, ensure_ascii=False)
+        tampered.close()
+        pkg["sha256"] = hashlib.sha256(_json.dumps(pkg["collections"], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        good = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        _json.dump(pkg, good, ensure_ascii=False)
+        good.close()
+        await pg.select_option("#user", "u_data")
+        await settle()
+        await open_("migrate")
+        await pg.set_input_files("#pkgfile", tampered.name)
+        await pg.wait_for_selector("#pkgbad")
+        assert "指紋" in await pg.inner_text("#pkgbad")
+        await pg.set_input_files("#pkgfile", good.name)
+        await pg.wait_for_selector("#pkgok")
+        assert "更新 1 份" in await pg.inner_text("#pkgok") and "搬遷測試" in await pg.inner_text(".pkgl")
+        await pg.fill("#pkgnote", "瀏覽器測試")
+        await pg.click("text=送出搬遷單")
+        await settle()
+        assert "待覆核" in await pg.inner_text("#main") and "核准並套用" not in await pg.inner_text("#main")
+        await pg.select_option("#user", "u_risk")
+        await settle()
+        await pg.click("text=核准並套用")
+        await settle()
+        assert "已套用" in await pg.inner_text("#main")
+        await open_("market")
+        assert "搬遷測試" in await pg.inner_text("#main")
+        await open_("migrate")
+        pg.once("dialog", lambda d: asyncio.ensure_future(d.accept()))
+        await pg.click("button:has-text(\"整包還原\")")
+        await settle()
+        assert "已還原" in await pg.inner_text("#main")
+        await open_("market")
+        assert "搬遷測試" not in await pg.inner_text("#main")
+        await shot("migrate")
+
         # 15 帳號與登入：切到帳號密碼 → 發臨時密碼 → 登出 → 錯誤密碼 → 臨時密碼登入被要求先改 → 稽核可驗證 → 切回示範模式
         n_err = len(errs)
         pw_admin, pw_pm = "Tulip-River-2026!", "Maple-Bridge-4471"
@@ -490,6 +545,7 @@ async def main():
         await pg.fill("#md_p", pw_admin)
         await pg.fill("#md_p2", pw_admin)
         await pg.click("text=確定切換")
+        await pg.wait_for_selector("#authwall", state="hidden")  # 密碼雜湊要算一下，等登入畫面真的收起來
         await pg.wait_for_selector("#whoName b")
         await settle()
         assert "林管理員" in await pg.inner_text("#whoName") and not await pg.is_visible("#user")
@@ -517,6 +573,7 @@ async def main():
         await pg.fill("#aw_n", pw_pm)
         await pg.fill("#aw_n2", pw_pm)
         await pg.click(".awbox .b.g")
+        await pg.wait_for_selector("#authwall", state="hidden")  # 密碼雜湊要算一下，等登入畫面真的收起來
         await pg.wait_for_selector("#whoName b")
         await settle()
         assert "陳專員" in await pg.inner_text("#whoName")
@@ -535,6 +592,7 @@ async def main():
         await pg.fill("#aw_u", "u_admin")
         await pg.fill("#aw_p", pw_admin)
         await pg.click(".awbox .b.g")
+        await pg.wait_for_selector("#authwall", state="hidden")  # 密碼雜湊要算一下，等登入畫面真的收起來
         await pg.wait_for_selector("#whoName b")
         await open_("roles")
         await pg.wait_for_selector(".mode.on")
