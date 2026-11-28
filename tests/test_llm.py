@@ -200,6 +200,39 @@ class FreeModelTest(unittest.TestCase):
 
 
 class LlmApiTest(Api):
+    def test_quality_dimensions_release_gate_and_model_judge(self):
+        code, r = self.call("POST", "/api/evals/run", {})
+        dims = {d["key"]: d for d in r["dims"]}
+        self.assertEqual(dims["wording"]["passed"], dims["wording"]["total"])            # 規則檢查：用語
+        self.assertGreater(dims["cited"]["total"], 5)                                    # 知識庫的答案都要附來源
+        self.assertEqual(dims["cited"]["passed"], dims["cited"]["total"])
+        code, e = self.call("GET", "/api/evals/last")
+        self.assertEqual((e["settings"]["pass_rate_min"], len(e["settings"]["guidelines"])), (0.85, 5))
+        self.assertEqual(self.call("POST", "/api/evals/judge", {})[0], 422)              # 沒有模型不能當裁判
+        srv, seen = fake_llm.make(key="sk-j", model="judge-x")
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.call("PUT", "/api/llm", {"cloud": {"base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1", "model": "judge-x"}, "api_key": "sk-j"})
+        self.assertEqual(self.call("POST", "/api/evals/judge", {}, user="u_pm")[0], 403)
+        code, j = self.call("POST", "/api/evals/judge", {})
+        sm = j["judge"]["summary"]
+        self.assertEqual((code, sm["judged"], sm["errors"]), (200, sm["total"], 0))
+        self.assertEqual(sm["relevant"], sm["judged"])
+        asked = [b for b in seen["bodies"] if "品質評審" in b["messages"][0]["content"]]
+        self.assertEqual(len(asked), sm["total"])
+        self.assertIn("1. 不得保證核卡", asked[0]["messages"][1]["content"])             # 規範逐條送給裁判
+        self.assertIn("依據資料：", asked[0]["messages"][1]["content"])
+        code, e = self.call("GET", "/api/evals/last")
+        self.assertEqual(e["judge"]["summary"]["model"], "OpenAI 相容端點 judge-x")
+        self.assertEqual(e["last"]["passed"], r["passed"])                                # 裁判結果不覆蓋題庫基準
+
+    def test_free_model_cannot_be_the_judge(self):
+        llm.CONN.update({"free": {"enabled": True}})
+        self.addCleanup(lambda: llm.CONN.update({"free": {"enabled": False}}))
+        code, r = self.call("POST", "/api/evals/judge", {})
+        self.assertEqual(code, 422)
+        self.assertIn("額度不夠", r["error"])
+
     def test_approved_offer_copy_is_never_sent_to_the_model(self):
         srv, seen = fake_llm.make()
         self.addCleanup(srv.server_close)

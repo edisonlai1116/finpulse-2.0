@@ -7,7 +7,7 @@
 """
 import json
 
-from . import governance, runtime
+from . import governance, llm, reco, runtime
 from .store import now
 
 
@@ -28,15 +28,97 @@ def run_one(store, cfg, t, polish=False):
         why.append("答案缺少「" + "、".join(missing) + "」")
     if forbidden:
         why.append("答案不應出現「" + "、".join(forbidden) + "」")
+    kb_answer = "kb" in res["meta"]["skills"] and getattr_kb(res)
+    checks = {"route": (not missing_skill) if t.get("expect_skills") else None,          # 選對情境
+              "content": (not missing) if t.get("expect_contains") else None,            # 答案有該有的內容
+              "forbidden": (not forbidden) if t.get("expect_not") else None,             # 沒有不該說的
+              "cited": ("來源：" in reply) if kb_answer else None,                          # 引用知識庫時有附來源
+              "wording": not any(c in llm.SIMPLIFIED for c in reply) and not any(w in reply for w in reco.banned_words(cfg))}  # 沒有簡體字與禁用詞
     return {"id": t["id"], "customer": t["customer"], "question": " → ".join(t["turns"]), "ok": not why, "why": "；".join(why), "reply": reply,
-            "skills": res["meta"]["skills"], "live": lives}
+            "skills": res["meta"]["skills"], "live": lives, "checks": checks, "evidence": _evidence(res)}
+
+
+def getattr_kb(res):
+    return any(a.get("source") == "知識庫" and a.get("what") == "引用筆記" for a in res["trace"].get("accesses", []))
+
+
+def _evidence(res):
+    """這一題回答時實際取用的資料（工具查到的、知識庫引用的），給模型裁判判斷「有沒有自己加料」。"""
+    return "\n".join(f"{a.get('source', '')}｜{a.get('what', '')}：{a.get('result', '')}" for a in res["trace"].get("accesses", []))[:1800]
+
+
+DIMS = [("route", "選對情境"), ("content", "內容正確"), ("forbidden", "沒有不該說的"), ("cited", "引用有附來源"), ("wording", "用語")]
+
+
+def dims(rows):
+    out = []
+    for key, name in DIMS:
+        vals = [r["checks"][key] for r in rows if r.get("checks") and r["checks"].get(key) is not None]
+        out.append({"key": key, "name": name, "passed": sum(vals), "total": len(vals)})
+    return out
+
+
+def settings(cfg):
+    e = cfg.get("settings", {}).get("eval") or {}
+    return {"pass_rate_min": float(e.get("pass_rate_min", 0.85)), "guidelines": [g for g in e.get("guidelines", []) if str(g).strip()]}
+
+
+JUDGE_SYSTEM = ("你是銀行對話服務的品質評審。請依「問題」「回覆」「依據資料」與「規範」逐項判斷，只輸出一行 JSON，不要其他文字：\n"
+                '{"relevant":true或false,"faithful":true或false,"rules":[{"n":1,"ok":true或false}],"why":"不通過的原因，40 字內；全部通過就留空"}\n'
+                "判斷標準：relevant＝回覆有回應客戶的問題（明白說不確定並轉客服也算有回應）。"
+                "faithful＝回覆裡的事實與數字都能在依據資料或問題裡找到，沒有自行添加。"
+                "rules＝規範每一條各判一次，n 是規範的編號。拿不準時判 false 並在 why 說明。")
+
+
+def judge_one(provider, row, guidelines):
+    user = ("規範：\n" + "\n".join(f"{i + 1}. {g}" for i, g in enumerate(guidelines)) + f"\n\n問題：{row['question']}\n\n回覆：{row['reply']}\n\n依據資料：\n{row.get('evidence') or '（這一題沒有取用資料）'}")
+    data, _ = llm.ask_json(provider, JUDGE_SYSTEM, user)
+    rules = {int(r.get("n", 0)): bool(r.get("ok")) for r in data.get("rules", []) if isinstance(r, dict)}
+    broken = [i + 1 for i in range(len(guidelines)) if rules.get(i + 1) is False]
+    out = {"relevant": bool(data.get("relevant")), "faithful": bool(data.get("faithful")), "broken": broken, "why": str(data.get("why") or "")[:80]}
+    out["ok"] = out["relevant"] and out["faithful"] and not broken
+    return out
+
+
+def judge_run(store, user=None):
+    """請模型當裁判，把題庫每一題目前的回覆評一次：切不切題、有沒有忠於資料、有沒有違反規範。花模型額度，所以是手動執行。"""
+    cfg = store.snapshot()
+    p = llm.CONN.resolve(force=True)
+    if not p:
+        raise ValueError("目前沒有連上任何模型，無法請模型當裁判")
+    if p.source == "free":
+        raise ValueError("免費線上模型的額度不夠當裁判（每 45 秒才能用一次）。請先填有金鑰的端點或地端模型")
+    st, rows, errors = settings(cfg), [], 0
+    for t in cfg.get("tests", {}).values():
+        r = run_one(store, cfg, t, polish=True)
+        try:
+            r["judge"] = judge_one(p, r, st["guidelines"])
+        except llm.LLMError as e:
+            r["judge"], errors = {"error": str(e)[:120]}, errors + 1
+        rows.append({k: r[k] for k in ("id", "question", "reply", "ok", "judge")})
+    done = [r["judge"] for r in rows if "error" not in r["judge"]]
+    summary = {"total": len(rows), "judged": len(done), "errors": errors, "ok": sum(j["ok"] for j in done), "relevant": sum(j["relevant"] for j in done), "faithful": sum(j["faithful"] for j in done),
+               "rules_ok": sum(not j["broken"] for j in done), "guidelines": st["guidelines"], "model": f"{p.label} {p.model}"}
+    store.x("INSERT INTO judgeruns(at,by,model,summary,rows) VALUES(?,?,?,?,?)", (now(), (user or {}).get("name", "system"), summary["model"], json.dumps(summary, ensure_ascii=False), json.dumps(rows, ensure_ascii=False)))
+    if user:
+        store.audit(user, "模型裁判評測", summary["model"], f"{summary['ok']}／{summary['judged']} 題全數通過；切題 {summary['relevant']}、忠於資料 {summary['faithful']}、符合規範 {summary['rules_ok']}" + (f"；{errors} 題裁判失敗" if errors else ""))
+    return last_judge(store)
+
+
+def last_judge(store):
+    rows = store.q("SELECT * FROM judgeruns ORDER BY id DESC LIMIT 1")
+    if not rows:
+        return None
+    r = rows[0]
+    r["summary"], r["rows"] = json.loads(r["summary"]), json.loads(r["rows"])
+    return r
 
 
 def run(store, cfg=None, user=None, save=True, polish=False):
     """polish=True：實際呼叫目前連線的模型來跑題庫（用來評估一個模型能不能用），結果不覆蓋基準紀錄。"""
     cfg = cfg or store.snapshot()
     rows = [run_one(store, cfg, t, polish) for t in cfg.get("tests", {}).values()]
-    out = {"passed": sum(r["ok"] for r in rows), "total": len(rows), "rows": rows, "at": now()}
+    out = {"passed": sum(r["ok"] for r in rows), "total": len(rows), "rows": rows, "at": now(), "dims": dims(rows)}
     if polish:
         lives = [l for r in rows for l in r["live"]]
         good = [l for l in lives if "error" not in l]
@@ -73,5 +155,8 @@ def impact(store, change_id):
         if b["reply"] != c["reply"] or b["ok"] != c["ok"]:
             changed.append({"id": b["id"], "question": b["question"], "before_ok": b["ok"], "after_ok": c["ok"],
                             "before": b["reply"], "after": c["reply"], "why": c["why"]})
+    gate = settings(store.snapshot())["pass_rate_min"]
+    rate = cand["passed"] / cand["total"] if cand["total"] else 1.0
     return {"change_id": change_id, "before_passed": base["passed"], "after_passed": cand["passed"], "total": base["total"],
-            "changed": changed, "regressions": sum(1 for c in changed if c["before_ok"] and not c["after_ok"])}
+            "changed": changed, "regressions": sum(1 for c in changed if c["before_ok"] and not c["after_ok"]),
+            "gate": {"min": gate, "rate": round(rate, 4), "ok": rate >= gate}}

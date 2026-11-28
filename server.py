@@ -549,7 +549,18 @@ def llm_test(req):
 
 @route("GET", "/api/evals/last")
 def evals_last(req):
-    return {"last": evals.last(STORE)}
+    last = evals.last(STORE)
+    return {"last": last, "dims": evals.dims(last["rows"]) if last else [], "settings": evals.settings(STORE.snapshot()), "judge": evals.last_judge(STORE)}
+
+
+@route("POST", "/api/evals/judge")
+def evals_judge(req):
+    if req.user["role"] not in ("data", "manager", "risk"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能啟動模型裁判")
+    try:
+        return {"judge": evals.judge_run(STORE, req.user)}
+    except ValueError as e:
+        raise governance.Invalid(str(e))
 
 
 @route("GET", "/api/metrics")

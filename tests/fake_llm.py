@@ -75,6 +75,12 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
                 term = re.search(r"新詞：(.+)", user).group(1).strip()
                 ans = json.dumps({"concept": learn.get(term, "none"), "confidence": 0.9, "reason": "假模型"}, ensure_ascii=False)
                 return self._send(200, {"choices": [{"message": {"role": "assistant", "content": "好的。" + ans}}], "usage": {"total_tokens": 40}})
+            if "品質評審" in system:  # 模型裁判：回覆裡有「一定核准」就判違反第 1 條；有「另外」就判自行添加
+                reply = user.split("回覆：")[1].split("依據資料：")[0]
+                n = len(re.findall(r"^\d+\. ", user.split("問題：")[0], flags=re.M))
+                bad1, added = "一定核准" in reply, "另外" in reply
+                ans = {"relevant": True, "faithful": not added, "rules": [{"n": i + 1, "ok": not (i == 0 and bad1)} for i in range(n)], "why": "保證核准" if bad1 else "自行添加內容" if added else ""}
+                return self._send(200, {"choices": [{"message": {"role": "assistant", "content": json.dumps(ans, ensure_ascii=False)}}], "usage": {"total_tokens": 60}})
             if "知識庫的編輯助手" in system:  # 替知識缺口取標題
                 return self._send(200, {"choices": [{"message": {"role": "assistant", "content": json.dumps({"title": "房貸利率"}, ensure_ascii=False)}}], "usage": {"total_tokens": 20}})
             if "問題：" in user and "資料：" in user and any(w in user.split("問題：")[-1] for w in cannot):  # 模型判斷這些段落答不了

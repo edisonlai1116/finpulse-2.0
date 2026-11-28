@@ -362,6 +362,19 @@ async def main():
         t = await ask("機場休息室一年可以進去幾次")
         assert "4 次" in t and "來源：永豐幣倍卡" in t, t
 
+        # 12b 評測：品質面向＋請模型當裁判
+        await user("u_data")
+        await open_("evals")
+        await pg.click("button:has-text('執行全部評測')")
+        await pg.wait_for_function("document.getElementById('main').innerText.includes('引用有附來源')")
+        await pg.click("button:has-text('請模型評一次')")
+        await pg.wait_for_function("document.getElementById('toast').innerText.includes('裁判完成')", timeout=120000)
+        await settle()
+        m = await pg.inner_text("#main")
+        assert "發布門檻 85%" in m and "切題" in m and "忠於資料" in m, m[:600]
+        await shot("evals_judge")
+        await user("u_pm")
+
         # 13 匯入 Word 檔 → 變成筆記草稿（還沒存，要人檢查後走覆核）
         await open_("kb")
         await pg.set_input_files("#kbfile", SAMPLE_DOCX)
