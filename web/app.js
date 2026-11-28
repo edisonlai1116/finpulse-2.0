@@ -216,6 +216,7 @@ async function collPage(o) {
     + (o.top ? o.top(items) : '') + (!isNew && !doc.id ? '<div class="card dt"><div class="mut">沒有符合的項目。</div></div>' : '')
     + `<div class="two${o.wide ? ' w' : ''}"><div class="card"><table><tr>${o.cols.map(c => `<th>${c[0]}</th>`).join('')}</tr>${items.map(x => `<tr class="c${!isNew && x.id === doc.id ? ' sel' : ''}" onclick="A.sel('${o.coll}','${x.id}')">${o.cols.map(c => `<td>${c[1](x)}</td>`).join('')}</tr>`).join('')}</table></div>
     <div class="card dt"><div class="h2">${isNew ? '新增' : esc(doc.name || doc.title || doc.id)}${isNew ? '' : `<span class="r"><button class="b l s" onclick="A.versions('${o.coll}','${doc.id}')">版本紀錄</button></span>`}</div>
+      ${isNew && o.newTop ? o.newTop : ''}
       ${isNew ? `<div class="fr"><label>代號</label><div><input type="text" id="f_id" placeholder="${o.coll === 'notes' ? '可留空，系統自動產生' : '英數字，例如 K9'}"></div></div>` : ''}
       ${spec.map(f => field(f, doc)).join('')}
       ${o.note ? `<div class="note">${o.note}</div>` : ''}
@@ -456,8 +457,8 @@ const P = {
       <div class="card dt"><div class="h2">Obsidian 資料夾</div>${v ? `<div class="mono sm" style="word-break:break-all">${esc(v.path)}</div>
         <div class="kv2 sm"><span class="tag ok">相同 ${v.same}</span><span class="tag ${v.changed.length ? 'g' : ''}">已修改 ${v.changed.length}</span><span class="tag ${v.new.length ? 'g' : ''}">新檔 ${v.new.length}</span></div>
         ${pend ? `<div class="sm">${esc([...v.changed, ...v.new].join('、'))}</div>` : ''}
-        <div class="syn"><button class="b${pend ? ' g' : ' l'}" onclick="A.kbSync()">從資料夾同步${pend ? '（' + pend + '）' : ''}</button><button class="b l" onclick="$('kbfile').click()">匯入文件</button><input type="file" id="kbfile" accept=".docx,.md,.markdown,.txt" style="display:none" onchange="A.kbImport(this)"></div>
-        <div class="mut sm" style="margin-top:6px">匯入：Word（.docx）、Markdown、文字檔會轉成草稿，標題樣式變小節、表格保留。</div>
+        <div class="syn"><button class="b${pend ? ' g' : ' l'}" onclick="A.kbSync()">從資料夾同步${pend ? '（' + pend + '）' : ''}</button><button class="b l" onclick="$('kbfile').click()">匯入文件</button><input type="file" id="kbfile" accept=".docx,.pptx,.xlsx,.csv,.html,.htm,.pdf,.md,.markdown,.txt" style="display:none" onchange="A.kbImport(this)"></div>
+        <div class="mut sm" style="margin-top:6px">匯入：Word、PowerPoint、Excel、CSV、網頁（另存的 .html）、PDF、文字檔會轉成草稿：標題、投影片、工作表各成一個小節，表格保留；存檔仍要覆核。</div>
         <div class="sm" style="margin-top:6px"><b class="navy">檢索方式</b>　關鍵字${K.vectors.ready ? `＋語意向量（${esc(K.vectors.model)}，${K.vectors.indexed}／${K.vectors.total} 段）` : ''} ${K.vectors.enabled ? `<button class="b l s" onclick="A.kbIndex()" ${K.vectors.running ? 'disabled' : ''}>${K.vectors.running ? '建立中…' : '重建索引'}</button>` : `<span class="mut">語意檢索未啟用（${esc(K.vectors.why_off)}）</span>`}${K.vectors.error ? `<div class="mut" style="color:var(--bad)">${esc(K.vectors.error)}</div>` : ''}</div>
         <div class="mut sm">用 Obsidian 開啟這個資料夾就能編輯。同步進來的修改是變更單，核准後 Agent 才會使用；核准的版本也會寫回資料夾。</div>` : '<div class="mut sm">這個環境沒有本機資料夾（例如雲端示範環境），請直接在下方編輯。</div>'}</div></div>
       <div class="card dt"><div class="kv2"><b class="navy">試問</b><input type="text" id="kbq" placeholder="輸入客戶可能的問法，看知識庫會引用哪一段，例如：幣倍卡機場貴賓室可以用幾次" onkeydown="if(event.key==='Enter')A.kbTry()" style="flex:1"><select class="f" id="kbc" style="width:130px"><option value="cust">客戶 App</option><option value="staff">行員助理</option></select><button class="b" onclick="A.kbTry()">查</button></div><div id="kbr"></div></div>
@@ -471,6 +472,7 @@ const P = {
         ${/^https?:/.test(n.source || '') ? `<div class="fr"><label>來源</label><a href="${esc(n.source)}" target="_blank" rel="noopener" class="sm" style="word-break:break-all;color:var(--navy)">${esc(n.source)}</a></div>` : ''}</div></div>`;
     return collPage({coll: 'notes', title: '知識庫', desc: '業務與分析師維護的筆記，是 Agent 回答的依據。只有已發布、在有效期內、經過覆核的內容會被引用，回答時附上來源', wide: true, del: true,
       filter: n => (!ft || n.type === ft) && (!q || (n.title + ' ' + (n.aliases || []).join(' ')).toLowerCase().includes(q)), top, bottom,
+      newTop: S.tab.kbimport ? `<div class="note" style="margin-bottom:8px">從「${esc(S.tab.kbimport.file || '文件')}」轉成的草稿，還沒儲存。請對照原檔檢查、填上來源，儲存後仍要覆核。${(S.tab.kbimport.warnings || []).map(w => `<div>・${esc(w)}</div>`).join('')}</div>` : '',
       blank: {title: (S.tab.kbimport || {}).title || S.tab.kbnew || '', type: '常見問題', status: '草稿', audience: '對客', aliases: [], tags: [], owner: me().role_name, source: '', source_level: '官網', checked: S.boot.business.today, valid_from: '', valid_to: '', text: (S.tab.kbimport || {}).text || '# ' + (S.tab.kbnew || '筆記名稱') + '\n\n## 重點\n- \n'},
       cols: [['筆記', n => `<b>${esc(n.title)}</b><div class="mut sm">${esc((n.aliases || []).slice(0, 4).join('、'))}</div>`], ['類型', n => `<span class="tag">${n.type}</span>${n.audience === '內部' ? ' <span class="tag p">內部</span>' : ''}`], ['來源', n => `<span class="tag ${n.source_level === '官網' ? 'ok' : n.source_level === '內部' ? 'p' : 'g'}">${esc(n.source_level || '')}</span>`], ['查核', n => `<span class="mut">${mdd(n.checked || '')}</span>`], ['到期', n => n.valid_to ? mdd(n.valid_to) : '—'], ['引用', n => K.cited[n.title] || 0], ['狀態', n => stTag(n.status) + ((hz[n.id] || []).some(i => i.level === 'bad') ? ' <span class="tag bad">!</span>' : '')]]});
   },
@@ -716,7 +718,8 @@ const A = {
   cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
     render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S00001 到 S' + String(S.boot.population).padStart(5, '0') + '）', 'r'); await render(); }); },
   chan(c) { S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
-  sel(k, v) { S.sel[k] = v; delete S.draft[k]; guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
+  sel(k, v) { S.sel[k] = v; delete S.draft[k]; if (k === 'notes') { delete S.tab.kbimport; S.tab.kbnew = ''; }  // 換一篇或按「新增」就不再帶入上次匯入的草稿
+    guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
   tabs(k, v) { S.tab[k] = v; guard(renderBack); },
   try(q) { S.view = 'front'; guard(async () => { await render(); if (q) send(q); }); },
   cta(conv, a, offer) { api('POST', '/api/events', {conv_id: conv, type: 'cta_click', data: {cta: a, offer: offer || null}}).catch(() => {}); toast('示意：導向既有的「' + a.replace(/^(查看|前往|了解|申請|設定|看)/, '') + '」頁面，不在對話內直接交易', 'w'); },
@@ -745,8 +748,8 @@ const A = {
   kbImport(input) { const f = input.files[0]; if (!f) return; if (f.size > 3 * 1024 * 1024) return toast('檔案超過 3 MB，請拆成幾份再匯入', 'r');
     const rd = new FileReader(); rd.onload = () => guard(async () => { const b = new Uint8Array(rd.result); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
       const r = await api('POST', '/api/kb/import', {name: f.name, data: btoa(bin)});
-      S.tab.kbimport = {title: r.title, text: r.text}; S.tab.kbnew = ''; S.sel.notes = '__new'; delete S.draft.notes; await renderBack();
-      toast(`已轉成草稿：${r.sections.length} 個小節、${r.chars} 字。${r.warnings.length ? r.warnings.join('；') + '。' : ''}請檢查內容、填來源後再儲存`, r.warnings.length ? 'w' : ''); });
+      S.tab.kbimport = {title: r.title, text: r.text, file: f.name, warnings: r.warnings}; S.tab.kbnew = ''; S.sel.notes = '__new'; delete S.draft.notes; await renderBack();
+      toast(`已轉成草稿：${r.sections.length} 個小節、${r.chars} 字。${r.warnings.length ? '有 ' + r.warnings.length + ' 項要檢查，列在編輯區上方' : '請檢查內容、填來源後再儲存'}`, r.warnings.length ? 'w' : ''); });
     rd.readAsArrayBuffer(f); input.value = ''; },
   async kbIndex() { await guard(async () => { toast('建立索引中…', 'w'); const r = await api('POST', '/api/kb/index', {}); toast(`✓ 語意索引完成：共 ${r.ran.total} 段，重算 ${r.ran.updated} 段`); await renderBack(); }); },
   async kbGap(q, status) { await guard(async () => { await api('POST', '/api/kb/gaps', {question: q, status}); await renderBack(); }); },

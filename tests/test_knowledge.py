@@ -214,12 +214,100 @@ class ImportTest(unittest.TestCase):
 
     def test_unsupported_files_are_refused_with_a_reason(self):
         from fp import importer
-        for name, data, word in (("a.pdf", b"%PDF-1.7", "PDF"), ("a.docx", b"not a zip", "Word"), ("a.xlsx", b"x", "只支援"),
+        for name, data, word in (("a.pdf", b"%PDF-1.7", "PDF"), ("a.docx", b"not a zip", "Word"), ("a.xlsx", b"x", "Excel"), ("a.pptx", b"x", "PowerPoint"), ("a.doc", b"x", "另存成 .docx"), ("a.zip", b"x", "支援的格式"),
                                  ("a.docx", self.docx('<!DOCTYPE x [<!ENTITY a "b">]>'), "")):
             with self.assertRaises(importer.Unsupported) as e:
                 importer.convert(name, data)
             self.assertIn(word, str(e.exception))
         self.assertTrue(importer.convert("舊筆記.txt", "沒有小標的文字".encode("big5"))["warnings"])
+
+
+    def pack(self, files):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for name, xml in files.items():
+                z.writestr(name, '<?xml version="1.0" encoding="UTF-8"?>' + xml)
+        return buf.getvalue()
+
+    def test_excel_sheets_become_sections_with_percent_and_date_restored(self):
+        from fp import importer
+        ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        rel = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>'
+        data = self.pack({
+            "xl/workbook.xml": f'<workbook {ns}><sheets><sheet name="手續費" sheetId="1" r:id="rId1"/><sheet name="內部" sheetId="2" state="hidden" r:id="rId2"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": rel,
+            "xl/sharedStrings.xml": f'<sst {ns}><si><t>項目</t></si><si><t>費率</t></si><si><t>生效日</t></si><si><r><t>國外交易</t></r><r><t>服務費</t></r><rPh><t>ㄍㄨㄛˊ</t></rPh></si></sst>',
+            "xl/styles.xml": f'<styleSheet {ns}><numFmts><numFmt numFmtId="164" formatCode="yyyy/m/d"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="10"/><xf numFmtId="164"/></cellXfs></styleSheet>',
+            "xl/worksheets/sheet1.xml": f'<worksheet {ns}><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" t="s"><v>2</v></c></row>'
+                                        '<row r="2"><c r="A2" t="s"><v>3</v></c><c r="B2" s="1"><v>0.015</v></c><c r="C2"><v>100</v></c><c r="D2" s="2"><v>46023</v></c></row></sheetData></worksheet>',
+            "xl/worksheets/sheet2.xml": f'<worksheet {ns}><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>不該匯入</t></is></c></row></sheetData></worksheet>'})
+        r = importer.convert("費率表.xlsx", data)
+        self.assertEqual((r["title"], r["sections"]), ("費率表", ["手續費"]))
+        self.assertIn("| 項目 | 費率 |  | 生效日 |", r["text"])
+        self.assertIn("| 國外交易服務費 | 1.5% | 100 | 2026-01-01 |", r["text"], "百分比與日期要還原成人看到的樣子，注音標記不算內容")
+        self.assertNotIn("不該匯入", r["text"], "隱藏的工作表不匯入")
+
+    def test_powerpoint_slides_become_sections(self):
+        from fp import importer
+        ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        sp = lambda text, kind="": f'<p:sp><p:nvSpPr><p:nvPr>{f"<p:ph type={chr(34)}{kind}{chr(34)}/>" if kind else ""}</p:nvPr></p:nvSpPr><p:txBody>' + "".join(f"<a:p><a:r><a:t>{x}</a:t></a:r></a:p>" for x in text) + "</p:txBody></p:sp>"  # noqa: E731
+        slide = lambda body: f'<p:sld {ns}><p:cSld><p:spTree>{body}</p:spTree></p:cSld></p:sld>'  # noqa: E731
+        tbl = "<a:tbl>" + "".join("<a:tr>" + "".join(f"<a:tc><a:txBody><a:p><a:r><a:t>{c}</a:t></a:r></a:p></a:txBody></a:tc>" for c in r) + "</a:tr>" for r in [["通路", "回饋"], ["國外", "2%"]]) + "</a:tbl>"
+        data = self.pack({
+            "ppt/presentation.xml": f'<p:presentation {ns}><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>',
+            "ppt/_rels/presentation.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/><Relationship Id="rId3" Target="slides/slide3.xml"/></Relationships>',
+            "ppt/slides/slide2.xml": slide(sp(["幣倍卡權益"], "ctrTitle")),
+            "ppt/slides/slide1.xml": slide(sp(["機場貴賓室"], "title") + sp(["一年免費 4 次", "單筆達 NT$30,000"], "body") + sp(["3"], "sldNum")),
+            "ppt/slides/slide3.xml": slide(sp(["以官網公告為準"]) + f"<p:graphicFrame><a:graphic><a:graphicData>{tbl}</a:graphicData></a:graphic></p:graphicFrame>")})
+        r = importer.convert("說明.pptx", data)
+        self.assertEqual((r["title"], r["sections"]), ("幣倍卡權益", ["機場貴賓室", "第 3 頁"]), "依簡報的播放順序，封面當筆記名稱")
+        self.assertIn("- 一年免費 4 次\n- 單筆達 NT$30,000", r["text"])
+        self.assertIn("| 國外 | 2% |", r["text"])
+        self.assertNotIn("- 3", r["text"], "頁碼不匯入")
+
+    def test_web_page_keeps_the_article_and_drops_navigation(self):
+        from fp import importer
+        html = ('<html><head><title>永豐幣倍卡｜永豐銀行</title><script>var a="指令碼";</script><style>.a{}</style></head><body><nav><a>首頁</a></nav>'
+                '<h1>永豐幣倍卡</h1><p>可選三種外幣。</p><h2>回饋</h2><ul><li>國內 <b>1%</b></li><li>國外 2%&nbsp;無上限</li></ul>'
+                '<h3>費用</h3><table><tr><th>項目</th><th>金額</th></tr><tr><td>年費</td><td>首年免年費</td></tr></table><form><button>立即申辦</button></form><footer>版權所有</footer></body></html>')
+        r = importer.convert("card.html", html.encode("utf-8"))
+        self.assertEqual((r["title"], r["sections"]), ("永豐幣倍卡", ["回饋"]))
+        self.assertIn("- 國內 1%\n- 國外 2% 無上限", r["text"])
+        self.assertIn("### 費用", r["text"])
+        self.assertIn("| 年費 | 首年免年費 |", r["text"])
+        for bad in ("首頁", "指令碼", "立即申辦", "版權所有"):
+            self.assertNotIn(bad, r["text"])
+        big5 = '<html><head><meta charset="big5"><title>年費說明 - 永豐銀行</title></head><body><p>首年免年費。</p></body></html>'.encode("big5")
+        self.assertEqual(importer.convert("a.htm", big5)["title"], "年費說明")
+
+    def test_csv_and_numbered_plain_text(self):
+        from fp import importer
+        r = importer.convert("年費.csv", "卡別;年費;備註\n幣倍卡;0;\"電子帳單; 取消紙本\"\n".encode("cp950"))
+        self.assertIn("| 幣倍卡 | 0 | 電子帳單; 取消紙本 |", r["text"])
+        self.assertTrue(any("Big5" in w for w in r["warnings"]))
+        txt = "分期付款約定事項\n\n一、申請資格\n持卡人年滿十八歲。\n\n二、分期期數\n可選 3、6、12 期，一、二期不適用。\n\n第三條 提前清償\n可隨時清償。\n"
+        r = importer.convert("約定.txt", txt.encode("utf-8"))
+        self.assertEqual((r["title"], r["sections"]), ("分期付款約定事項", ["一、申請資格", "二、分期期數", "第三條 提前清償"]))
+        self.assertTrue(any("3 個小節" in w for w in r["warnings"]))
+        self.assertEqual(importer.auto_headings("一、只有一個編號\n內文")[1], 0, "只有一個像標題的編號就不分段")
+
+    def test_pdf_text_is_repaired_and_needs_an_optional_library(self):
+        from unittest import mock
+        from fp import importer
+        pages = ["永豐銀⾏信⽤卡權益⼿冊\n第⼀條 年費\n正卡年費新臺幣三千元，申請電⼦帳單並取消紙本帳\n單期間免收年費，附卡⽐照辦理。\n- 1 -", "第⼆條 國外交易服務費\n加收百分之⼀點五。\n· 以收單地判斷\n2 / 2"]
+        with mock.patch.object(importer, "_pdf_pages", return_value=pages):
+            r = importer.convert("手冊.pdf", b"%PDF-1.7")
+        self.assertEqual((r["title"], r["sections"]), ("永豐銀行信用卡權益手冊", ["第一條 年費", "第二條 國外交易服務費"]), "部首字元換回一般的字，才搜尋得到")
+        self.assertIn("申請電子帳單並取消紙本帳單期間免收年費", r["text"], "被版面折斷的句子要接回去")
+        self.assertIn("- 以收單地判斷", r["text"])
+        self.assertNotIn("2 / 2", r["text"])
+        self.assertTrue(any("對照原檔" in w for w in r["warnings"]))
+        with mock.patch.dict(sys.modules, {"pypdf": None, "PyPDF2": None, "fitz": None}):
+            with self.assertRaises(importer.Unsupported) as e:
+                importer.convert("手冊.pdf", b"%PDF-1.7")
+        self.assertIn("另存成 .docx", str(e.exception))
 
 
 class HealthTest(unittest.TestCase):
