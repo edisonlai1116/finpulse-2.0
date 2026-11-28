@@ -273,6 +273,14 @@ async def main():
         await shot("c360_population")
         m = await pg.inner_text("#main")
         assert "基本資料" in m and "信用卡" in m and "貸款" in m, m[-900:]
+        # 示範客戶的開關（行銷同意）要真的能切換
+        await pg.evaluate("A.sel('c360','C002')")
+        await settle()
+        assert "已同意" in await pg.inner_text("#main")
+        await pg.evaluate("A.custSet('C002',{consent:false})")
+        await pg.wait_for_function("document.querySelector('#main').innerText.includes('未同意（不主動推薦）')", timeout=8000)
+        await pg.evaluate("A.custSet('C002',{consent:true})")
+        await pg.wait_for_function("!document.querySelector('#main').innerText.includes('未同意（不主動推薦）')", timeout=8000)
         await pg.evaluate("S.view='front';A.cust('s42')")  # 少打幾個零也可以
         await pg.wait_for_selector(".ph")
         await settle()

@@ -704,11 +704,11 @@ const P = {
           ${c.loans ? `<div class="fr"><label>貸款</label><span>${Object.entries(c.loans).map(l => l[0] + ' ' + wan(l[1])).join('、') || '無'}</span></div>` : ''}
           ${c.pay_type ? `<div class="fr"><label>信用卡</label><span>${c.active ? '月刷卡約 ' + nt(c.monthly) : '近三個月沒有刷卡'}・${esc(c.pay_type)}${p.bill.autopay ? '・自動扣繳' : ''}${c.ebill ? '・電子帳單' : ''}</span></div>` : ''}
           <div class="fr"><label>理專</label><span>${c.rm || '無'}</span></div><div class="fr"><label>偏好通路</label><span>${c.channel_pref}</span></div><div class="fr"><label>興趣</label><span>${c.interests.join('、')}</span></div>
-          <div class="fr"><label>語氣偏好</label><span><select class="f" ${sim ? 'disabled' : ''} onchange="A.demo('${id}',{tone:this.value})"><option${c.tone === '簡潔' ? ' selected' : ''}>簡潔</option><option${c.tone === '親切' ? ' selected' : ''}>親切</option></select></span></div>
-          <div class="fr"><label>行銷同意</label><span>${sim ? '' : sw(c.consent, `A.demo('${id}',{consent:${!c.consent}})`)} ${c.consent ? '已同意' : '未同意（不主動推薦）'}</span></div>
+          <div class="fr"><label>語氣偏好</label><span><select class="f" ${sim ? 'disabled' : ''} onchange="A.custSet('${id}',{tone:this.value})"><option${c.tone === '簡潔' ? ' selected' : ''}>簡潔</option><option${c.tone === '親切' ? ' selected' : ''}>親切</option></select></span></div>
+          <div class="fr"><label>行銷同意</label><span>${sim ? '' : sw(c.consent, `A.custSet('${id}',{consent:${!c.consent}})`)} ${c.consent ? '已同意' : '未同意（不主動推薦）'}</span></div>
           <div class="fr"><label>Persona</label><div class="syn"><span class="tag g">${f.segment}</span>${f.personas.map(t => `<span class="tag">${t}</span>`).join('')}</div></div></div>
         <div class="card dt"><div class="h2">持卡與活動</div>${p.cards.map(k => `<div><div class="kv2 sm"><b class="navy">${esc(k.name)}</b><span class="mut">已用 ${nt(k.used)}／${nt(k.limit)}</span></div><div class="bar"><i style="width:${k.used / k.limit * 100}%;background:${k.used / k.limit > .75 ? 'var(--gold)' : 'var(--navy)'}"></i></div></div>`).join('')}
-          ${p.campaigns.map(k => `<div class="fr" style="grid-template-columns:1fr auto"><span>${esc(k.name)}</span><span>${sim ? '' : sw(k.registered, `A.demo('${id}',{toggle_register:'${k.id}'})`)} ${k.registered ? '已完成' : '未完成'}</span></div>`).join('')}
+          ${p.campaigns.map(k => `<div class="fr" style="grid-template-columns:1fr auto"><span>${esc(k.name)}</span><span>${sim ? '' : sw(k.registered, `A.custSet('${id}',{toggle_register:'${k.id}'})`)} ${k.registered ? '已完成' : '未完成'}</span></div>`).join('')}
           ${sim ? '' : '<div class="mut sm">語氣、行銷同意、任務狀態可切換，用來示範回覆與推薦如何跟著改變（只影響模擬資料）。</div>'}</div></div>
       <div class="grid" style="grid-template-columns:1fr 1.3fr">
         <div class="card dt"><div class="h2">近兩個月消費結構</div>${bars(top, t => t[0], t => t[1], t => nt(t[1]) + '・' + Math.round(t[1] / f.total * 100) + '%')}
@@ -946,7 +946,8 @@ const A = {
   async paramSave() { const b = JSON.parse(JSON.stringify(byId('settings', 'business'))); b.params.aum_hi = +$('p_aum').value; b.params.big_txn = +$('p_big').value; await saveDoc('settings', 'business', b); },
   async mapTerm(term, concept) { await guard(async () => { await api('POST', '/api/unmatched/map', {term, concept}); toast(`✓ 已歸入「${term}」，所有 Agent 立即認得`); await renderBack(); }); },
   async ignoreTerm(term) { await guard(async () => { await api('POST', '/api/unmatched/ignore', {term}); await renderBack(); }); },
-  async demo(id, body) { await guard(async () => { await api('POST', '/api/demo/customer/' + id, body); S.boot = await api('GET', '/api/bootstrap'); toast('已更新示意客戶資料'); await renderBack(); }); },
+  // 客戶 360 的示範開關。原本也叫 demo，被後面示範腳本的 demo(i) 蓋掉而失效，所以改名
+  async custSet(id, body) { await guard(async () => { await api('POST', '/api/demo/customer/' + id, body); S.boot = await api('GET', '/api/bootstrap'); toast('已更新示意客戶資料'); await renderBack(); }); },
   async decide(id, act) { await guard(async () => { const c = await api('POST', `/api/changes/${id}/${act}`, {}); toast(act === 'approve' ? '✓ 已核准並生效：' + c.title : '已退回：' + c.title, act === 'approve' ? '' : 'w'); $('drawer').classList.remove('on'); S.boot = await api('GET', '/api/bootstrap'); await renderBack(); }); },
   async impact(id) { await guard(async () => { drawer(closeBtn('影響評估') + '<div class="mut">正在把這張變更單套在設定副本上，重跑評測題庫…</div>'); const r = await api('GET', `/api/changes/${id}/impact`);
     drawer(closeBtn('影響評估｜變更單 #' + id) + `<div class="grid" style="grid-template-columns:1fr 1fr 1fr"><div class="card kpi"><b>${r.before_passed}／${r.total}</b><span>變更前通過</span></div><div class="card kpi"><b>${r.after_passed}／${r.total}</b><span>變更後通過</span></div><div class="card kpi"><b style="color:${r.regressions ? 'var(--bad)' : 'var(--ok)'}">${r.regressions}</b><span>原本通過、變更後不通過</span></div></div>
