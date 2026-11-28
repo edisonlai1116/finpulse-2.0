@@ -86,10 +86,19 @@ def _funcs(cfg, bank, cid, today):
         k = cfg["campaigns"].get(kid)
         return expr.fmt_md(k["end"]) if k else ""
 
-    return {"unreg_campaign": unreg_campaign, "campaign_live": campaign_live, "product_live": product_live, "campaign_end": campaign_end}
+    scores = {}
+
+    def affinity(key):
+        """這位客戶在關聯圖上和某張卡（或活動）的接近程度，0 到 1。規則用到才算；之後換成 GNN 分數，規則不用改。"""
+        if not scores:
+            from . import graph
+            scores.update({a["key"]: a["score"] for a in graph.affinity(cfg, bank, cid)} or {"": 0})
+        return scores.get(key, 0)
+
+    return {"unreg_campaign": unreg_campaign, "campaign_live": campaign_live, "product_live": product_live, "campaign_end": campaign_end, "affinity": affinity}
 
 
-RULE_FUNCS = ("unreg_campaign", "campaign_live", "product_live", "campaign_end")
+RULE_FUNCS = ("unreg_campaign", "campaign_live", "product_live", "campaign_end", "affinity")
 
 
 def recommend(cfg, bank, cid, x=None, shown=()):

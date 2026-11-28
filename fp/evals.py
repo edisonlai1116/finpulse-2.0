@@ -50,7 +50,7 @@ def _retrieved(cfg, res):
         n = cfg.get("notes", {}).get(nid)
         if n:
             out += [n["title"], head] + [l for h, body in knowledge.sections(n) if h == head for l in body]
-    return "\n".join(out)
+    return "\n".join(out + list((res["trace"].get("retrieval") or {}).get("facts", [])))
 
 
 def getattr_kb(res):

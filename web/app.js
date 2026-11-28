@@ -120,7 +120,7 @@ function genHtml(u) {
 
 /* ============================== 後台：共用 ============================== */
 const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'],
-  ['語意層', 'sem', '詞庫・本體・字典'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
+  ['語意層', 'sem', '詞庫・本體・字典'], ['語意層', 'graph', '知識圖譜'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
   ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '權限'], ['治理', 'audit', '稽核紀錄'],
   ['品質', 'evals', '評測題庫'], ['品質', 'logs', '對話與追蹤']];
@@ -272,6 +272,9 @@ const DEMOS = [
   {t: '治理與監控', d: '王先生說「這筆不是我刷的」→ 高風險，轉真人。再看回覆審核。', done: '高風險問題不讓 AI 自己答，直接轉真人，並進入回覆審核清單。',
     run: async () => { say('切換到客戶：王先生'); await toFront('C003'); await askQ('這筆不是我刷的');
       return {btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }},
+  {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
+    run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
+      return {btn: '看知識圖譜', fn: async () => { S.tab.gcust = 'C002'; S.tab.gsel = 'card:A'; await toPage('graph', 'u_pm'); }}; }},
 ];
 const P = {
   async learn() {
@@ -545,6 +548,47 @@ const P = {
       + `<div class="card"><table><tr><th>業務說法</th><th>資料來源</th><th>欄位（示意）</th><th>權限</th></tr>${D.dictionary.map(d => `<tr><td><b>${esc(d.term)}</b></td><td><span class="tag b">${esc(d.source)}</span></td><td class="mono mut">${esc(d.field)}</td><td><span class="tag ${d.access === '後台維護' ? 'ok' : ''}">${d.access}</span></td></tr>`).join('')}</table><div class="dt"><div class="note b">欄位名稱為示意，實際對應待與全行顧問案、資訊處盤點。</div></div></div>`;
   },
 
+  async graph() {
+    const cust = S.tab.gcust === undefined ? S.cust : S.tab.gcust;  // '' ＝ 不放客戶，只看商品與知識
+    const G = await api('GET', '/api/graph' + (cust ? '?customer=' + cust : ''));
+    const types = G.types.filter(t => t.count), colW = 150, rowH = 34, top = 46, max = Math.max(...types.map(t => t.count));
+    const pos = {}, N = {};
+    types.forEach((t, ci) => G.nodes.filter(n => n.type === t.id).forEach((n, ri) => { N[n.id] = n; pos[n.id] = {x: ci * colW + 14, y: top + (max - t.count) * rowH / 2 + ri * rowH, c: ci}; }));
+    const W = types.length * colW, H = top + max * rowH + 6;
+    const sel = S.tab.gsel && pos[S.tab.gsel] ? S.tab.gsel : (cust && pos['customer:' + cust] ? 'customer:' + cust : '');
+    const near = new Set(sel ? [sel] : []); G.edges.forEach(e => { if (e.s === sel) near.add(e.t); if (e.t === sel) near.add(e.s); });
+    const cut = t => t.length > 9 ? t.slice(0, 8) + '…' : t;  // 節點寬度放得下 9 個中文字
+    const NW = 122, labels = [];
+    const line = e => { const a = pos[e.s], b = pos[e.t]; if (!a || !b) return ''; const on = sel && (e.s === sel || e.t === sel);
+      let d;
+      if (a.c === b.c) { const x = a.x + NW; d = `M${x},${a.y + 13} C${x + 26},${a.y + 13} ${x + 26},${b.y + 13} ${x},${b.y + 13}`; if (on) labels.push([x + 22, (a.y + b.y) / 2 + 17, 'middle', e.name]); }
+      else { const L = a.c < b.c ? a : b, R = a.c < b.c ? b : a, x1 = L.x + NW, x2 = R.x, m = (x1 + x2) / 2; d = `M${x1},${L.y + 13} C${m},${L.y + 13} ${m},${R.y + 13} ${x2},${R.y + 13}`;
+        if (on) { const o = pos[e.s === sel ? e.t : e.s], right = o.c > pos[sel].c; labels.push([right ? o.x - 3 : o.x + NW + 3, o.y + 10, right ? 'end' : 'start', e.name]); } }  // 關係名稱標在另一端節點旁邊，才不會擠在一起
+      return `<path class="kge${on ? ' on' : sel ? ' off' : ''}" d="${d}"/>`; };
+    const box = n => { const p = pos[n.id]; return `<g class="kgn t-${n.type}${n.id === sel ? ' sel' : ''}${sel && !near.has(n.id) ? ' off' : ''}${n.attrs.live === false ? ' idle' : ''}" onclick="A.tabs('gsel','${esc(n.id)}')"><title>${esc(n.name)}（${esc(n.src)}${n.attrs.live === false ? '・未進行' : ''}）</title><rect x="${p.x}" y="${p.y}" width="${NW}" height="26" rx="5"/><text x="${p.x + NW / 2}" y="${p.y + 17}" text-anchor="middle">${esc(cut(n.name))}</text></g>`; };
+    const lines = G.edges.filter(e => !(sel && (e.s === sel || e.t === sel))).map(line).join('') + G.edges.filter(e => sel && (e.s === sel || e.t === sel)).map(line).join('');
+    const svg = `<svg class="kg" viewBox="0 0 ${W} ${H}" style="min-width:${Math.min(W, 1150)}px">${types.map((t, i) => `<text class="kgh" x="${i * colW + 14 + NW / 2}" y="18" text-anchor="middle">${t.name}（${t.count}）</text>`).join('')}
+      ${lines}${G.nodes.map(box).join('')}${labels.map(l => `<text class="kgl" x="${l[0]}" y="${l[1]}" text-anchor="${l[2]}">${esc(l[3])}</text>`).join('')}</svg>`;
+    const sn = N[sel], rels = sn ? G.edges.filter(e => e.s === sel || e.t === sel) : [];
+    const detail = sn ? `<div class="h2">${esc(sn.name)}<small>${esc(types.find(t => t.id === sn.type).name)}・來源：${esc(sn.src)}</small><span class="r"><button class="b l s" onclick="A.tabs('gsel','')">取消選取</button></span></div>
+        ${rels.length ? rels.map(e => { const out = e.s === sel, o = N[out ? e.t : e.s]; return `<div class="kgr"><span class="tag ${out ? 'n' : 'b'}">${out ? '' : '← '}${esc(e.name)}${out ? ' →' : ''}</span><b class="navy" style="cursor:pointer" onclick="A.tabs('gsel','${esc(o.id)}')">${esc(o.name)}</b>${e.label ? `<span>${esc(e.label)}</span>` : ''}<span class="mut sm">來源：${esc(e.src)}</span></div>`; }).join('') : '<div class="mut">這個節點沒有連到任何東西。</div>'}`
+      : '<div class="h2">點一個節點看它的關係</div><div class="mut">每條關係都標了來源：商品資料庫、活動資料庫、筆記裡的連結、Persona 規則、推薦規則、客戶 360。</div>';
+    const aff = cust ? (G.affinity.length ? G.affinity.slice(0, 5).map(a => `<div class="kga"><div class="kv2 sm"><b class="navy">${esc(a.name)}</b><span class="tag">${a.type === 'card' ? '還沒持有的卡' : '還沒完成的活動'}</span><span class="mut">接近程度 ${Math.round(a.score * 100)}</span></div><div class="bar"><i style="width:${a.score * 100}%"></i></div><div class="mut sm">${esc(a.path)}</div></div>`).join('') : '<div class="mut">沒有可比較的商品或活動。</div>')
+      : '<div class="mut">先在右上角選一位客戶，才會把客戶接到圖上。</div>';
+    return head('知識圖譜', '把客戶、商品、活動、知識筆記照「本體」定義的關係連成一張圖。Agent 沿著關係回答，例如某張卡有什麼活動、兩張卡差在哪',
+        `<div class="seg2 kgc">${[['', '不放客戶'], ...S.boot.customers.map(k => [k.id, k.name])].map(k => `<button class="${k[0] === cust ? 'on' : ''}" onclick="S.tab.gsel='';A.tabs('gcust','${k[0]}')">${k[1]}</button>`).join('')}</div>`)
+      + `<div class="grid kg3">
+        <div class="card dt"><div class="h2">這張圖怎麼來的</div><div>共 <b>${G.nodes.length}</b> 個節點、<b>${G.edges.length}</b> 條關係，全部由平台已有的資料導出：商品、活動、知識筆記、詞庫、Persona 規則、推薦規則與客戶 360。</div><div class="mut sm">不用另外維護。那些資料改了（都要走覆核），圖就跟著變。</div></div>
+        <div class="card dt"><div class="h2">Agent 怎麼用這張圖</div><div class="sm">客戶問的是「關係」時，先在圖上找到該看哪裡，再引用那一段並附來源：</div><div class="syn">${['幣倍卡有什麼活動', '精選通路加碼適用哪張卡', 'DAWHO卡和幣倍卡差在哪', '大戶Plus刷DAWHO卡回饋多少'].map(q => `<button class="b l s" onclick="A.kgAsk('${q}')">${q}</button>`).join('')}</div><div class="mut sm">按一題會到對話體驗實際問一次；「對話與追蹤」看得到走過哪些關係。</div></div>
+        <div class="card dt"><div class="h2">GNN 的位置<span class="tag m">規劃中，尚未訓練</span></div><div class="sm">圖上的「接近程度」目前用${esc(G.scorer)}，不需要訓練。</div><div class="mut sm">之後由數據團隊用行內真實交易訓練圖神經網路（GNN），分數從同一個接口換進來，規則、文案與覆核都不用動。模擬資料訓練出來的模型沒有意義，所以這裡沒有訓練。</div></div></div>
+      <div class="card"><div class="dt"><div class="h2">關聯圖<small>${sel ? '已選：' + esc(sn.name) + '，只標出它的關係' : '點節點看關係；滑鼠停在節點上看全名與來源'}</small></div></div><div class="kgw">${svg}</div></div>
+      <div class="grid kg2">
+        <div class="card dt">${detail}</div>
+        <div class="card dt"><div class="h2">圖上最接近這位客戶的商品與活動<small>示範</small></div>${aff}
+          <div class="note b">只看圖上的距離，沒有納入核准規則與文案裡的判斷，不會直接變成對客推薦。推薦規則可以用 <span class="mono">affinity('卡片代號')</span> 取用這個分數。客戶資料為模擬。</div></div></div>
+      ${G.orphans.length ? `<div class="note">沒有連到任何東西的項目：${G.orphans.map(esc).join('、')}。商品資料庫沒有對應的卡片、筆記裡也沒有連結，Agent 無法沿著關係找到它們，只能靠關鍵字。</div>` : ''}`;
+  },
+
   products: () => collPage({coll: 'products', title: '商品', desc: '信用卡的年費、回饋、權益一處維護；所有情境與推薦引用同一份',
     cols: [['卡片', p => `<b>${esc(p.name)}</b><div class="mut sm">代號 ${p.id}・${esc(p.reward || '')}</div>`], ['國內', p => p.domestic + '%'], ['國外', p => `<b>${p.overseas}%</b>`], ['依等級加碼', p => p.tier_bonus ? Object.entries(p.tier_bonus).map(([k, v]) => `<span class="tag g">${k} +${v.add}%</span>`).join(' ') : '<span class="mut">—</span>'], ['年費', p => (p.fee ? nt(p.fee) + '・' : '') + esc(p.fee_note || '')], ['貴賓室', p => p.lounge ? p.lounge + ' 次' : '—'], ['狀態', p => stTag(p.status)]],
     blank: {name: '', short: '', reward: '', fee: 0, fee_note: '', domestic: 1, overseas: 1, online: 1, cap: 0, pickup: 0, lounge: 0, installment_rate: 9, status: '草稿', source: ''}, wide: true,
@@ -592,7 +636,9 @@ const P = {
       <div class="grid" style="grid-template-columns:1fr 1.3fr">
         <div class="card dt"><div class="h2">近兩個月消費結構</div>${bars(top, t => t[0], t => t[1], t => nt(t[1]) + '・' + Math.round(t[1] / f.total * 100) + '%')}
           <div class="h2" style="margin-top:6px">這位客戶會被推薦什麼</div>${p.reco.list.map((x, n) => `<div class="stp${n ? '' : ' hi'}"><div class="sh"><i>${n + 1}</i>${esc(x.offer)}<span class="md">${esc(x.rule)}</span></div><div class="sb"><div>${esc(x.text)}</div><div class="mut">原因：${esc(x.why)}</div></div></div>`).join('') || '<div class="mut sm">沒有符合的推薦</div>'}
-          ${p.reco.excluded.map(x => `<div class="kv2 sm"><span class="tag bad">排除</span><b>${esc(x.offer)}</b><span class="mut">${esc(x.reason)}</span></div>`).join('')}</div>
+          ${p.reco.excluded.map(x => `<div class="kv2 sm"><span class="tag bad">排除</span><b>${esc(x.offer)}</b><span class="mut">${esc(x.reason)}</span></div>`).join('')}
+          <div class="h2" style="margin-top:6px">知識圖譜上最接近的<small>示範，不是對客推薦</small><span class="r"><button class="b l s" onclick="S.tab.gcust='${id[0] === 'S' ? '' : id}';S.tab.gsel='';A.open('graph')">看圖 ›</button></span></div>
+          ${(p.graph.affinity || []).slice(0, 3).map(a => `<div class="kga"><div class="kv2 sm"><b class="navy">${esc(a.name)}</b><span class="mut">接近程度 ${Math.round(a.score * 100)}</span></div><div class="mut sm">${esc(a.path)}</div></div>`).join('') || '<div class="mut sm">沒有可比較的商品或活動。</div>'}</div>
         <div class="card"><div class="dt"><div class="h2">交易明細<small>帳務（示意）</small></div></div><div style="max-height:420px;overflow:auto"><table><tr><th>日期</th><th>商店</th><th>類別</th><th>金額</th><th>卡</th></tr>${p.tx.map(t => `<tr><td class="mut">${t.date.slice(5)}</td><td>${esc(t.merchant)}</td><td><span class="tag">${t.category}</span></td><td>${nt(t.amount)}</td><td>${esc((p.cards.find(k => k.id === t.card) || {}).name || t.card)}</td></tr>`).join('')}</table></div></div></div>`;
   },
 
@@ -721,6 +767,7 @@ const A = {
   sel(k, v) { S.sel[k] = v; delete S.draft[k]; if (k === 'notes') { delete S.tab.kbimport; S.tab.kbnew = ''; }  // 換一篇或按「新增」就不再帶入上次匯入的草稿
     guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
   tabs(k, v) { S.tab[k] = v; guard(renderBack); },
+  kgAsk(q) { S.view = 'front'; guard(async () => { await render(); await send(q); }); },
   try(q) { S.view = 'front'; guard(async () => { await render(); if (q) send(q); }); },
   cta(conv, a, offer) { api('POST', '/api/events', {conv_id: conv, type: 'cta_click', data: {cta: a, offer: offer || null}}).catch(() => {}); toast('示意：導向既有的「' + a.replace(/^(查看|前往|了解|申請|設定|看)/, '') + '」頁面，不在對話內直接交易', 'w'); },
   fb(mi, v) { const m = S.msgs[mi]; m.fb = v; api('POST', '/api/events', {conv_id: m.a.conv_id, type: 'feedback', data: {value: v}}).catch(() => {}); renderFront(); toast(v === 'up' ? '已記錄：有幫助' : '已記錄：沒幫助，這則對話會進入回覆審核', v === 'up' ? '' : 'w'); },

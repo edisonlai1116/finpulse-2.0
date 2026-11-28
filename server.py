@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -435,6 +435,20 @@ def arch(req):
             "tables": {t: count(t) for t in ("population", "versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")}}
 
 
+# ---------------------------------------------------------------- 關聯圖
+
+@route("GET", "/api/graph")
+def graph_view(req):
+    """知識圖譜：節點、關係與（選了客戶時）圖上最接近的商品與活動。全部由現有設定導出。"""
+    cfg = STORE.snapshot()
+    cid = req.query.get("customer", "")
+    bank = MockBank(cfg)
+    try:
+        return graph.view(cfg, bank, cid) if cid else graph.view(cfg)
+    except (KeyError, TypeError):
+        return graph.view(cfg)
+
+
 # ---------------------------------------------------------------- 個人化
 
 @route("GET", "/api/customer/([A-Za-z0-9]+)")
@@ -447,7 +461,8 @@ def customer(req, cid):
     camps = [{"id": k["id"], "name": k["name"], "registered": k["id"] in c.get("registered", [])}
              for k in cfg["campaigns"].values() if k["need_register"] and k["status"] == "已發布" and f["has"].get(k["card"])]
     return {"profile": bank.profile(cid), "features": f, "cards": bank.cards(cid), "tx": list(reversed(c["tx"])), "bill": c["bill"],
-            "campaigns": camps, "reco": {"list": rec["list"], "excluded": [e for e in rec["excluded"] if not e.get("silent")]}}
+            "campaigns": camps, "reco": {"list": rec["list"], "excluded": [e for e in rec["excluded"] if not e.get("silent")]},
+            "graph": {"affinity": graph.affinity(cfg, bank, cid, f)[:4], "scorer": graph.SCORER_NAME}}
 
 
 @route("POST", "/api/demo/customer/([A-Za-z0-9]+)")

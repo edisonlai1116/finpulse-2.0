@@ -486,6 +486,10 @@ TESTS += [
     {"id": "k12", "customer": "C002", "turns": ["幣倍卡年費多少"], "expect_skills": ["kb"], "expect_contains": ["免年費"], "expect_not": ["3,000"], "source": "知識庫：問沒持有的卡，不答成自己的卡"},
     {"id": "k13", "customer": "C002", "turns": ["幣倍卡可以選什麼幣別"], "expect_skills": ["kb"], "expect_contains": ["美元", "日圓", "歐元"], "source": "知識庫"},
     {"id": "k14", "customer": "C002", "turns": ["幣倍卡機場貴賓室可以用幾次", "那年費呢"], "expect_skills": ["kb"], "expect_contains": ["免年費"], "expect_not": ["3,000"], "source": "知識庫・多輪追問"},
+    {"id": "k16", "customer": "C002", "turns": ["幣倍卡有什麼活動"], "expect_skills": ["kb"], "expect_contains": ["精選通路", "加碼 4%"], "expect_not": ["大戶速匯"], "source": "知識庫・關聯圖"},
+    {"id": "k17", "customer": "C002", "turns": ["幣倍卡精選通路加碼適用哪張卡"], "expect_skills": ["kb"], "expect_contains": ["永豐幣倍卡", "最高 6%"], "source": "知識庫・關聯圖"},
+    {"id": "k18", "customer": "C002", "turns": ["大戶Plus刷DAWHO卡回饋多少"], "expect_skills": ["kb"], "expect_contains": ["加碼 4%", "完成指定任務", "NT$1,000"], "expect_not": ["2.5%", "NT$400"], "source": "知識庫・關聯圖"},
+    {"id": "k19", "customer": "C002", "turns": ["DAWHO卡和幣倍卡差在哪"], "expect_skills": ["kb"], "expect_contains": ["NT$3,000", "一年 4 次", "精選通路"], "source": "知識庫・關聯圖"},
     {"id": "k15", "customer": "C002", "turns": ["幣倍卡年費多少", "DAWHO卡呢"], "expect_skills": ["kb"], "expect_contains": ["3,000"], "source": "知識庫・多輪追問"},
 ]
 for _t in TESTS:

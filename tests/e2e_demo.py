@@ -58,6 +58,7 @@ async def main():
         await run(7, ["可以換日圓嗎", "外匯 Agent"])
         await run(8, ["模型連線"])
         await run(9, ["這筆不是我刷的", "真人"], "看回覆審核", ["回覆審核"])
+        await run(10, ["商品比較", "完成指定任務後加碼 4%"], "看知識圖譜", ["這張圖怎麼來的", "等級加碼"])
         await run(4, ["DAWHO 卡"])  # 再按一次不會壞：已經改過就直接問
         await b.close()
         assert not errs, errs

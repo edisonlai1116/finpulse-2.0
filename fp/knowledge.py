@@ -293,6 +293,36 @@ def mentions(cfg, text, channel="cust"):
     return hit
 
 
+def cite(cfg, note_id, heading=None, focus=None, channel="cust", query=None):
+    """直接引用某篇筆記的某個小節（沒指定就用第一節並列出其他小節）。focus：只留提到這個詞的行，以及沒提到同類詞的通用行。
+    query：在這篇裡挑和問題最對得上的小節（小標對得上，或內文對到兩個詞以上），都對不上就用第一節。
+    回傳格式與 search 相同；筆記不能用或沒有那個小節就回 None。"""
+    n = cfg.get("notes", {}).get(note_id)
+    if not n or not usable(n, cfg["settings"]["business"]["today"], channel):
+        return None
+    secs = sections(n)
+    if query and not heading:
+        want = set(toks(strip_names(cfg, query))) - set(toks(" ".join([n["title"]] + list(n.get("aliases", [])))))
+        best = max(secs[1:], key=lambda s: (len(want & set(toks(s[0]))), len(want & set(toks(" ".join(s[1]))))), default=None)
+        if best and want and (want & set(toks(best[0])) or len(want & set(toks(" ".join(best[1])))) >= 2):
+            heading = best[0]
+    sec = next(((h, b) for h, b in secs if h == heading), None) if heading else (secs[0] if secs else None)
+    if not sec:
+        return None
+    head, lines = sec[0], [l for l in sec[1] if l.strip()]
+    if focus:
+        word, others = focus
+        lines = [l for l in lines if word in l.replace(" ", "") or not any(o in l.replace(" ", "") for o in others)]
+        if not any(word in l.replace(" ", "") for l in lines):
+            return None
+    more = "" if heading else (("這篇還有：" + "、".join(h for h, _ in secs[1:9]) + "。") if len(secs) > 1 else "")
+    answer = "\n".join(re.sub(r"^\s*[-*]\s+", "・", l) for l in lines) + ("\n" + more if more else "")
+    return {"found": True, "nearest": None, "via": "graph", "vscore": None, "also": [],
+            "top": {"id": n["id"], "title": n["title"], "heading": head, "answer": answer, "source": n.get("source", ""),
+                    "checked": n.get("checked", ""), "level": n.get("source_level", ""), "score": 0},
+            "passages": [{"id": n["id"], "title": n["title"], "heading": head, "text": "\n".join(sec[1])}]}
+
+
 FOLLOW = re.compile(r"^(那|那麼|還有|另外|然後)|[呢咧][？?]?$|這張|那張|這個活動|同一張|它")
 
 

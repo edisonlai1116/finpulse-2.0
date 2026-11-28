@@ -345,13 +345,17 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         if not others:
             kb_gap = {"title": kb["top"]["title"], "heading": kb["top"]["heading"]}
             ctx.kb_miss = kb_gap
-    if kb_i is not None and kb.get("found") and any(b["skill"] == "知識問答" and b["kind"] == "note" for b in out["blocks"]):
+    if kb and kb.get("ambiguous"):
+        session.pop("kb_ctx", None)
+    elif kb_i is not None and kb.get("found") and any(b["skill"] == "知識問答" and b["kind"] == "note" for b in out["blocks"]):
         subj = [i for i in knowledge.mentions(cfg, q_text, channel) if i != kb["top"]["id"]]  # 點名的是 A、答案引用 B（例如「幣倍卡的國外手續費」）→ 對象是 A
         session["kb_ctx"] = {"note": subj[0] if len(subj) == 1 else kb["top"]["id"], "topic": knowledge.topic_of(cfg, q_text), "age": 0}  # 記住這一題問的是哪篇、問什麼，下一題可以承接
     if kb and kb.get("found"):
         trace["retrieval"] = {"top": f"《{kb['top']['title']}》〈{kb['top']['heading']}〉", "via": kb.get("via", "keyword"),
                               "passages": [f"《{p_['title']}》〈{p_['heading']}〉" for p_ in kb["passages"]],
                               "refs": [[p_.get("id"), p_["heading"]] for p_ in kb["passages"]]}
+        if kb.get("via") == "graph":  # 由關聯圖回答：記下走過的關係與用到的事實
+            trace["retrieval"].update(path=kb.get("path", ""), facts=[p_["text"] for p_ in kb["passages"]])
     kb_gap = locals().get("kb_gap")
     ok = (bool(skills_run) or bool(courtesy)) and not unknown and not blocked and not bad and kb_gap is None
     trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for _, s in plan["plan"]],

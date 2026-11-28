@@ -113,6 +113,93 @@ class FollowUpTest(unittest.TestCase):
         self.assertIs(row["checks"]["retrieved"], False)
 
 
+class GraphTest(unittest.TestCase):
+    """知識圖譜：由現有資料導出、沿著關係回答、圖上的接近程度。"""
+
+    def setUp(self):
+        from fp import llm
+        llm.CONN = llm.Connection(env={"FP_LOCAL_LLM_URL": "http://127.0.0.1:9/v1"})
+        self.s = server.make_store(":memory:", reset=True)
+
+    def ask(self, q, cid="C002"):
+        return runtime.turn(self.s, cid, q, session={}, log=False)
+
+    def test_graph_is_derived_from_existing_data_and_every_edge_has_a_source(self):
+        from fp import graph
+        g = graph.build(self.s.snapshot())
+        rel = lambda s, r, t: any(e["s"] == s and e["rel"] == r and e["t"] == t for e in g["edges"])  # noqa: E731
+        self.assertTrue(rel("card:B", "applies", "campaign:K1") and rel("campaign:K1", "where", "region:OV"))
+        self.assertTrue(rel("tier:大戶Plus", "bonus", "card:A") and rel("card:B", "described", "note:card-dual"))
+        self.assertTrue(rel("note:card-dual", "links", "note:faq-fx-fee") and rel("region:JP", "part_of", "region:OV"))
+        self.assertTrue(rel("offer:O5", "based_on", "campaign:K2"), "推薦規則的條件提到哪個活動，圖上就有一條關係")
+        self.assertTrue(all(e["src"] and e["s"] in g["nodes"] and e["t"] in g["nodes"] for e in g["edges"]))
+        self.assertNotIn("note:script-overseas", graph.build(self.s.snapshot(), "cust")["nodes"], "內部筆記不進對客的圖")
+        self.assertNotIn("campaign:K3", graph.build(self.s.snapshot(), "cust")["nodes"], "還沒發布的活動不進對客的圖")
+
+    def test_graph_follows_the_change_of_data(self):
+        from fp import graph
+        cfg = self.s.snapshot()
+        cfg["campaigns"]["K1"]["end"] = "2026-11-01"  # 活動結束 → 對客的圖上就沒有這個活動，也不會沿著它回答
+        self.assertNotIn("campaign:K1", graph.build(cfg, "cust")["nodes"])
+        self.assertIsNone(graph.answer(cfg, "幣倍卡有什麼活動"))
+
+    def test_relation_questions_are_answered_along_edges(self):
+        r = self.ask("幣倍卡有什麼活動")
+        self.assertEqual((r["trace"]["retrieval"]["top"], r["trace"]["retrieval"]["via"]), ("《幣倍卡精選通路加碼》〈概要〉", "graph"))
+        self.assertIn("適用活動→ 幣倍卡精選通路加碼", r["trace"]["retrieval"]["path"])
+        self.assertTrue(any(a["source"] == "關聯圖" for a in r["trace"]["accesses"]) if "accesses" in r["trace"] else True)
+        r = self.ask("幣倍卡的活動上限多少")
+        self.assertEqual(r["trace"]["retrieval"]["top"], "《幣倍卡精選通路加碼》〈活動期間與上限〉", "圖指到那一篇，再由問題挑段落")
+        r = self.ask("幣倍卡精選通路加碼適用哪張卡")
+        self.assertIn("適用 永豐幣倍卡", runtime.reply_text(r).replace("*", ""))
+        r = self.ask("大戶Plus刷DAWHO卡回饋多少")
+        txt = runtime.reply_text(r)
+        self.assertIn("完成指定任務後加碼 4%", txt, "條件寫在筆記裡，圖只負責指到那一段")
+        self.assertNotIn("2.5%", txt, "只留問到的那個等級")
+        self.assertIn("來源：DAWHO現金回饋信用卡〈回饋〉", txt)
+        self.assertIn("沒有加碼", runtime.reply_text(self.ask("大大刷DAWHO卡有加碼嗎")))
+
+    def test_two_cards_are_compared_side_by_side_and_followup_is_not_carried(self):
+        sess = {}
+        r = runtime.turn(self.s, "C002", "DAWHO卡和幣倍卡差在哪", session=sess, log=False)
+        txt = runtime.reply_text(r)
+        for want in ("年費：NT$3,000", "機場貴賓室：無／一年 4 次", "幣倍卡精選通路加碼", "來源：DAWHO現金回饋信用卡、永豐幣倍卡〈商品比較〉"):
+            self.assertIn(want, txt)
+        self.assertNotIn("＋4%", txt, "等級加碼有條件，比較表不寫沒有條件的數字")
+        r = runtime.turn(self.s, "C002", "那年費呢", session=sess, log=False)
+        self.assertFalse(r["trace"]["understand"]["carried"], "剛比完兩張卡，「那…呢」不知道指哪一張")
+
+    def test_graph_stays_out_of_ordinary_questions(self):
+        from fp import graph
+        cfg = self.s.snapshot()
+        for q in ("幣倍卡年費多少", "大戶卡年費多少", "SPORT卡有活動嗎", "保倍卡跟幣倍卡哪張好", "大戶Plus 要怎麼升級", "這期卡費多少"):
+            self.assertIsNone(graph.answer(cfg, q), q)
+        self.assertEqual(self.ask("DAWAY卡LINE Pay加碼多少")["trace"]["retrieval"]["via"], "keyword", "檢索找得到就不用圖")
+        self.assertEqual(self.ask("DAWAY卡有什麼優惠")["trace"]["retrieval"]["top"], "《永豐DAWAY卡》〈概要〉", "檢索找不到時，圖指回說明這個活動的筆記")
+
+    def test_affinity_explains_itself_and_is_available_to_rules(self):
+        from fp import expr, graph, reco
+        from fp.connectors import MockBank
+        cfg = self.s.snapshot()
+        bank = MockBank(cfg)
+        top = graph.affinity(cfg, bank, "C001")[0]
+        self.assertEqual((top["name"], top["score"]), ("幣倍卡精選通路加碼", 1.0))
+        self.assertIn("消費地區", top["path"])
+        self.assertTrue(all(a["key"] not in ("A", "B") for a in graph.affinity(cfg, bank, "C001") if a["type"] == "card"), "已經持有的卡不列")
+        fn = reco._funcs(cfg, bank, "C002", cfg["settings"]["business"]["today"])
+        self.assertGreater(fn["affinity"]("B"), fn["affinity"]("C"))
+        self.assertEqual(fn["affinity"]("A"), 0)
+        expr.validate("affinity('C') > 0.5 and f.has['A']", reco.RULE_FUNCS)
+        old, graph.SCORER = graph.SCORER, lambda g, start: {n: (1.0 if n == "card:D" else 0.1) for n in g["nodes"]}  # 換成別的分數來源（例如 GNN）
+        try:
+            self.assertEqual(graph.affinity(cfg, bank, "C002")[0]["name"], "SPORT 卡")
+        finally:
+            graph.SCORER = old
+        v = graph.view(cfg, bank, "C001")
+        self.assertIn("永豐保倍卡", v["orphans"])
+        self.assertEqual(v["types"][0], {"id": "customer", "name": "客戶", "count": 1})
+
+
 class VectorTest(unittest.TestCase):
     """語意向量檢索：預設關閉；開啟後補關鍵字找不到的換句話說，而且只靠向量找到的一定要模型確認。"""
 
