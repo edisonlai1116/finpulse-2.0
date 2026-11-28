@@ -19,8 +19,9 @@ class MockBank:
 
     def customer(self, cid):
         c = self.cfg.get("mock_customers", {}).get(cid)
-        if not c and population.valid(cid):  # 模擬母體：由客戶編號當場產生，不存明細
-            c = population.build(cid, self.cfg["settings"]["business"])
+        sid = None if c else population.norm(cid)
+        if sid:  # 模擬母體：由客戶編號當場產生，不存明細
+            c = population.build(sid, self.cfg["settings"]["business"])
         if not c:
             raise KeyError(f"找不到客戶 {cid}")
         return c
@@ -51,7 +52,8 @@ class MockBank:
 
     def profile(self, cid):
         c = self.customer(cid)
-        return {k: c.get(k) for k in ("id", "name", "age", "tone", "consent", "rm", "years", "salary", "fx_account", "channel_pref", "interests", "assets", "tier")}
+        return {k: c.get(k) for k in ("id", "name", "age", "tone", "consent", "rm", "years", "salary", "fx_account", "channel_pref", "interests", "assets", "tier",
+                                           "gender", "county", "job", "band", "loans", "pay_type", "monthly", "ebill", "active")}
 
     def rewards(self, cid):
         return dict(self.customer(cid)["reward"])

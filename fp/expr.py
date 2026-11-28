@@ -4,6 +4,7 @@
 這裡只允許比較、布林、四則運算、取欄位與白名單函式，不能執行任意程式。
 """
 import ast
+import functools
 import re
 
 
@@ -71,6 +72,7 @@ BASE_FUNCS = {"len": lambda v: len(v) if v is not None else 0, "min": min, "max"
               "nt": fmt_nt, "md": fmt_md, "wan": fmt_wan, "pct": fmt_pct}
 
 
+@functools.lru_cache(maxsize=4096)  # 同一條規則會對很多客戶反覆計算，解析一次就好
 def _parse(src):
     if not isinstance(src, str) or not src.strip():
         raise ExprError("運算式是空的")

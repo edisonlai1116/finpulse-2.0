@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS traces(conv_id INTEGER PRIMARY KEY, spans TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, conv_id INTEGER, type TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, customer_id TEXT, channel TEXT, state TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS unmatched(term TEXT PRIMARY KEY, sample TEXT, customer TEXT, count INTEGER, at TEXT);
-CREATE TABLE IF NOT EXISTS population(id TEXT PRIMARY KEY, name TEXT, age INTEGER, archetype TEXT, tier TEXT, segment TEXT, aum INTEGER, cards TEXT, personas TEXT, offer TEXT, consent INTEGER);
+DROP TABLE IF EXISTS population;  -- 舊版把一萬位模擬客戶的索引放在這裡；現在在獨立的索引檔（見 fp/population.py）
 CREATE TABLE IF NOT EXISTS kb_gaps(question TEXT PRIMARY KEY, customer TEXT, channel TEXT, nearest TEXT, count INTEGER, at TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS kb_vectors(note_id TEXT, heading TEXT, hash TEXT, model TEXT, dim INTEGER, vec BLOB, at TEXT, PRIMARY KEY(note_id, heading));
 CREATE TABLE IF NOT EXISTS judgeruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, model TEXT, summary TEXT, rows TEXT);

@@ -153,6 +153,11 @@ div.m.a p{white-space:pre-line}
  .two,.two.w,.two.rev{grid-template-columns:1fr}
 }
 /* ============ 手機 ============ */
+/* 客戶 360：母體概況 */
+.pop5{grid-template-columns:repeat(5,1fr)}.pop4{grid-template-columns:repeat(4,1fr);gap:10px 22px}
+.pop4 .brow{grid-template-columns:88px 1fr 46px}
+.popk{background:var(--gray2);border:1px solid var(--line);border-radius:6px;padding:8px 12px;display:flex;flex-direction:column}
+.popk b{font:900 22px Arial,"Microsoft JhengHei";color:var(--navy)}.popk span{font-size:12px;font-weight:700;color:var(--mut)}
 /* 知識圖譜頁（類別一律 kg 開頭）：圓形節點、箭頭關係，仿圖資料庫的瀏覽畫面 */
 .kgmain{grid-template-columns:1fr 340px;align-items:stretch}.kg3{grid-template-columns:1fr 1.25fr 1fr}
 .kgc{width:380px;max-width:100%}
@@ -182,6 +187,7 @@ table.kgp{min-width:0}table.kgp td{padding:4px 6px;font-size:13px;border-bottom:
 .kgr{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--line);font-size:13px}
 .kga{padding:5px 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:3px}
 @media(max-width:820px){
+  .pop5{grid-template-columns:1fr 1fr}.pop4{grid-template-columns:1fr}
   .kg3,.kgmain{grid-template-columns:1fr}svg.kg{height:460px}.kgside{max-height:none}
  html,body{font-size:14.5px}#app{height:100dvh}
  input[type=text],input[type=password],input[type=number],input[type=date],select,select.f,textarea,.inp input,.rw textarea,.rw input,.rw select{font-size:16px}

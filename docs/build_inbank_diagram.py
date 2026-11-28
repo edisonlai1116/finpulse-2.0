@@ -189,7 +189,7 @@ HTML = f'''<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
 
 <section><h2>六、環境與上線流程</h2>
 <div class="g3">
-<div class="c x"><h3>開發<span>模擬資料</span></h3><ul><li>現在的 PoC 就是這一層（本機、Render）</li><li>一萬位模擬客戶、假模型服務</li><li>不接任何行內系統</li></ul></div>
+<div class="c x"><h3>開發<span>模擬資料</span></h3><ul><li>現在的 PoC 就是這一層（本機、Render）</li><li>一百萬位模擬客戶（仿客戶主檔）、假模型服務</li><li>不接任何行內系統</li></ul></div>
 <div class="c g"><h3>測試<span>去識別化資料</span></h3><ul><li>行內測試環境，接 LiteLLM 測試金鑰</li><li>既有系統接測試環境的查詢 API</li><li>題庫、模型實測、資安檢測在這裡做</li></ul></div>
 <div class="c"><h3>正式<span>真實資料</span></h3><ul><li>對話執行服務至少兩份、跨機房</li><li>資料庫主備＋備援中心複寫</li><li>復原時間與資料損失目標依行內同級系統標準 ◇</li></ul></div>
 </div>
@@ -217,7 +217,7 @@ HTML = f'''<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
  ['圖上的接近程度：隨機漫步（基準演算法，已做）', '數據團隊以行內真實交易訓練 GNN，分數寫入客戶特徵庫 ◇', '<span class="t g">改接</span>', '分數來源是一個可替換的小介面；推薦規則用同一個函式取分數，換來源不用改規則。要先以離線評測證明比基準好，才上線'],
  ['知識檢索：關鍵字＋語意向量（選用，已做）', '向量模型走 LiteLLM；向量先放行內資料庫', '<span class="t g">改接</span>', '向量存放是一個可替換的小介面。小節數在十萬以內不需要專門的向量庫；行內若用 PostgreSQL 可接 pgvector，到數百萬筆以上再評估 Milvus 這類向量資料庫 ◇'],
  ['網頁伺服器：Python 內建', '行內標準的應用平台 ◇', '<span class="t g">改接或重寫</span>', '若行內規定特定語言或框架，執行服務需依規範重寫；設定與內容不受影響'],
- ['一萬位模擬客戶', '不帶入正式', '<span class="t">移除</span>', '只留在開發與測試環境'],
+ ['一百萬位模擬客戶', '不帶入正式', '<span class="t">移除</span>', '只留在開發與測試環境'],
 ])}</table></div></section>
 
 <section><h2>九、對照監理的要求<small>金管會 2026/10/13 發布「金融業運用代理 AI 安全諮詢文件」徵詢意見，尚非正式指引</small></h2>

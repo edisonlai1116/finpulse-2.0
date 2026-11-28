@@ -432,7 +432,8 @@ def arch(req):
             "llm": {"active": conn["active"], "cloud_url": conn["cloud"]["base_url"], "local_url": conn["local"]["base_url"], "local_ok": conn["local"]["reachable"],
                     "key": "已輸入" if conn["cloud"]["has_key"] else "未輸入", "key_file": bool(conn["cloud"]["remember"])},
             "config": {k: len(v) for k, v in cfg.items()},
-            "tables": {t: count(t) for t in ("population", "versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")}}
+            "population": population.stats()["total"],
+            "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")}}
 
 
 # ---------------------------------------------------------------- 關聯圖
@@ -469,7 +470,7 @@ def customer(req, cid):
 def demo_customer(req, cid):
     """示範用：切換示意客戶的行銷同意、語氣偏好、活動登錄狀態。只影響模擬資料。"""
     cfg = STORE.snapshot()
-    if population.valid(cid):
+    if population.norm(cid):
         raise Http(400, "模擬母體的客戶是由編號產生的，不能修改；請用三位示範客戶操作")
     c = dict(cfg["mock_customers"][cid])
     b = req.body
@@ -495,15 +496,16 @@ def population_get(req):
 
 @route("POST", "/api/population/rebuild")
 def population_rebuild(req):
-    population.index_async(STORE)
-    STORE.audit(req.user, "重新試算客戶名單", f"{population.N} 位模擬客戶")
-    return {"ok": True}
+    """推薦規則或 Persona 改了以後重算名單。主檔沒變時只重算抽樣的部分；客群定義變了才整個重算。"""
+    started = population.index_async(STORE, force=bool(req.body.get("force")))
+    STORE.audit(req.user, "重新試算客戶名單", f"{population.N:,} 位模擬客戶")
+    return {"ok": True, "started": started}
 
 
 @route("GET", "/api/customers")
 def customers_search(req):
     q = req.query
-    return population.search(STORE, q.get("q", ""), q.get("tier", ""), q.get("segment", ""), q.get("card", ""), q.get("offer", ""), q.get("limit", 30))
+    return population.search(STORE, q.get("q", ""), q.get("tier", ""), q.get("segment", ""), q.get("card", ""), q.get("offer", ""), q.get("band", ""), q.get("county", ""), q.get("limit", 30))
 
 
 # ---------------------------------------------------------------- 品質與監控
@@ -649,7 +651,9 @@ class Handler(BaseHTTPRequestHandler):
         self.secret_ok = (local and not GATE.enabled) or (authed and (https or local))
         if path == "/healthz":
             pub = llm.CONN.public()
-            self._send(200, {"ok": True, "version": __version__, "llm": dict(pub["active"], health=pub["health"])})
+            pop = population.state()
+            self._send(200, {"ok": True, "version": __version__, "llm": dict(pub["active"], health=pub["health"]),
+                             "population": {"target": population.N, "ready": pop["ready"], "building": pop["building"], "done": pop["done"], "seconds": pop["seconds"]}})
             return True
         if GATE.locked:
             self._html(503, auth.LOCKED_PAGE)
@@ -761,6 +765,7 @@ def make_store(path, reset=False):
         os.makedirs(os.path.dirname(path), exist_ok=True)
     global VAULT
     STORE = Store(path)
+    population.attach(STORE)
     VAULT = None if path == ":memory:" else os.environ.get("FP_VAULT", seed.VAULT)
     llm.CONN = llm.Connection(None if path == ":memory:" else os.path.join(os.path.dirname(path), "llm_connection.json"))
     if reset or STORE.is_empty():
@@ -790,7 +795,7 @@ def main():
         metrics.simulate(STORE, a.simulate)
         if AUTOLEARN:
             learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
-    population.index_async(STORE)  # 背景建立一萬位模擬客戶的索引（約數秒），不擋住啟動
+    population.index_async(STORE)  # 另開程序建立一百萬位模擬客戶的索引（第一次約半分鐘，之後主檔沿用），不擋住啟動
     vectors.sync_async(STORE)
     p0 = llm.CONN.resolve()
     if p0 and p0.source == "free":  # 用到免費線上模型時，啟動後先自我測試一次，/healthz 看得到結果

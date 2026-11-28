@@ -15,6 +15,10 @@ if errorlevel 1 goto nopython
 rem --- If the company model endpoint cannot be reached, remove "rem" on the next line (bypass the system proxy):
 rem set FP_LLM_NO_PROXY=1
 
+rem --- Simulated customers: 1,000,000 by default (first start builds a ~150 MB index in var\, about 30-90 seconds).
+rem --- On a slow PC, remove "rem" on the next line to use 100,000 instead:
+rem set FP_POP_N=100000
+
 rem --- Model endpoint can also be preset here instead of typing it in the page:
 rem set FP_LLM_BASE_URL=https://litellm.example.internal/v1
 rem set FP_LLM_API_KEY=sk-xxxx

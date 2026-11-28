@@ -73,7 +73,7 @@ function renderFront() {
     <div class="seg2"><button class="${staff ? '' : 'on'}" onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" onclick="A.chan('staff')">行員助理</button></div>
     <div class="note b">${staff ? '行內同仁（客服・理專・櫃員）先用：同一個引擎，回覆改為建議話術，並顯示客戶重點與市場話題。' : '客戶通路規劃在內部驗證穩定後才開放。'}</div>
     <div class="h2">選擇示範客戶<small>模擬資料</small></div><div class="cus">${cl}</div>
-    <div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 S00001–S${String(S.boot.population).padStart(5, '0')}" value="${S.cust[0] === 'S' ? S.cust : ''}" onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" onclick="A.cust($('cq').value)">載入</button></div>
+    <div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 1–${S.boot.population.toLocaleString()}" value="${S.cust[0] === 'S' ? S.cust : ''}" onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" onclick="A.cust($('cq').value)">載入</button></div>
     <div class="card pf">
       <div class="h2">${c.name}的輪廓<small>Agent 看得到的</small></div>
       <div class="r"><label>客群</label><span><span class="tag g">${f.segment}</span> 資產約 ${wan(f.aum)}</span></div>
@@ -547,7 +547,7 @@ const P = {
           <div class="abox gold"><b>資料庫：SQLite 單一檔案</b><span class="mono sm" style="word-break:break-all">${esc(a.db.path)}</span><span>${a.db.size_kb} KB${a.hosted ? '・雲端主機重啟後會回到初始資料' : ''}</span></div>
           <div class="abox gold"><b>知識庫：Markdown 資料夾</b><span class="mono sm" style="word-break:break-all">${esc(a.vault.path)}</span><span>${a.vault.files} 個檔案；已生效的版本同時存在資料庫</span></div>
           <div class="abox dash"><b>模型：${esc(L.label)} ${esc(L.model)}</b><span>端點：${esc(a.llm.cloud_url || '未設定')}（金鑰${a.llm.key}${a.llm.key_file ? '，記在本機檔案' : '，只在記憶體'}）</span><span>地端：${esc(a.llm.local_url)}（${a.llm.local_ok ? '已連上' : '未偵測到'}）</span></div>
-          <div class="abox dash"><b>行內系統：未連接</b><span>客戶、交易、資產全部是模擬資料（3 位示範客戶＋${t.population.toLocaleString()} 位模擬母體）</span></div></div>
+          <div class="abox dash"><b>行內系統：未連接</b><span>客戶、交易、資產全部是模擬資料（3 位示範客戶＋${(a.population || 0).toLocaleString()} 位模擬母體）</span></div></div>
         <div class="card dt"><div class="h2">三、布建｜搬進行內的建議<small>待與資訊處確認，非現況</small></div>
           <div class="abox"><b>對外區</b><span>App／網銀既有閘道 → 對話 API（只收問題、回覆）</span><span>沿用既有的身分驗證與裝置綁定</span></div>
           <div class="abox"><b>內部應用區</b><span>Agent Platform 執行服務（可水平擴充，無狀態）</span><span>管理平台（接行內單一登入，角色對應行內職務）</span><span>工具閘道 → 各系統的 API 或 MCP Server</span></div>
@@ -565,7 +565,7 @@ const P = {
         ${row('對話與執行軌跡', 'SQLite：conversations、traces、sessions', '系統自動', yes, `${t.conversations}・${t.traces}`, '行內資料庫，加密、遮蔽後保存；軌跡送監控平台')}
         ${row('回饋與事件、知識缺口、新說法', 'SQLite：events、kb_gaps、unmatched', '系統自動', may, `${t.events}・${t.kb_gaps}・${t.unmatched}`, '行內資料庫')}
         ${row('評測題庫與結果', 'SQLite：docs（tests）、evalruns', '數據團隊', no, `${c.tests}・${t.evalruns}`, '行內資料庫；納入上線前檢核')}
-        ${row('客戶、交易、資產', '模擬資料：3 位示範客戶（docs）＋一萬位模擬母體（由編號當場產生，SQLite：population 只存索引）', '—', yes, `${c.mock_customers}＋${t.population.toLocaleString()}`, '<b>不複製</b>：經工具閘道即時查行內系統，只取用必要欄位')}
+        ${row('客戶、交易、資產', '模擬資料：3 位示範客戶（docs）＋一百萬位模擬母體（由編號當場產生，獨立索引檔：population 只存索引）', '—', yes, `${c.mock_customers}＋${(a.population || 0).toLocaleString()}`, '<b>不複製</b>：經工具閘道即時查行內系統，只取用必要欄位')}
         ${row('模型金鑰', '伺服器記憶體；勾選才寫本機檔案', '數據團隊', no, a.llm.key, '金鑰管理系統')}
       </table></div>`;
   },
@@ -679,16 +679,30 @@ const P = {
     const opt = (key, label, list) => `<select class="f" style="width:150px" onchange="A.pop('${key}',this.value)"><option value="">${label}</option>${list.map(x => `<option value="${esc(x[0])}"${F[key] === x[0] ? ' selected' : ''}>${esc(x[1])}</option>`).join('')}</select>`;
     await need('products');
     const cardName = k => byId('products', k)?.short || k;
-    return head('客戶 360', 'Agent 用來個人化的資料：資產、交易、往來與偏好。三位示範客戶之外，另有一萬位模擬客戶可以查', `<div class="seg2" style="width:300px">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" onclick="A.sel('c360','${k.id}')">${k.name}</button>`).join('')}</div>`)
-      + `<div class="card dt"><div class="h2">模擬客戶母體<small>${pop.total.toLocaleString()} 位・全部虛構，由編號產生</small>${pop.state.building ? `<span class="r tag g">建立索引中 ${pop.state.done}／${pop.state.total}</span>` : ''}</div>
-        ${pop.total ? `<div class="kv2"><input type="text" placeholder="編號或姓氏，例如 S00042、林" value="${esc(F.q || '')}" onchange="A.pop('q',this.value)" style="width:220px">${opt('tier', '所有等級', pop.by_tier.map(x => [x.name, x.name + '（' + x.n + '）']))}${opt('segment', '所有客群', pop.by_segment.map(x => [x.name, x.name + '（' + x.n + '）']))}${opt('card', '所有持卡', pop.by_card.map(x => [x.name, cardName(x.name) + '（' + x.n + '）']))}${opt('offer', '首選推薦不限', pop.by_offer.filter(x => x.name !== '（無）').map(x => [x.name, x.name + '（' + x.n + '）']))}<span class="mut sm">符合 <b class="navy">${found.count.toLocaleString()}</b> 位，顯示前 ${found.items.length} 位</span></div>
-        <div style="max-height:190px;overflow:auto"><table><tr><th>編號</th><th>客戶</th><th>年齡</th><th>等級</th><th>客群</th><th>資產</th><th>持卡</th><th>首選推薦</th></tr>${found.items.map(x => `<tr class="c${x.id === id ? ' sel' : ''}" onclick="A.sel('c360','${x.id}')"><td class="mono">${x.id}</td><td><b>${esc(x.name)}</b></td><td>${x.age}</td><td><span class="tag">${x.tier}</span></td><td>${esc(x.segment)}</td><td>${wan(x.aum)}</td><td class="sm">${x.cards.split('、').map(cardName).join('、')}</td><td class="sm">${x.offer ? `<span class="tag g">${esc(x.offer)}</span>` : '<span class="mut">無</span>'}</td></tr>`).join('')}</table></div>` : '<div class="mut sm">索引還沒建立。</div>'}
-        <div class="syn"><button class="b l s" onclick="A.popRebuild()">重新試算名單</button><span class="mut sm">改了推薦規則或 Persona 之後按這個，各推薦會打到多少人才會更新。${pop.state.seconds ? '上次花了 ' + pop.state.seconds + ' 秒。' : ''}</span></div></div>
+    const num = v => Math.round(v).toLocaleString(), ready = pop.state.ready && pop.total, pct = (v, t) => t ? (v / t * 100).toFixed(v / t < .1 ? 1 : 0) + '%' : '—';
+    const yi = v => v >= 1e12 ? (v / 1e12).toFixed(2) + ' 兆' : (v / 1e8).toFixed(v >= 1e10 ? 0 : 1) + ' 億', dist = (title, rows, name) => `<div><div class="mut sm" style="font-weight:900;margin-bottom:3px">${title}</div>${bars(rows, r => (name ? name(r.name) : r.name), r => r.n, r => pct(r.n, pop.total))}</div>`;
+    const building = pop.state.building ? `<span class="r tag g">${pop.state.phase === '推薦名單' ? '主檔完成，試算推薦名單中' : '建立主檔中 ' + num(pop.state.done) + '／' + num(pop.state.total)}</span>` : '';
+    return head('客戶 360', 'Agent 用來個人化的資料：基本資料、資產、往來與信用卡。三位示範客戶之外，另有一百萬位模擬客戶，結構仿銀行的客戶主檔', `<div class="seg2" style="width:300px">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" onclick="A.sel('c360','${k.id}')">${k.name}</button>`).join('')}</div>`)
+      + `<div class="card dt"><div class="h2">模擬客戶母體<small>${num(pop.target)} 位・全部虛構，由編號產生；分布為自行設定，不是實際數字</small>${building}</div>
+        ${pop.total ? `${ready ? `<div class="grid pop5">
+          <div class="popk"><b>${num(pop.total)}</b><span>客戶數</span></div>
+          <div class="popk"><b>${yi(pop.aum_total)}</b><span>往來資產合計・中位數 ${wan(pop.aum_median)}</span></div>
+          <div class="popk"><b>${pct(pop.active, pop.total)}</b><span>近三個月有刷卡・月刷卡合計 ${yi(pop.monthly_total)}</span></div>
+          <div class="popk"><b>${pct(pop.salary, pop.total)}</b><span>薪轉戶・行銷同意 ${pct(pop.consent, pop.total)}</span></div>
+          <div class="popk"><b>${pct((pop.by_pay.find(x => x.name === '使用循環') || {n: 0}).n, pop.active)}</b><span>有刷卡的人裡使用循環</span></div></div>
+        <div class="grid pop4">${dist('資產級距', pop.by_band)}${dist('年齡', pop.by_age)}${dist('數位帳戶等級', pop.by_tier)}${dist('持卡', pop.by_card, cardName)}${dist('居住地（前六）', pop.by_county.slice(0, 6))}${dist('職業（前六）', pop.by_job.slice(0, 6))}${dist('繳款型態', pop.by_pay)}${dist('貸款往來', pop.by_loan)}</div>` : ''}
+        <div class="kv2"><input type="text" placeholder="編號或姓氏，例如 S0000042、42、林" value="${esc(F.q || '')}" onchange="A.pop('q',this.value)" style="width:230px">${opt('tier', '所有等級', pop.by_tier.map(x => [x.name, x.name + '（' + num(x.n) + '）']))}${opt('segment', '所有客群', pop.by_segment.map(x => [x.name, x.name + '（' + num(x.n) + '）']))}${opt('band', '所有資產級距', pop.by_band.map(x => [x.name, x.name + '（' + num(x.n) + '）']))}${opt('county', '所有縣市', pop.by_county.map(x => [x.name, x.name + '（' + num(x.n) + '）']))}${opt('card', '所有持卡', pop.by_card.map(x => [x.name, cardName(x.name) + '（' + num(x.n) + '）']))}${opt('offer', '首選推薦不限', pop.by_offer.filter(x => x.name !== '（無）').map(x => [x.name, x.name + '（約 ' + num(x.n) + '）']))}</div>
+        <div class="mut sm">符合 <b class="navy">${found.sampled ? '約 ' + num(found.count * found.every) : num(found.count)}</b> 位${found.sampled ? `（推薦名單以每 ${found.every} 位抽 1 位試算後放大，是推估值；下表只列被抽到的客戶）` : ''}，顯示前 ${found.items.length} 位</div>
+        <div style="max-height:230px;overflow:auto"><table><tr><th>編號</th><th>客戶</th><th>年齡</th><th>居住地</th><th>職業</th><th>等級</th><th>客群</th><th>往來資產</th><th>持卡</th><th>月刷卡</th><th>繳款</th><th>首選推薦</th></tr>${found.items.map(x => `<tr class="c${x.id === id ? ' sel' : ''}" onclick="A.sel('c360','${x.id}')"><td class="mono">${x.id}</td><td><b>${esc(x.name)}</b></td><td>${x.age}</td><td>${esc(x.county)}</td><td>${esc(x.job)}</td><td><span class="tag">${x.tier}</span></td><td>${esc(x.segment)}</td><td>${wan(x.aum)}</td><td class="sm">${x.cards.split('、').map(cardName).join('、')}</td><td>${x.monthly ? nt(x.monthly) : '<span class="mut">—</span>'}</td><td class="sm">${esc(x.pay)}</td><td class="sm">${x.offer ? `<span class="tag g">${esc(x.offer)}</span>` : x.offer === '' ? '<span class="mut">無</span>' : '<span class="mut" title="沒有被抽到試算；點進去看這位客戶實際的推薦">未試算</span>'}</td></tr>`).join('')}</table></div>` : `<div class="mut sm">${pop.state.building ? '正在建立索引，第一次大約半分鐘。這段時間仍然可以直接輸入編號（S0000001 到 S' + String(pop.target).padStart(7, '0') + '）查任何一位。' : '索引還沒建立。'}</div>`}
+        <div class="syn"><button class="b l s" onclick="A.popRebuild()">重新試算名單</button><span class="mut sm">改了推薦規則或 Persona 之後按這個，各推薦會打到多少人才會更新（抽樣 ${num((pop.sample || {}).size || 0)} 位推估）。${pop.state.seconds ? '上次花了 ' + pop.state.seconds + ' 秒。' : ''}</span></div></div>
       <div class="h2" style="margin:2px 0 -4px">${esc(c.name)}（${id}）${sim ? '<small>模擬母體，唯讀</small>' : '<small>示範客戶，可切換語氣、行銷同意與任務狀態</small>'}<span class="r"><button class="b l s" onclick="S.view='front';A.cust('${id}')">用這位客戶對話 ›</button></span></div>`
       + `<div class="grid" style="grid-template-columns:1fr 1fr 1fr">
         <div class="card dt"><div class="h2">資產<small>${f.segment}</small></div><b style="font:900 26px Arial;color:var(--navy)">${wan(f.aum)}</b>${Object.entries(c.assets).map(a => `<div><div class="kv2 sm"><span>${a[0]}</span><span class="mut">${wan(a[1])}</span></div><div class="bar"><i style="width:${a[1] / f.aum * 100}%"></i></div></div>`).join('')}<div class="mut sm">Agent 只取用資產級距，不取用明細。</div></div>
         <div class="card dt"><div class="h2">往來與偏好</div>
+          ${c.county ? `<div class="fr"><label>基本資料</label><span>${c.gender}・${c.age} 歲・${esc(c.county)}・${esc(c.job)}</span></div>` : ''}
           <div class="fr"><label>往來</label><span>${c.years} 年${c.salary ? '・薪轉戶' : ''}${c.fx_account ? '・有外幣帳戶' : '・無外幣帳戶'}</span></div>
+          ${c.loans ? `<div class="fr"><label>貸款</label><span>${Object.entries(c.loans).map(l => l[0] + ' ' + wan(l[1])).join('、') || '無'}</span></div>` : ''}
+          ${c.pay_type ? `<div class="fr"><label>信用卡</label><span>${c.active ? '月刷卡約 ' + nt(c.monthly) : '近三個月沒有刷卡'}・${esc(c.pay_type)}${p.bill.autopay ? '・自動扣繳' : ''}${c.ebill ? '・電子帳單' : ''}</span></div>` : ''}
           <div class="fr"><label>理專</label><span>${c.rm || '無'}</span></div><div class="fr"><label>偏好通路</label><span>${c.channel_pref}</span></div><div class="fr"><label>興趣</label><span>${c.interests.join('、')}</span></div>
           <div class="fr"><label>語氣偏好</label><span><select class="f" ${sim ? 'disabled' : ''} onchange="A.demo('${id}',{tone:this.value})"><option${c.tone === '簡潔' ? ' selected' : ''}>簡潔</option><option${c.tone === '親切' ? ' selected' : ''}>親切</option></select></span></div>
           <div class="fr"><label>行銷同意</label><span>${sim ? '' : sw(c.consent, `A.demo('${id}',{consent:${!c.consent}})`)} ${c.consent ? '已同意' : '未同意（不主動推薦）'}</span></div>
@@ -824,8 +838,9 @@ const A = {
   view(v) { S.view = v; $('drawer').classList.remove('on'); guard(render); },
   open(p) { S.page = p; S.view = 'back'; $('drawer').classList.remove('on'); guard(render); },
   user(id) { S.uid = id; guard(async () => { S.boot = await api('GET', '/api/bootstrap'); await render(); }); },
-  cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
-    render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S00001 到 S' + String(S.boot.population).padStart(5, '0') + '）', 'r'); await render(); }); },
+  cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; if (/^S?\d{1,7}$/.test(id)) id = 'S' + id.replace('S', '').padStart(7, '0');  // 「42」「S42」都當成 S0000042
+    const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
+    render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S0000001 到 S' + String(S.boot.population).padStart(7, '0') + '）', 'r'); await render(); }); },
   chan(c) { S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
   sel(k, v) { S.sel[k] = v; delete S.draft[k]; if (k === 'notes') { delete S.tab.kbimport; S.tab.kbnew = ''; }  // 換一篇或按「新增」就不再帶入上次匯入的草稿
     guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
@@ -849,7 +864,7 @@ const A = {
   async agentSave(id) { await guard(async () => { const a = agentRead(); const isNew = !id; if (isNew) { id = a._newId; if (!id) throw new Error('請填代號'); a.identity = 'agent:' + id; }
     delete a._newId; const old = byId('agents', id); if (old && old.prompt.text !== a.prompt.text) a.prompt.version = (old.prompt.version || 1) + 1; await saveDoc('agents', id, a); }); },
   pop(k, v) { S.tab.pop = Object.assign({}, S.tab.pop, {[k]: v}); guard(renderBack); },
-  async popRebuild() { await guard(async () => { await api('POST', '/api/population/rebuild', {}); toast('正在重新試算一萬位模擬客戶，約需數秒…', 'w'); setTimeout(() => guard(renderBack), 7000); }); },
+  async popRebuild() { await guard(async () => { await api('POST', '/api/population/rebuild', {}); toast('正在重新試算推薦名單，大約十幾秒；畫面會自己更新', 'w'); const tick = () => setTimeout(async () => { if (S.page !== 'c360' || S.view !== 'back') return; await guard(renderBack); if ((await api('GET', '/api/population')).state.building) tick(); }, 4000); tick(); }); },
   async kbSync() { await guard(async () => { const r = await api('POST', '/api/kb/sync', {}); const p = r.items.filter(i => i.status === '待覆核').length, bad = r.items.filter(i => i.error);
     toast(r.items.length ? `已同步 ${r.items.length} 篇：${p} 篇待覆核${bad.length ? '；' + bad.length + ' 篇不合規定（' + bad[0].title + '：' + bad[0].error + '）' : ''}` : '資料夾與目前版本相同，沒有需要同步的', r.items.length ? 'w' : ''); await renderBack(); }); },
   async kbTry() { await guard(async () => { const r = await api('POST', '/api/kb/search', {text: $('kbq').value, channel: $('kbc').value});

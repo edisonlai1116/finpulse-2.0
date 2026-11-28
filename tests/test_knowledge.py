@@ -520,26 +520,97 @@ class PopulationTest(unittest.TestCase):
     def test_same_id_always_gives_the_same_customer_and_agent_can_serve_them(self):
         from fp import population
         biz = self.s.snapshot()["settings"]["business"]
-        a = population.build("S00042", biz)
+        a = population.build("S0000042", biz)
         population._cache.clear()
-        self.assertEqual(json.dumps(a, ensure_ascii=False, sort_keys=True), json.dumps(population.build("S00042", biz), ensure_ascii=False, sort_keys=True))
-        self.assertFalse(population.valid("S10001") or population.valid("S00000") or population.valid("X00001"))
-        for cid in ("S00001", "S05000", "S10000"):
+        self.assertEqual(json.dumps(a, ensure_ascii=False, sort_keys=True), json.dumps(population.build("S0000042", biz), ensure_ascii=False, sort_keys=True))
+        self.assertEqual((population.norm("s42"), population.norm("42"), population.norm(" S0000042 ")), ("S0000042",) * 3)
+        self.assertEqual([population.norm(x) for x in ("S0", "0", "X00001", "C001", "", str(population.N + 1), "S12345678")], [None] * 7)
+        self.assertTrue(population.valid("S0000042") and not population.valid("S42"))
+        for cid in ("S0000001", "S0500000", population.cid_of(population.N), "S0000077"):
             c = population.build(cid, biz)
             if any(k["id"] == "B" for k in c["cards"]):
                 self.assertTrue(c["fx_account"], "持有幣倍卡一定要有外幣帳戶")
             r = runtime.turn(self.s, cid, "這期卡費多少？", log=False)
             self.assertIn("本期應繳", runtime.reply_text(r))
+        self.assertIn("本期應繳", runtime.reply_text(runtime.turn(self.s, "s77", "這期卡費多少？", log=False)), "少打幾個零也找得到同一位")
+
+    def test_detail_always_agrees_with_the_master_record(self):
+        from fp import population
+        biz = self.s.snapshot()["settings"]["business"]
+        for n in (1, 42, 9999, 123456, 999999):
+            m, c = population.master(n), population.build(population.cid_of(n), biz)
+            self.assertEqual((c["name"], c["age"], c["county"], c["job"], c["tier"], c["salary"], c["pay_type"]), (m["name"], m["age"], m["county"], m["job"], m["tier"], m["salary"], m["pay"]))
+            self.assertEqual(sum(c["assets"].values()), m["aum"], "資產各項加總要等於主檔的往來資產")
+            self.assertEqual([k["id"] for k in c["cards"]], m["held"])
+            self.assertEqual(sorted(c["loans"]), sorted(m["loans"]))
+            if not m["active"]:
+                self.assertEqual((c["tx"] and [t for t in c["tx"] if not t.get("region")], c["bill"]["amount"]), ([], 0), "近三個月沒刷卡的人不該有國內交易與帳單")
+        self.assertEqual(population.master(42), population.master(42))
+        self.assertNotIn("id_no", population.master(42))  # 不產生身分證字號、生日、地址、電話
+        self.assertFalse({"id_no", "birthday", "phone", "address", "email"} & set(population.build("S0000042", biz)))
+
+    def test_population_looks_like_a_retail_bank_customer_base(self):
+        from collections import Counter
+        from fp import population
+        ms = [population.master(n) for n in range(1, 20001)]
+        share = lambda f: sum(1 for m in ms if f(m)) / len(ms)  # noqa: E731
+        aum = sorted(m["aum"] for m in ms)
+        self.assertLess(aum[len(aum) // 2], 400_000, "多數客戶的往來資產不高")
+        self.assertGreater(aum[int(len(aum) * 0.99)], 10_000_000, "少數客戶資產很高（長尾）")
+        self.assertGreater(sum(aum[int(len(aum) * 0.9):]) / sum(aum), 0.5, "前一成客戶占了過半的資產")
+        self.assertTrue(0.005 < share(lambda m: m["aum"] >= 10_000_000) < 0.03)
+        self.assertTrue(0.45 < share(lambda m: m["tier"] == "大大") < 0.65 and 0.03 < share(lambda m: m["tier"] == "大戶Plus") < 0.12)
+        self.assertTrue(0.70 < share(lambda m: m["active"]) < 0.85)
+        self.assertTrue(0.03 < share(lambda m: m["pay"] == "使用循環") < 0.09 and share(lambda m: m["pay"] == "全額繳清") > 0.55)
+        self.assertTrue(0.7 < share(lambda m: len(m["held"]) == 1) < 0.9)
+        top = Counter(m["county"] for m in ms).most_common(6)
+        self.assertEqual({c for c, _ in top}, {"新北市", "臺北市", "臺中市", "高雄市", "桃園市", "臺南市"})
+        self.assertTrue(all(20 <= m["age"] <= 79 and 1 <= m["years"] <= m["age"] - 17 for m in ms))
+        old, young = [m["aum"] for m in ms if m["age"] >= 55], [m["aum"] for m in ms if m["age"] < 30]
+        self.assertGreater(sorted(old)[len(old) // 2], 3 * sorted(young)[len(young) // 2], "年紀大的資產中位數明顯較高")
 
     def test_index_supports_search_and_audience_counts(self):
         from fp import population
-        population.index(self.s, n=400)
+        st0 = population.index(self.s, n=1200)
+        self.assertTrue(st0["ready"] and not st0["building"])
         st = population.stats(self.s)
-        self.assertEqual((st["total"], sum(x["n"] for x in st["by_tier"])), (400, 400))
+        self.assertEqual((st["total"], sum(x["n"] for x in st["by_tier"]), sum(x["n"] for x in st["by_band"]), sum(x["n"] for x in st["by_age"])), (1200,) * 4)
+        self.assertEqual(st["sample"], {"every": 1, "size": 1200})
         self.assertTrue(any(x["name"] == "幣倍卡推薦" for x in st["by_offer"]))
+        self.assertEqual({x["name"] for x in st["by_segment"]} - {"小資客群", "理財客群", "高資產"}, set(), "客群依 Persona 規則算出來")
+        self.assertEqual([x["name"] for x in st["by_ncards"]][0], "1 張")
         hit = population.search(self.s, tier="大戶Plus", card="A", limit=5)
         self.assertTrue(hit["count"] > 0 and all(x["tier"] == "大戶Plus" and "A" in x["cards"] for x in hit["items"]))
-        self.assertEqual(population.search(self.s, q="s00042")["items"][0]["id"], "S00042")
+        self.assertEqual(population.search(self.s, q="s42")["items"][0]["id"], "S0000042")
+        one = population.search(self.s, q="42")["items"][0]
+        m = population.master(42)
+        self.assertEqual((one["name"], one["county"], one["aum"], one["cards"]), (m["name"], m["county"], m["aum"], "、".join(m["held"])))
+        by = population.search(self.s, county="臺北市", band="10–100 萬")
+        self.assertTrue(by["count"] > 0 and all(x["county"] == "臺北市" and x["band"] == "10–100 萬" for x in by["items"]))
+        self.assertEqual(population.search(self.s, offer="（無）")["count"], next(x["n"] for x in st["by_offer"] if x["name"] == "（無）"))
+
+    def test_only_the_sample_is_scored_and_counts_are_scaled(self):
+        from unittest import mock
+        from fp import population
+        with mock.patch.object(population, "SAMPLE_TARGET", 100):
+            population.index(self.s, n=1000, force=True)
+            st = population.stats(self.s)
+            self.assertEqual(st["sample"], {"every": 10, "size": 100})
+            self.assertEqual(sum(x["n"] for x in st["by_offer"]), 1000, "抽樣的人數放大回母體")
+            r = population.search(self.s, offer=st["by_offer"][0]["name"])
+            self.assertTrue(r["sampled"] and r["every"] == 10 and r["count"] * 10 == st["by_offer"][0]["n"])
+            # 主檔沒變：只重算抽樣；客群定義變了：主檔要重算
+            cfg = self.s.snapshot()
+            sig = population.signature(cfg, 1000)
+            cfg["rules"]["R2"]["enabled"] = False
+            self.assertEqual(population.signature(cfg, 1000), sig)
+            population.build_index(cfg, 1000)
+            self.assertFalse(any(x["name"] == "幣倍卡推薦" for x in population.stats()["by_offer"]), "關掉規則後名單跟著變")
+            cfg["personas"]["seg_mid"]["when"] = "f.aum >= 500000"
+            self.assertNotEqual(population.signature(cfg, 1000), sig)
+            before = next(x["n"] for x in st["by_segment"] if x["name"] == "理財客群")
+            population.build_index(cfg, 1000)
+            self.assertGreater(next(x["n"] for x in population.stats()["by_segment"] if x["name"] == "理財客群"), before)
 
 
 if __name__ == "__main__":

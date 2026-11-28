@@ -251,9 +251,19 @@ async def main():
             await settle()
             t = await ask("信用卡可以繳稅嗎")
             assert "稅目" in t and "來源：信用卡繳稅" in t, t
-        # 一萬位模擬客戶：搜尋、篩選、拿任一位來對話
+        # 模擬客戶母體（正式是一百萬位；測試時用 FP_POP_N 縮小）：等索引建好，看概況、搜尋、篩選、拿任一位來對話
         await open_("c360")
-        await pg.wait_for_function("document.querySelector('#main') && /10,000 位/.test(document.querySelector('#main').innerText)", timeout=40000)
+        for _ in range(40):
+            if await pg.evaluate("!!document.querySelector('#main .popk')"):
+                break
+            await pg.wait_for_timeout(1500)
+            await pg.evaluate("renderBack()")
+        m = await pg.inner_text("#main")
+        assert "位・全部虛構" in m and "往來資產合計" in m and "資產級距" in m and "繳款型態" in m, m[:500]
+        await pg.evaluate("A.pop('county','臺北市')")
+        await settle()
+        assert "臺北市" in await pg.inner_text("#main tr.c")
+        await pg.evaluate("A.pop('county','')")
         await pg.evaluate("A.pop('tier','大戶Plus')")
         await settle()
         assert "符合" in await pg.inner_text("#main")
@@ -261,7 +271,9 @@ async def main():
         await settle()
         assert "模擬母體，唯讀" in await pg.inner_text("#main")
         await shot("c360_population")
-        await pg.evaluate("S.view='front';A.cust('S00042')")
+        m = await pg.inner_text("#main")
+        assert "基本資料" in m and "信用卡" in m and "貸款" in m, m[-900:]
+        await pg.evaluate("S.view='front';A.cust('s42')")  # 少打幾個零也可以
         await pg.wait_for_selector(".ph")
         await settle()
         t = await ask("這期卡費多少？")
@@ -382,6 +394,28 @@ async def main():
         assert "| 正卡 | NT$3,000 |" in await pg.input_value("#f_text")
         await shot("kb_import")
         gw.shutdown()
+
+        # 14 知識圖譜：點節點看屬性與關係、拖曳、縮放、隱藏一類節點
+        await open_("graph")
+        await pg.wait_for_selector("svg.kg .kgn[data-id='card:B']")
+        box = await pg.locator("svg.kg .kgn[data-id='card:B']").bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        await pg.mouse.click(x, y)
+        await settle()
+        side = await pg.inner_text(".kgside")
+        assert "幣倍卡" in side and "適用活動" in side and "國外回饋" in side and "來源：活動資料庫" in side, side[:400]
+        t0 = await pg.get_attribute("svg.kg .kgn[data-id='card:B']", "transform")
+        await pg.mouse.move(x, y)
+        await pg.mouse.down()
+        await pg.mouse.move(x + 50, y - 30, steps=5)
+        await pg.mouse.up()
+        assert t0 != await pg.get_attribute("svg.kg .kgn[data-id='card:B']", "transform"), "節點應該可以拖曳"
+        await pg.click("button[title='放大']")
+        assert "scale(1.25)" in await pg.get_attribute("#kgv", "transform")
+        await pg.click(".kgchip.t-note")
+        await settle()
+        assert await pg.evaluate("document.querySelectorAll('svg.kg .kgn.t-note').length") == 0
+        await shot("graph")
 
         await b.close()
         assert not errs, errs
