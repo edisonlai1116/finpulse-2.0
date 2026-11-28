@@ -283,8 +283,12 @@ def mentions(cfg, text, channel="cust"):
     return hit
 
 
-def search(cfg, query, U=None, channel="cust", k=3):
-    """回傳 {found, top, also, passages, nearest}。found=False 表示沒有夠相關的內容，不要硬答。"""
+def search(cfg, query, U=None, channel="cust", k=3, vec=None):
+    """回傳 {found, top, also, passages, nearest, via}。found=False 表示沒有夠相關的內容，不要硬答。
+
+    vec 是向量檢索的結果（fp/vectors.lookup，可為 None）。關鍵字有把握時以關鍵字為準；
+    關鍵字沒把握、但向量相似度夠高時改用向量找到的段落，並標 via="vector"：呼叫端必須再請模型確認能回答才可使用。
+    """
     today = cfg["settings"]["business"]["today"]
     docs = []
     for n in cfg.get("notes", {}).values():
@@ -360,6 +364,18 @@ def search(cfg, query, U=None, channel="cust", k=3):
         docs, top = in_named + [d for d in docs if d["note"]["id"] not in named], in_named[0]
     confident = sure(top)
     near = {"title": top["note"]["title"], "heading": top["head"], "score": round(top["score"], 2)}
+    via, vhits = "keyword", (vec or {}).get("hits") or []
+    if vhits:
+        find = lambda h: next((d for d in docs if d["note"]["id"] == h["note_id"] and d["head"] == h["heading"]), None)  # noqa: E731
+        vtop = find(vhits[0])
+        if confident:
+            via = "both" if vtop is top else "keyword"
+        elif vtop is not None and vhits[0]["score"] >= vec["min"] and (not named or vtop["note"]["id"] in named):
+            top, confident, via = vtop, True, "vector"
+            rest = [find(h) for h in vhits[1:] if h["score"] >= vhits[0]["score"] - 0.05]
+            docs = [top] + [d for d in rest if d is not None and d is not top]
+            for d in docs:
+                d["score"] = max(d["score"], 0.01)
     if not confident:
         return {"found": False, "top": None, "also": [], "passages": [], "nearest": near if top["score"] > 0 else None}
     n = top["note"]
@@ -371,13 +387,13 @@ def search(cfg, query, U=None, channel="cust", k=3):
         first = next((d for d in docs if d["note"]["id"] == n["id"] and d["head"] == sections(n)[0][0]), top)
         heads = [h for h, _ in sections(n) if h != first["head"]]
         top, more = first, ("這篇還有：" + "、".join(heads[:8]) + "。") if heads else ""
-    picks = [top] + [d for d in docs if d is not top and d["score"] >= top["score"] * 0.55][:k - 1]
+    picks = [top] + ([d for d in docs if d is not top] if via == "vector" else [d for d in docs if d is not top and d["score"] >= top["score"] * 0.55])[:k - 1]
     lines = top["body"]
     if len(lines) > 7:  # 段落太長就挑最相關的幾行，維持原順序
         scored = sorted(range(len(lines)), key=lambda i: -len(set(toks(lines[i])) & qset))[:5]
         lines = [lines[i] for i in sorted(scored)]
     answer = "\n".join(re.sub(r"^\s*[-*]\s+", "・", l) for l in lines) + ("\n" + more if more else "")
-    return {"found": True, "nearest": near,
+    return {"found": True, "nearest": near, "via": via, "vscore": vhits[0]["score"] if vhits and via != "keyword" else None,
             "top": {"id": n["id"], "title": n["title"], "heading": top["head"], "answer": answer, "source": n.get("source", ""),
                     "checked": n.get("checked", ""), "level": n.get("source_level", ""), "score": round(top["score"], 2)},
             "also": [{"id": d["note"]["id"], "title": d["note"]["title"], "heading": d["head"]} for d in picks[1:]],

@@ -409,7 +409,9 @@ const P = {
       <div class="card dt"><div class="h2">Obsidian 資料夾</div>${v ? `<div class="mono sm" style="word-break:break-all">${esc(v.path)}</div>
         <div class="kv2 sm"><span class="tag ok">相同 ${v.same}</span><span class="tag ${v.changed.length ? 'g' : ''}">已修改 ${v.changed.length}</span><span class="tag ${v.new.length ? 'g' : ''}">新檔 ${v.new.length}</span></div>
         ${pend ? `<div class="sm">${esc([...v.changed, ...v.new].join('、'))}</div>` : ''}
-        <div class="syn"><button class="b${pend ? ' g' : ' l'}" onclick="A.kbSync()">從資料夾同步${pend ? '（' + pend + '）' : ''}</button></div>
+        <div class="syn"><button class="b${pend ? ' g' : ' l'}" onclick="A.kbSync()">從資料夾同步${pend ? '（' + pend + '）' : ''}</button><button class="b l" onclick="$('kbfile').click()">匯入文件</button><input type="file" id="kbfile" accept=".docx,.md,.markdown,.txt" style="display:none" onchange="A.kbImport(this)"></div>
+        <div class="mut sm" style="margin-top:6px">匯入：Word（.docx）、Markdown、文字檔會轉成草稿，標題樣式變小節、表格保留。</div>
+        <div class="sm" style="margin-top:6px"><b class="navy">檢索方式</b>　關鍵字${K.vectors.ready ? `＋語意向量（${esc(K.vectors.model)}，${K.vectors.indexed}／${K.vectors.total} 段）` : ''} ${K.vectors.enabled ? `<button class="b l s" onclick="A.kbIndex()" ${K.vectors.running ? 'disabled' : ''}>${K.vectors.running ? '建立中…' : '重建索引'}</button>` : `<span class="mut">語意檢索未啟用（${esc(K.vectors.why_off)}）</span>`}${K.vectors.error ? `<div class="mut" style="color:var(--bad)">${esc(K.vectors.error)}</div>` : ''}</div>
         <div class="mut sm">用 Obsidian 開啟這個資料夾就能編輯。同步進來的修改是變更單，核准後 Agent 才會使用；核准的版本也會寫回資料夾。</div>` : '<div class="mut sm">這個環境沒有本機資料夾（例如雲端示範環境），請直接在下方編輯。</div>'}</div></div>
       <div class="card dt"><div class="kv2"><b class="navy">試問</b><input type="text" id="kbq" placeholder="輸入客戶可能的問法，看知識庫會引用哪一段，例如：幣倍卡機場貴賓室可以用幾次" onkeydown="if(event.key==='Enter')A.kbTry()" style="flex:1"><select class="f" id="kbc" style="width:130px"><option value="cust">客戶 App</option><option value="staff">行員助理</option></select><button class="b" onclick="A.kbTry()">查</button></div><div id="kbr"></div></div>
       <div class="kv2"><input type="text" placeholder="篩選筆記名稱或別名" value="${esc(S.tab.kbq || '')}" oninput="S.tab.kbq=this.value" onchange="A.tabs('kbq',this.value)" style="width:240px"><div class="seg2" style="width:520px">${['', ...K.types].map(t => `<button class="${ft === t ? 'on' : ''}" onclick="A.tabs('kbt','${t}')">${t || '全部'}</button>`).join('')}</div></div>`;
@@ -422,7 +424,7 @@ const P = {
         ${/^https?:/.test(n.source || '') ? `<div class="fr"><label>來源</label><a href="${esc(n.source)}" target="_blank" rel="noopener" class="sm" style="word-break:break-all;color:var(--navy)">${esc(n.source)}</a></div>` : ''}</div></div>`;
     return collPage({coll: 'notes', title: '知識庫', desc: '業務與分析師維護的筆記，是 Agent 回答的依據。只有已發布、在有效期內、經過覆核的內容會被引用，回答時附上來源', wide: true, del: true,
       filter: n => (!ft || n.type === ft) && (!q || (n.title + ' ' + (n.aliases || []).join(' ')).toLowerCase().includes(q)), top, bottom,
-      blank: {title: S.tab.kbnew || '', type: '常見問題', status: '草稿', audience: '對客', aliases: [], tags: [], owner: me().role_name, source: '', source_level: '官網', checked: S.boot.business.today, valid_from: '', valid_to: '', text: '# ' + (S.tab.kbnew || '筆記名稱') + '\n\n## 重點\n- \n'},
+      blank: {title: (S.tab.kbimport || {}).title || S.tab.kbnew || '', type: '常見問題', status: '草稿', audience: '對客', aliases: [], tags: [], owner: me().role_name, source: '', source_level: '官網', checked: S.boot.business.today, valid_from: '', valid_to: '', text: (S.tab.kbimport || {}).text || '# ' + (S.tab.kbnew || '筆記名稱') + '\n\n## 重點\n- \n'},
       cols: [['筆記', n => `<b>${esc(n.title)}</b><div class="mut sm">${esc((n.aliases || []).slice(0, 4).join('、'))}</div>`], ['類型', n => `<span class="tag">${n.type}</span>${n.audience === '內部' ? ' <span class="tag p">內部</span>' : ''}`], ['來源', n => `<span class="tag ${n.source_level === '官網' ? 'ok' : n.source_level === '內部' ? 'p' : 'g'}">${esc(n.source_level || '')}</span>`], ['查核', n => `<span class="mut">${mdd(n.checked || '')}</span>`], ['到期', n => n.valid_to ? mdd(n.valid_to) : '—'], ['引用', n => K.cited[n.title] || 0], ['狀態', n => stTag(n.status) + ((hz[n.id] || []).some(i => i.level === 'bad') ? ' <span class="tag bad">!</span>' : '')]]});
   },
 
@@ -680,9 +682,17 @@ const A = {
   async kbSync() { await guard(async () => { const r = await api('POST', '/api/kb/sync', {}); const p = r.items.filter(i => i.status === '待覆核').length, bad = r.items.filter(i => i.error);
     toast(r.items.length ? `已同步 ${r.items.length} 篇：${p} 篇待覆核${bad.length ? '；' + bad.length + ' 篇不合規定（' + bad[0].title + '：' + bad[0].error + '）' : ''}` : '資料夾與目前版本相同，沒有需要同步的', r.items.length ? 'w' : ''); await renderBack(); }); },
   async kbTry() { await guard(async () => { const r = await api('POST', '/api/kb/search', {text: $('kbq').value, channel: $('kbc').value});
-    $('kbr').innerHTML = r.found ? `<div class="stp hi"><div class="sh"><i>✓</i>會引用《${esc(r.top.title)}》〈${esc(r.top.heading)}〉<span class="md">${esc(r.top.level)}・相符度 ${r.top.score}</span></div><div class="sb" style="white-space:pre-line">${esc(r.top.answer)}</div></div>${r.also.length ? `<div class="mut sm">其他相關：${r.also.map(a => '《' + esc(a.title) + '》〈' + esc(a.heading) + '〉').join('、')}</div>` : ''}`
-      : `<div class="note r">知識庫沒有夠相關的內容，Agent 會回答「沒有把握」並記成知識缺口。${r.nearest ? '最接近的是《' + esc(r.nearest.title) + '》〈' + esc(r.nearest.heading) + '〉，但涵蓋不足。' : ''}可以補一篇筆記，或在相關筆記加上別名、小標。</div>`; }); },
-  kbNew(q) { S.tab.kbnew = q; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
+    $('kbr').innerHTML = r.found ? `<div class="stp hi"><div class="sh"><i>✓</i>會引用《${esc(r.top.title)}》〈${esc(r.top.heading)}〉<span class="md">${esc(r.top.level)}・${r.via === 'vector' ? '只靠語意相似 ' + r.vscore + '（對話時要模型確認才會用）' : r.via === 'both' ? '關鍵字與語意都指向這段' : '相符度 ' + r.top.score}</span></div><div class="sb" style="white-space:pre-line">${esc(r.top.answer)}</div></div>${r.also.length ? `<div class="mut sm">其他相關：${r.also.map(a => '《' + esc(a.title) + '》〈' + esc(a.heading) + '〉').join('、')}</div>` : ''}`
+      : `<div class="note r">知識庫沒有夠相關的內容，Agent 會回答「沒有把握」並記成知識缺口。${r.nearest ? '最接近的是《' + esc(r.nearest.title) + '》〈' + esc(r.nearest.heading) + '〉，但涵蓋不足。' : ''}可以補一篇筆記，或在相關筆記加上別名、小標。</div>`;
+    if (r.vector) $('kbr').innerHTML += `<div class="mut sm">語意檢索最接近：${r.vector.hits.map(h => '《' + esc(h.title) + '》〈' + esc(h.heading) + '〉 ' + h.score).join('、')}（門檻 ${r.vector.min}）</div>`; }); },
+  kbNew(q) { S.tab.kbnew = q; delete S.tab.kbimport; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
+  kbImport(input) { const f = input.files[0]; if (!f) return; if (f.size > 3 * 1024 * 1024) return toast('檔案超過 3 MB，請拆成幾份再匯入', 'r');
+    const rd = new FileReader(); rd.onload = () => guard(async () => { const b = new Uint8Array(rd.result); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
+      const r = await api('POST', '/api/kb/import', {name: f.name, data: btoa(bin)});
+      S.tab.kbimport = {title: r.title, text: r.text}; S.tab.kbnew = ''; S.sel.notes = '__new'; delete S.draft.notes; await renderBack();
+      toast(`已轉成草稿：${r.sections.length} 個小節、${r.chars} 字。${r.warnings.length ? r.warnings.join('；') + '。' : ''}請檢查內容、填來源後再儲存`, r.warnings.length ? 'w' : ''); });
+    rd.readAsArrayBuffer(f); input.value = ''; },
+  async kbIndex() { await guard(async () => { toast('建立索引中…', 'w'); const r = await api('POST', '/api/kb/index', {}); toast(`✓ 語意索引完成：共 ${r.ran.total} 段，重算 ${r.ran.updated} 段`); await renderBack(); }); },
   async kbGap(q, status) { await guard(async () => { await api('POST', '/api/kb/gaps', {question: q, status}); await renderBack(); }); },
   async llmQuick(msg) { await guard(async () => { const L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, a = L.active; S.boot.llm = a; llmChip();
     const now = a.source === 'cloud' ? `<span class="tag ok">金鑰模型</span> <b class="navy">${esc(a.model)}</b>` : a.source === 'local' ? `<span class="tag ok">地端模型</span> <b class="navy">${esc(a.model)}</b>` : a.source === 'free' ? `<span class="tag g">免費線上模型</span> <b class="navy">${esc(a.model)}</b>` : '<span class="tag g">規則草稿</span> 尚未連上任何模型';
@@ -695,6 +705,7 @@ const A = {
         <div class="fr"><label>Base URL</label><input type="text" id="lq_url" value="${esc(c.base_url)}" placeholder="https://litellm.公司網域/v1" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
         <div class="fr"><label>金鑰</label><input type="password" id="lq_key" autocomplete="off" placeholder="${c.has_key ? (c.key_hint === '已輸入' ? '已輸入' : '已輸入（' + esc(c.key_hint) + '）') + '，留空表示不變' : 'sk-…'}" ${L.can_enter_key ? '' : 'disabled'}></div>
         <div class="fr"><label>模型名稱</label><div class="kv2"><input type="text" id="lq_model" list="lq_list" value="${esc(c.model)}" placeholder="LiteLLM 上設定的模型名稱" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1;width:auto"><datalist id="lq_list"></datalist><button class="b l s" onclick="A.llmModels()">讀取清單</button></div></div>
+        <div class="fr"><label>向量模型<span class="mut sm">（選填）</span></label><input type="text" id="lq_embed" value="${esc(L.embed.model)}" placeholder="例如 text-embedding-3-small、bge-m3；填了才啟用語意檢索" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
         <label class="chk" style="margin:6px 0"><input type="checkbox" id="lq_rem" ${c.remember ? 'checked' : ''}> 記在伺服器上（重新啟動後不用再輸入）</label>
         <div class="syn"><button class="b g" onclick="A.llmQuickSave()">儲存並測試</button>${c.has_key ? '<button class="b l" onclick="A.llmQuickSave(true)">清除金鑰</button>' : ''}</div>
         ${L.can_enter_key ? '' : '<div class="note r" style="margin-top:6px">目前的連線方式不能輸入金鑰：請用 HTTPS 並先以存取密碼登入，或在執行伺服器的那台電腦上開啟。</div>'}</div>
@@ -713,7 +724,7 @@ const A = {
   async llmModels() { await guard(async () => { const r = await api('POST', '/api/llm/models', {base_url: $('lq_url').value, api_key: $('lq_key').value});
     $('lq_list').innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join(''); if (!$('lq_model').value && r.models.length) $('lq_model').value = r.models[0];
     toast(r.models.length ? `✓ 端點有 ${r.models.length} 個模型，點「模型名稱」可以選` : '端點沒有回報任何模型', r.models.length ? '' : 'w'); }); },
-  async llmQuickSave(clear) { await guard(async () => { const body = {mode: 'auto', remember: $('lq_rem').checked, cloud: {kind: 'openai_compat', base_url: $('lq_url').value, model: $('lq_model').value}};
+  async llmQuickSave(clear) { await guard(async () => { const body = {mode: 'auto', remember: $('lq_rem').checked, cloud: {kind: 'openai_compat', base_url: $('lq_url').value, model: $('lq_model').value}, embed: {model: $('lq_embed').value}};
     if (clear) body.clear_key = true; else if ($('lq_key').value) body.api_key = $('lq_key').value;
     const L = await api('PUT', '/api/llm', body); S.boot.llm = L.active; llmChip();
     if (L.active.source === 'rules') return A.llmQuick('<div class="note">已儲存。目前沒有可用的模型，回覆使用規則草稿。</div>');

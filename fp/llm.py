@@ -42,6 +42,7 @@ class RateLimited(LLMError):
 
 
 _COOLDOWN = {}  # 免費端點網址 → 可以再呼叫的時間
+_NEEDS_V1 = set()  # 使用者少填 /v1 的網址：試過一次就記住，之後直接補上，不必每次多繞一趟
 
 
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -60,7 +61,8 @@ def _default_state():
     return {"mode": "auto", "timeout": 30, "mask_name": True,
             "cloud": {"kind": "openai_compat", "base_url": "", "model": "", "api_version": DEFAULT_AZURE_API_VERSION},
             "local": {"base_url": DEFAULT_LOCAL_URL, "model": DEFAULT_LOCAL_MODEL},
-            "free": {"enabled": False, "base_url": DEFAULT_FREE_URL, "model": DEFAULT_FREE_MODEL}}
+            "free": {"enabled": False, "base_url": DEFAULT_FREE_URL, "model": DEFAULT_FREE_MODEL},
+            "embed": {"model": "", "min": 0.5}}  # 向量模型（選用）：填了才啟用語意檢索；min 是只靠向量命中的最低相似度
 
 
 class Provider:
@@ -69,6 +71,8 @@ class Provider:
     def __init__(self, source, kind, base_url, model, key="", api_version="", timeout=30):
         self.source, self.kind, self.base_url, self.model = source, kind, base_url.rstrip("/"), model
         self.key, self.api_version, self.timeout = key, api_version, timeout
+        if self.base_url in _NEEDS_V1:
+            self.base_url += "/v1"
         self.label = {"local": "地端模型", "free": "免費線上模型"}.get(source) or KINDS.get(kind, kind).split("（")[0]
 
     def _request(self, body, _retry=False):
@@ -89,6 +93,7 @@ class Provider:
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
             if e.code == 404 and self.kind != "azure_openai" and not self.base_url.endswith("/v1") and not _retry:
+                _NEEDS_V1.add(self.base_url)
                 self.base_url += "/v1"  # 網址少填 /v1（LiteLLM、OpenAI 都常見）：補上再試一次
                 return self._request(body, _retry=True)
             if self.source == "free" and e.code in (402, 429):  # 匿名免費額度：依對方回報的秒數冷卻，期間不再送出請求
@@ -104,6 +109,34 @@ class Provider:
 
     def _redact(self, s):
         return s.replace(self.key, "***") if self.key else s
+
+    def embed(self, texts, model):
+        """把文字轉成向量（OpenAI 相容的 /embeddings）。"""
+        if self.kind == "azure_openai":
+            url = f"{self.base_url}/openai/deployments/{model}/embeddings?api-version={self.api_version}"
+            headers = {"api-key": self.key}
+        else:
+            url = self.base_url + "/embeddings"
+            headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
+        req = urllib.request.Request(url, data=json.dumps({"model": model, "input": texts}).encode("utf-8"), headers=dict(headers, **{"Content-Type": "application/json"}), method="POST")
+        try:
+            with _open(req, self.timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            rows = sorted(data["data"], key=lambda d: d.get("index", 0))
+            vecs = [d["embedding"] for d in rows]
+            if len(vecs) != len(texts) or not all(isinstance(v, list) and v for v in vecs):
+                raise LLMError("向量模型回傳的筆數或格式不對")
+            return vecs
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and self.kind != "azure_openai" and not self.base_url.endswith("/v1"):
+                _NEEDS_V1.add(self.base_url)
+                self.base_url += "/v1"
+                return self.embed(texts, model)
+            raise LLMError(f"向量模型回應 HTTP {e.code}：{self._redact(e.read().decode('utf-8', 'replace')[:200])}")
+        except (urllib.error.URLError, OSError) as e:
+            raise LLMError(f"連不到向量模型（{self._redact(str(getattr(e, 'reason', e)))}）")
+        except (ValueError, KeyError, TypeError):
+            raise LLMError("向量模型的回應格式不是預期的 embeddings 格式")
 
     def models(self):
         """端點提供哪些模型（OpenAI 相容的 GET /models）。LiteLLM 會回傳管理者設定的模型別名。"""
@@ -166,6 +199,8 @@ class Connection:
             self.state["free"]["base_url"] = env["FP_FREE_LLM_URL"]
         if env.get("FP_FREE_LLM_MODEL"):
             self.state["free"]["model"] = env["FP_FREE_LLM_MODEL"]
+        if env.get("FP_EMBED_MODEL"):
+            self.state["embed"]["model"] = env["FP_EMBED_MODEL"]
         self.health = None  # 最近一次實際呼叫模型的結果（給 /healthz 與畫面看）
         self._load()
 
@@ -181,7 +216,7 @@ class Connection:
         for k in ("mode", "timeout", "mask_name"):
             if k in saved:
                 self.state[k] = saved[k]
-        for part in ("cloud", "local", "free"):
+        for part in ("cloud", "local", "free", "embed"):
             self.state[part].update(saved.get(part) or {})
         if saved.get("api_key"):
             self.key, self.remember, self.from_env = saved["api_key"], True, False
@@ -213,6 +248,13 @@ class Connection:
                 st["timeout"] = max(3, min(120, int(body["timeout"] or 30)))
             if "mask_name" in body:
                 st["mask_name"] = bool(body["mask_name"])
+            if "embed" in body:
+                e = body["embed"] or {}
+                st["embed"]["model"] = str(e.get("model", st["embed"]["model"]) or "").strip()
+                try:
+                    st["embed"]["min"] = min(0.95, max(0.1, float(e.get("min", st["embed"]["min"]))))
+                except (TypeError, ValueError):
+                    raise ValueError("相似度門檻要是 0.1 到 0.95 之間的數字")
             if "enabled" in (body.get("free") or {}):
                 st["free"]["enabled"] = bool(body["free"]["enabled"])
             for part in ("cloud", "local", "free"):
@@ -311,7 +353,7 @@ class Connection:
         return {"mode": self.state["mode"], "modes": MODES, "kinds": KINDS, "timeout": self.state["timeout"], "mask_name": self.state["mask_name"],
                 "cloud": dict(self.state["cloud"], has_key=bool(self.key), key_hint=("…" + self.key[-4:]) if len(self.key) >= 8 else ("已輸入" if self.key else ""),
                               remember=self.remember, from_env=self.from_env),
-                "local": dict(loc, reachable=ok, models=models, note=note), "free": dict(self.state["free"]), "health": self.health, "active": active}
+                "local": dict(loc, reachable=ok, models=models, note=note), "free": dict(self.state["free"]), "embed": dict(self.state["embed"]), "health": self.health, "active": active}
 
     def summary(self):
         s, a = self.state, self.public()["active"]
@@ -387,11 +429,15 @@ def grounded(provider, system, tone, question, passages, temperature=0.2, banned
                   "1. 資料沒有寫的事不要回答、不要推測；資料不足就只回答查得到的部分。\n"
                   "2. 數字、金額、日期、百分比、條件要與資料完全一致，不可增加資料沒有的數字或承諾。\n"
                   "3. 與問題有關的條件、金額、次數、期限要完整寫出來，不要用「符合條件」「依規定」這類說法帶過。\n"
-                  f"4. 只用繁體中文（臺灣用語），語氣{tone}，直接回答，最多 6 行，不要重複問題。")
+                  f"4. 如果資料內容與問題無關、無法回答這個問題，只輸出這四個字：{CANNOT}\n"
+                  f"5. 只用繁體中文（臺灣用語），語氣{tone}，直接回答，最多 6 行，不要重複問題。")
     text, use = provider.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": f"資料：\n{src}\n\n問題：{question}"}], temperature)
     allowed, why = set(_nums(src)) | set(_nums(question)), None
+    cannot = text.strip().strip("。.「」 ") == CANNOT or (CANNOT in text and len(text.strip()) < 16)
     if not text.strip():
         why = "模型沒有輸出內容"
+    elif cannot:
+        why = "模型判斷這些段落答不了這個問題"
     elif len(text) > 600:
         why = "回答過長"
     elif [n for n in _nums(text) if n not in allowed]:
@@ -401,8 +447,11 @@ def grounded(provider, system, tone, question, passages, temperature=0.2, banned
     elif [w for w in banned if w in text and w not in src]:
         why = "含禁用詞"
     rep = {"source": provider.source, "label": provider.label, "model": provider.model, "ms": use["ms"], "tokens": use["tokens"], "total": 1,
-           "accepted": 0 if why else 1, "rejected": [{"no": 1, "why": why, "output": text}] if why else [], "grounded": True}
+           "accepted": 0 if why else 1, "rejected": [{"no": 1, "why": why, "output": text}] if why else [], "grounded": True, "cannot": cannot}
     return (None if why else text.strip()), rep
+
+
+CANNOT = "無法回答"  # 知識問答時，模型認為給它的段落答不了這個問題
 
 
 def ask_json(provider, system, user, temperature=0.0):

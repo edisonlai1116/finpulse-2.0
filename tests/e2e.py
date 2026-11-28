@@ -16,6 +16,22 @@ SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
 CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
 
 
+def _sample_docx():
+    import io
+    import tempfile
+    import zipfile
+    p = lambda t, st="", num=False: f'<w:p><w:pPr>{f"<w:pStyle w:val={chr(34)}{st}{chr(34)}/>" if st else ""}{"<w:numPr/>" if num else ""}</w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>'  # noqa: E731
+    tbl = "<w:tbl>" + "".join("<w:tr>" + "".join(f"<w:tc>{p(c)}</w:tc>" for c in r) + "</w:tr>" for r in [["卡別", "年費"], ["正卡", "NT$3,000"]]) + "</w:tbl>"
+    body = p("永豐保倍卡權益", "Title") + p("回饋", "Heading1") + p("保費回饋最高 1.2%。") + p("需登錄", num=True) + p("年費", "Heading1") + tbl
+    path = os.path.join(tempfile.mkdtemp(), "保倍卡權益.docx")
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + "</w:body></w:document>")
+    return path
+
+
+SAMPLE_DOCX = _sample_docx()
+
+
 async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path=CHROME)
@@ -298,6 +314,7 @@ async def main():
         await pg.wait_for_selector("#lq_url")
         await pg.fill("#lq_url", f"http://127.0.0.1:{gw.server_address[1]}")
         await pg.fill("#lq_key", "sk-team")
+        await pg.fill("#lq_embed", "bge-m3")
         await pg.click("#drawer button:has-text('讀取清單')")
         await pg.wait_for_function("document.getElementById('lq_model').value === 'gpt-team'")
         await pg.click("#drawer button:has-text('儲存並測試')")
@@ -332,6 +349,25 @@ async def main():
         await settle()
         assert "（待補）" in await pg.input_value("#f_text") or "待補" in await pg.inner_text("#main")
         await shot("learn_draft")
+
+        # 12 語意檢索：關鍵字找不到的換句話說，靠向量找到、再由模型確認
+        await open_("kb")
+        await pg.wait_for_function("document.getElementById('main').innerText.includes('語意向量（bge-m3')", timeout=15000)
+        await pg.fill("#kbq", "機場休息室一年可以進去幾次")
+        await pg.press("#kbq", "Enter")
+        await pg.wait_for_function("document.getElementById('kbr').innerText.includes('只靠語意相似')")
+        await shot("kb_vector")
+        await pg.evaluate("S.cust='C002';S.chan='cust';S.msgs=[];S.sid=null;A.view('front')")
+        await settle()
+        t = await ask("機場休息室一年可以進去幾次")
+        assert "4 次" in t and "來源：永豐幣倍卡" in t, t
+
+        # 13 匯入 Word 檔 → 變成筆記草稿（還沒存，要人檢查後走覆核）
+        await open_("kb")
+        await pg.set_input_files("#kbfile", SAMPLE_DOCX)
+        await pg.wait_for_function("(document.getElementById('f_title')||{}).value === '永豐保倍卡權益'")
+        assert "| 正卡 | NT$3,000 |" in await pg.input_value("#f_text")
+        await shot("kb_import")
         gw.shutdown()
 
         await b.close()

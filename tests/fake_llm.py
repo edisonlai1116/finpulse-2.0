@@ -13,7 +13,24 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=False):
+GROUPS = [["貴賓室", "休息室", "候機室", "lounge"], ["年費", "會費"], ["手續費", "匯費", "服務費"], ["回饋", "紅利"], ["升級", "升等", "晉級"],
+          ["海外", "國外", "出國", "境外"], ["幣別", "外幣", "貨幣"], ["保險", "旅平險", "平安險"]]
+
+
+def embed(text):
+    """假的向量模型：同義詞算同一維（模擬「語意相近」），其餘用字的雜湊。相同文字一定得到相同向量。"""
+    import hashlib
+    v = [0.0] * (len(GROUPS) + 48)
+    for i, g in enumerate(GROUPS):
+        if any(w in text for w in g):
+            v[i] = 4.0
+    t = "".join(ch for ch in text if ch.isalnum())
+    for i in range(len(t) - 1):
+        v[len(GROUPS) + int(hashlib.md5(t[i:i + 2].encode()).hexdigest(), 16) % 48] += 0.25
+    return v
+
+
+def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=False, cannot=()):
     learn = learn or {}  # 學習建議用：{新詞: 概念代號}；沒列到的詞回 none
     seen = {"calls": 0, "auth": [], "bodies": []}
 
@@ -40,6 +57,11 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             if strict and not self.path.startswith("/v1/"):  # 像 LiteLLM／OpenAI：少了 /v1 就是 404
                 return self._send(404, {"error": "not found"})
+            if self.path.endswith("/embeddings"):  # 向量模型
+                if key and key not in (self.headers.get("Authorization") or ""):
+                    return self._send(401, {"error": {"message": "invalid api key"}})
+                seen["embeds"] = seen.get("embeds", 0) + len(body["input"])
+                return self._send(200, {"data": [{"index": i, "embedding": embed(t)} for i, t in enumerate(body["input"])]})
             seen["calls"] += 1
             seen["auth"].append(self.headers.get("Authorization") or self.headers.get("api-key") or "")
             seen["bodies"].append(body)
@@ -55,6 +77,8 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
                 return self._send(200, {"choices": [{"message": {"role": "assistant", "content": "好的。" + ans}}], "usage": {"total_tokens": 40}})
             if "知識庫的編輯助手" in system:  # 替知識缺口取標題
                 return self._send(200, {"choices": [{"message": {"role": "assistant", "content": json.dumps({"title": "房貸利率"}, ensure_ascii=False)}}], "usage": {"total_tokens": 20}})
+            if "問題：" in user and "資料：" in user and any(w in user.split("問題：")[-1] for w in cannot):  # 模型判斷這些段落答不了
+                return self._send(200, {"choices": [{"message": {"role": "assistant", "content": "無法回答"}}], "usage": {"total_tokens": 9}})
             if "問題：" in user and "資料：" in user:  # 知識問答：照抄資料的前兩行（bad 模式偷加一個數字）
                 src = [l for l in user.split("問題：")[0].split("\n") if l.strip() and not l.startswith(("資料", "《"))][:2]
                 ans = "根據資料：" + "".join(src) + ("另外年利率 9.99%。" if mode == "bad" else "")

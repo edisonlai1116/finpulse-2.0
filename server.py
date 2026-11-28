@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import __version__, auth, evals, governance, knowledge, learn, llm, metrics, package, population, reco, runtime, seed, semantic, tools
+from fp import __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -306,6 +306,8 @@ def unmatched_ignore(req):
 
 def _to_vault(change, before=None):
     """知識筆記的變更生效後，寫回 knowledge/ 資料夾，讓 Obsidian 看到的就是 Agent 正在用的版本。"""
+    if change.get("coll") == "notes" and change.get("status") in ("已生效", "已核准"):
+        vectors.sync_async(STORE)  # 筆記有變：背景重算有變動的小節
     if VAULT and change.get("coll") == "notes" and change.get("status") in ("已生效", "已核准"):
         note = STORE.snapshot().get("notes", {}).get(change["doc_id"])
         old = before or change.get("before")
@@ -340,7 +342,7 @@ def kb_get(req):
         d = knowledge.diff_vault(cfg, VAULT)
         vault = {"path": VAULT, "new": [n["title"] for n in d["new"]], "changed": [n["title"] for n in d["changed"]], "same": d["same"], "missing": d["missing"]}
     today = cfg["settings"]["business"]["today"]
-    return {"health": knowledge.health(cfg), "backlinks": back, "links": out_links, "cited": cited, "vault": vault,
+    return {"vectors": vectors.status(STORE), "health": knowledge.health(cfg), "backlinks": back, "links": out_links, "cited": cited, "vault": vault,
             "gaps": STORE.q("SELECT * FROM kb_gaps WHERE status='待處理' ORDER BY count DESC, at DESC LIMIT 50"),
             "types": knowledge.TYPES, "levels": knowledge.LEVELS,
             "stats": {"total": len(notes), "usable": sum(1 for n in notes.values() if knowledge.usable(n, today, "staff")),
@@ -367,9 +369,42 @@ def kb_sync(req):
 def kb_search(req):
     cfg = STORE.snapshot()
     text = (req.body.get("text") or "").strip()[:300]
-    r = knowledge.search(cfg, text, semantic.understand(cfg, text), channel=req.body.get("channel", "cust"))
+    channel = req.body.get("channel", "cust")
+    vec = vectors.lookup(STORE, cfg, text, channel)
+    r = knowledge.search(cfg, text, semantic.understand(cfg, text), channel=channel, vec=vec)
     r.pop("passages", None)
+    if vec:  # 讓維護者看到語意檢索最接近哪幾段、分數多少，方便調門檻
+        r["vector"] = {"min": vec["min"], "hits": [dict(h, title=cfg["notes"][h["note_id"]]["title"]) for h in vec["hits"][:3]]}
     return r
+
+
+@route("POST", "/api/kb/index")
+def kb_index(req):
+    if req.user["role"] not in ("data", "pm", "manager"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能重建索引")
+    st = vectors.status(STORE)
+    if not st["enabled"]:
+        raise governance.Invalid("語意檢索還沒啟用：" + st["why_off"] + "。到右上角「模型」填向量模型名稱")
+    try:
+        out = vectors.sync(STORE)
+    except llm.LLMError as e:
+        raise governance.Invalid(f"建立索引失敗：{e}")
+    STORE.audit(req.user, "重建語意索引", st["model"], f"共 {out['total']} 段，重算 {out['updated']} 段，移除 {out['removed']} 段")
+    return dict(vectors.status(STORE), ran=out)
+
+
+@route("POST", "/api/kb/import")
+def kb_import(req):
+    """把 Word／Markdown／文字檔轉成筆記內容，交給前端的編輯器；這裡不儲存。"""
+    import base64
+    try:
+        data = base64.b64decode(req.body.get("data") or "", validate=True)
+    except ValueError:
+        raise governance.Invalid("檔案內容讀不出來")
+    try:
+        return importer.convert(str(req.body.get("name") or "文件")[:120], data)
+    except importer.Unsupported as e:
+        raise governance.Invalid(str(e))
 
 
 @route("POST", "/api/kb/gaps")
@@ -397,7 +432,7 @@ def arch(req):
             "llm": {"active": conn["active"], "cloud_url": conn["cloud"]["base_url"], "local_url": conn["local"]["base_url"], "local_ok": conn["local"]["reachable"],
                     "key": "已輸入" if conn["cloud"]["has_key"] else "未輸入", "key_file": bool(conn["cloud"]["remember"])},
             "config": {k: len(v) for k, v in cfg.items()},
-            "tables": {t: count(t) for t in ("population", "versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "suggestions", "learn_runs", "evalruns")}}
+            "tables": {t: count(t) for t in ("population", "versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")}}
 
 
 # ---------------------------------------------------------------- 個人化
@@ -490,6 +525,7 @@ def llm_put(req):
     except ValueError as e:
         raise governance.Invalid(str(e))
     STORE.audit(req.user, "更新模型連線", "模型連線", llm.CONN.summary())
+    vectors.sync_async(STORE)  # 有設定向量模型時，背景把索引補齊
     return dict(llm.CONN.public(probe=True), can_enter_key=req.secret_ok)
 
 
@@ -653,6 +689,8 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[0] for k, v in parse_qs(u.query).items()}
         self.body = {}
         n = int(self.headers.get("Content-Length") or 0)
+        if n > 6 * 1024 * 1024:
+            return self._send(413, {"error": "內容太大"})
         if n:
             try:
                 self.body = json.loads(self.rfile.read(n) or b"{}")
@@ -727,6 +765,7 @@ def main():
         if AUTOLEARN:
             learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
     population.index_async(STORE)  # 背景建立一萬位模擬客戶的索引（約數秒），不擋住啟動
+    vectors.sync_async(STORE)
     p0 = llm.CONN.resolve()
     if p0 and p0.source == "free":  # 用到免費線上模型時，啟動後先自我測試一次，/healthz 看得到結果
         cfg0 = STORE.snapshot()

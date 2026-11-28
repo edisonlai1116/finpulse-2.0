@@ -315,11 +315,12 @@ def fx_quote(ctx):
 @tool("search_knowledge")
 def search_knowledge(ctx):
     """從知識庫找答案。只看已發布、在有效期內、且這個通路可以看的筆記。"""
-    r = knowledge.search(ctx.cfg, ctx.text, ctx.U, channel=ctx.channel)
+    r = knowledge.search(ctx.cfg, ctx.text, ctx.U, channel=ctx.channel, vec=getattr(ctx, "vec", None) if getattr(ctx, "kb_only", False) else None)
     r["optional"] = len(ctx.skills) > 1  # 與其他情境一起執行時，找不到就不說話
     if r["found"]:
         t = r["top"]
-        ctx.access("知識庫", "引用筆記", f"《{t['title']}》〈{t['heading']}〉・{t['level']}・{expr.fmt_md(t['checked']) if t['checked'] else '未查核'} 查核")
+        how = {"keyword": "關鍵字", "both": "關鍵字＋語意", "vector": f"語意相似 {r.get('vscore')}（待模型確認）"}[r.get("via", "keyword")]
+        ctx.access("知識庫", "引用筆記", f"《{t['title']}》〈{t['heading']}〉・{t['level']}・{expr.fmt_md(t['checked']) if t['checked'] else '未查核'} 查核・{how}")
         for a in r["also"]:
             ctx.access("知識庫", "相關段落", f"《{a['title']}》〈{a['heading']}〉")
         ctx.kb = r

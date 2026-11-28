@@ -35,6 +35,105 @@ class FormatTest(unittest.TestCase):
             self.assertTrue(n["source"] and n["checked"], n["title"])
 
 
+class VectorTest(unittest.TestCase):
+    """語意向量檢索：預設關閉；開啟後補關鍵字找不到的換句話說，而且只靠向量找到的一定要模型確認。"""
+
+    def setUp(self):
+        import fake_llm
+        from fp import llm, vectors
+        self.llm, self.vectors = llm, vectors
+        self.s = server.make_store(":memory:", reset=True)
+        self.addCleanup(self.s.close)
+        self.srv, self.seen = fake_llm.make(key="sk-x", model="gpt-x", cannot=("繳稅", "晉級"))
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/v1"
+        llm.CONN = llm.Connection(env={"FP_LOCAL_LLM_URL": "http://127.0.0.1:9/v1"})
+        self.addCleanup(lambda: setattr(llm, "CONN", llm.Connection(env={"FP_LOCAL_LLM_URL": "http://127.0.0.1:9/v1"})))
+        vectors._CACHE.clear()
+
+    def on(self):
+        self.llm.CONN.update({"cloud": {"base_url": self.url, "model": "gpt-x"}, "api_key": "sk-x", "embed": {"model": "bge-m3"}})
+        return self.vectors.sync(self.s)
+
+    def ask(self, q, polish=True):
+        r = runtime.turn(self.s, "C002", q, polish=polish)
+        return runtime.reply_text(r), r
+
+    def test_off_by_default_and_keyword_only_misses_a_paraphrase(self):
+        self.assertFalse(self.vectors.status(self.s)["enabled"])
+        self.assertIsNone(self.vectors.lookup(self.s, self.s.snapshot(), "機場休息室一年可以進去幾次"))
+        text, r = self.ask("機場休息室一年可以進去幾次")
+        self.assertIn("沒有把握", text)
+        self.assertEqual(self.seen.get("embeds", 0), 0)
+
+    def test_paraphrase_is_found_by_meaning_then_confirmed_by_the_model(self):
+        out = self.on()
+        self.assertEqual((out["total"], out["updated"]), (out["total"], out["total"]))
+        text, r = self.ask("機場休息室一年可以進去幾次")
+        self.assertIn("4 次", text)
+        self.assertIn("來源：永豐幣倍卡〈機場貴賓室〉", text)
+        self.assertTrue(any("語意相似" in a["result"] for a in r["trace"]["accesses"]))
+        self.assertTrue(r["meta"]["ok"])
+        self.assertIn("沒有把握", self.ask("機場休息室一年可以進去幾次", polish=False)[0])  # 沒有模型複核時不啟用（題庫基準不受影響）
+
+    def test_vector_only_hit_is_dropped_when_the_model_says_it_cannot_answer(self):
+        self.on()
+        text, r = self.ask("大戶要怎麼晉級到 Plus")       # 假向量模型會找錯段落，假對話模型回「無法回答」
+        self.assertIn("沒有把握", text)
+        self.assertNotIn("來源：", text)
+        self.assertFalse(r["meta"]["ok"])
+        self.assertTrue(self.s.q("SELECT 1 FROM kb_gaps WHERE question LIKE '%晉級%'"))
+        self.assertIn("沒有把握", self.ask("房貸利率現在多少")[0])  # 相似度不到門檻：照舊當成知識缺口
+
+    def test_keyword_hits_keep_working_and_index_follows_note_changes(self):
+        self.on()
+        self.assertIn("來源：永豐幣倍卡〈年費〉", self.ask("幣倍卡年費多少")[0])
+        n = self.s.snapshot()["notes"]["card-dual"]
+        self.s.put("notes", "card-dual", dict(n, text=n["text"] + "\n\n## 道路救援\n\n每年 1 次免費道路救援。"), "test")
+        out = self.vectors.sync(self.s)
+        self.assertEqual((out["updated"], out["removed"]), (1, 0))                     # 只重算新增的小節
+        self.s.put("notes", "card-dual", dict(n, status="草稿"), "test")
+        self.assertGreater(self.vectors.sync(self.s)["removed"], 0)                    # 下架的筆記從索引移除
+
+    def test_embedding_failure_falls_back_to_keywords(self):
+        self.on()
+        self.llm.CONN.update({"api_key": "wrong-key"})
+        self.vectors._CACHE.clear()
+        self.assertIn("來源：永豐幣倍卡〈年費〉", self.ask("幣倍卡年費多少", polish=False)[0])
+        self.assertIsNone(self.vectors.lookup(self.s, self.s.snapshot(), "機場休息室一年可以進去幾次"))
+
+
+class ImportTest(unittest.TestCase):
+    def docx(self, body):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + "</w:body></w:document>")
+        return buf.getvalue()
+
+    def test_word_headings_lists_and_tables_become_markdown_sections(self):
+        from fp import importer
+        p = lambda t, st="", num=False: f'<w:p><w:pPr>{f"<w:pStyle w:val={chr(34)}{st}{chr(34)}/>" if st else ""}{"<w:numPr/>" if num else ""}</w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>'  # noqa: E731
+        tbl = "<w:tbl>" + "".join("<w:tr>" + "".join(f"<w:tc>{p(c)}</w:tc>" for c in r) + "</w:tr>" for r in [["卡別", "年費"], ["正卡", "NT$3,000"]]) + "</w:tbl>"
+        r = importer.convert("權益說明.docx", self.docx(p("永豐保倍卡權益", "Title") + p("回饋", "Heading1") + p("保費回饋最高 1.2%。") + p("需登錄", num=True) + p("年費", "1") + tbl))
+        self.assertEqual((r["title"], r["sections"]), ("永豐保倍卡權益", ["回饋", "年費"]))
+        self.assertIn("- 需登錄", r["text"])
+        self.assertIn("| 正卡 | NT$3,000 |", r["text"])
+        note = {"id": "x", "title": r["title"], "text": r["text"]}
+        self.assertEqual([h for h, _ in knowledge.sections(note)][-2:], ["回饋", "年費"])   # 匯入後照小節切分，表格留在同一節
+
+    def test_unsupported_files_are_refused_with_a_reason(self):
+        from fp import importer
+        for name, data, word in (("a.pdf", b"%PDF-1.7", "PDF"), ("a.docx", b"not a zip", "Word"), ("a.xlsx", b"x", "只支援"),
+                                 ("a.docx", self.docx('<!DOCTYPE x [<!ENTITY a "b">]>'), "")):
+            with self.assertRaises(importer.Unsupported) as e:
+                importer.convert(name, data)
+            self.assertIn(word, str(e.exception))
+        self.assertTrue(importer.convert("舊筆記.txt", "沒有小標的文字".encode("big5"))["warnings"])
+
+
 class HealthTest(unittest.TestCase):
     """知識管理的健檢：太長的小節、新舊版本並存、沒有題目把關。"""
 

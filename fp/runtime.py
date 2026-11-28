@@ -10,14 +10,14 @@ import json
 import time
 import uuid
 
-from . import expr, guards, knowledge, llm, reco, semantic, tools
+from . import vectors, expr, guards, knowledge, llm, reco, semantic, tools
 from .connectors import MockBank
 from .store import now
 
 RISK_ORDER = {"低": 0, "中": 1, "高": 2}
 
 
-def route(cfg, U, channel, session, text="", held_notes=()):
+def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     """Host 路由：依問題命中的概念，從已上架 Agent 的情境裡選出要執行的。"""
     agents = [a for a in cfg["agents"].values() if a["status"] == "已上架" and channel in a["channels"]]
     owner = {}
@@ -39,7 +39,8 @@ def route(cfg, U, channel, session, text="", held_notes=()):
     unavailable = [s for s in triggered if s["id"] not in owner] if not chosen else []
     # 知識庫：先看這個問題在知識庫有沒有夠貼切的答案，再決定要不要讓它取代或補充情境
     kb = next((cfg["skills"][sid] for sid in owner if cfg["skills"][sid].get("fallback")), None)
-    kb_ok = bool(kb and text and knowledge.search(cfg, text, U, channel)["found"])
+    # 只靠語意相似找到的段落把握較低：只在「沒有任何情境接得住」時才用，不能蓋過已命中的情境（例如會反問地區的海外消費）
+    kb_ok = bool(kb and text and knowledge.search(cfg, text, U, channel, vec=None if matched else vec)["found"])
     named = set(knowledge.mentions(cfg, text, channel)) if kb and text else set()
     why = ""
     if chosen and kb_ok and all(s["risk"] != "高" for s in chosen):
@@ -67,7 +68,7 @@ def route(cfg, U, channel, session, text="", held_notes=()):
                 chosen = [kb]  # 最後一道：知識庫也沒有，就老實說不知道並記成知識缺口
     elif chosen and kb_ok and named and kb not in chosen and not resumed and all(s["risk"] != "高" for s in chosen):
         chosen = chosen + [kb]  # 點名了某個商品或活動 → 補上知識庫的正式內容
-    return {"plan": [(owner[s["id"]], s) for s in chosen], "unavailable": unavailable, "resumed": resumed, "kb_reason": why,
+    return {"plan": [(owner[s["id"]], s) for s in chosen], "unavailable": unavailable, "resumed": resumed, "kb_reason": why, "triggered": bool(matched),
             "agents_online": [a["name"] for a in agents]}
 
 
@@ -156,8 +157,12 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     else:
         # 3 路由
         ts = time.perf_counter()
-        plan = route(cfg, U, channel, session, safe_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)])
+        # 語意向量檢索只在「有對話模型可以複核」的即時對話啟用：只靠向量找到的段落一定要模型確認過才用
+        live_p = llm.CONN.resolve() if polish else None
+        ctx.vec = vectors.lookup(store, cfg, safe_text, channel) if live_p and live_p.source != "free" else None
+        plan = route(cfg, U, channel, session, safe_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)], vec=ctx.vec)
         skills_run = [s["id"] for _, s in plan["plan"]]
+        ctx.kb_only = skills_run == ["kb"] and not plan.get("triggered")  # 語意檢索只用在純知識問答
         agents_run = list(dict.fromkeys(a["name"] for a, _ in plan["plan"]))
         ctx.skills = skills_run
         span("host.route", "router", ts, agents=agents_run, skills=skills_run)
@@ -259,6 +264,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                 if kb_i is not None:  # 知識問答：模型只能根據檢索到的筆記段落回答
                     txt, rep = llm.grounded(p, prompt, customer.get("tone", "簡潔"), safe_text, kb["passages"], temp, banned)
                     reports.append(rep)
+                    vec_confirmed = bool(txt)
                     if txt:
                         out["blocks"][kb_i]["text"] = txt
                 if idx and not (p.source == "free" and reports):  # 免費額度很少：知識問答已經用掉一次，就不再另外潤飾
@@ -299,6 +305,16 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         out["blocks"].insert(0, {"kind": "greet", "text": f"{customer['name']}您好，", "agent": "", "skill": ""})
 
     actions = [a for a in out["actions"] if not proactive or a != proactive["cta"]]
+    if kb_i is not None and kb.get("via") == "vector" and not locals().get("vec_confirmed"):
+        # 只靠語意相似找到的段落，模型沒有確認能回答（或模型不可用）→ 不使用，照「知識庫沒有答案」處理
+        keep = [b for b in out["blocks"] if b["skill"] != "知識問答"]
+        others = [b for b in keep if b.get("skill")]  # 其他情境的內容（開頭的稱呼不算）
+        miss = next((r["text"] for r in cfg["skills"]["kb"]["reply"] if "not k.found" in r.get("when", "")), cfg["settings"]["host"]["fallback_reply"])
+        out["blocks"] = keep if others else keep + [dict(out["blocks"][kb_i], text=miss)]
+        out["guards"].append(f"語意檢索找到《{kb['top']['title']}》〈{kb['top']['heading']}〉，但模型確認答不了這個問題 → 不引用")
+        if not others:
+            kb_gap = {"title": kb["top"]["title"], "heading": kb["top"]["heading"]}
+            ctx.kb_miss = kb_gap
     kb_gap = locals().get("kb_gap")
     ok = bool(skills_run) and not unknown and not blocked and not bad and kb_gap is None
     trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for _, s in plan["plan"]],
