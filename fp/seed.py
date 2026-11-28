@@ -485,6 +485,8 @@ TESTS += [
     {"id": "k11", "customer": "C002", "turns": ["DAWHO 卡國外回饋多少"], "expect_skills": ["kb"], "expect_contains": ["4.5%", "6%"], "expect_not": ["日本消費最高 10%"], "source": "知識庫：點名哪張卡就只答那張卡"},
     {"id": "k12", "customer": "C002", "turns": ["幣倍卡年費多少"], "expect_skills": ["kb"], "expect_contains": ["免年費"], "expect_not": ["3,000"], "source": "知識庫：問沒持有的卡，不答成自己的卡"},
     {"id": "k13", "customer": "C002", "turns": ["幣倍卡可以選什麼幣別"], "expect_skills": ["kb"], "expect_contains": ["美元", "日圓", "歐元"], "source": "知識庫"},
+    {"id": "k14", "customer": "C002", "turns": ["幣倍卡機場貴賓室可以用幾次", "那年費呢"], "expect_skills": ["kb"], "expect_contains": ["免年費"], "expect_not": ["3,000"], "source": "知識庫・多輪追問"},
+    {"id": "k15", "customer": "C002", "turns": ["幣倍卡年費多少", "DAWHO卡呢"], "expect_skills": ["kb"], "expect_contains": ["3,000"], "source": "知識庫・多輪追問"},
 ]
 for _t in TESTS:
     _t.setdefault("channel", "cust")

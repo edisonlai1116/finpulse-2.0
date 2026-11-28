@@ -264,6 +264,15 @@ def health(cfg):
 
 # ---------------------------------------------------------------- 檢索
 
+def pointer(names, body):
+    """整段只有一句「見 某篇筆記」時，回傳被指到的筆記 id；否則 None。"""
+    lines = [l for l in body if l.strip()]
+    if len(lines) != 1:
+        return None
+    m = re.match(r"^\s*[-*・]?\s*(?:詳?見|請見|參考)\s*(?:\[\[)?(.+?)(?:\]\])?\s*[。.]?\s*$", lines[0])
+    return names.get(m.group(1).strip().lower()) if m else None
+
+
 def toks(s):
     s = s.lower()
     out = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", s)
@@ -284,6 +293,54 @@ def mentions(cfg, text, channel="cust"):
     return hit
 
 
+FOLLOW = re.compile(r"^(那|那麼|還有|另外|然後)|[呢咧][？?]?$|這張|那張|這個活動|同一張|它")
+
+
+def strip_names(cfg, text):
+    """把問題裡的筆記名稱與別名拿掉，剩下的就是「在問什麼」。"""
+    out = text
+    for name in sorted(by_name(cfg), key=len, reverse=True):
+        if len(name) >= 2:
+            out = re.sub(re.escape(name), " ", out, flags=re.I)
+    return re.sub(r"^(那麼|那|還有|另外|然後)|[呢咧嗎？?，,。 ]", "", out).strip()
+
+
+GENERIC = ("常見問題", "制度")
+WEAK = {"", "多少", "多少錢", "什麼", "怎麼", "如何", "幾次", "有嗎", "可以嗎"}
+
+
+def topic_of(cfg, text):
+    """這一題在問什麼（拿掉筆記名稱之後剩下的部分）；剩下的太空泛就保留整句。"""
+    t = strip_names(cfg, text)
+    return text if t in WEAK or len(t) < 2 else t
+
+
+def contextualize(cfg, text, prev, channel="cust"):
+    """多輪對話的承接：上一題在問某篇筆記，這一題只說了半句時，把省略的部分補回來。
+
+    - 沒說對象（「那年費呢」）→ 補上一題的筆記：「永豐幣倍卡 那年費呢」
+    - 只說了對象（「DAWAY卡呢」）→ 補上一題的主題：「DAWAY卡呢 海外手續費多少」
+    只在短句、有承接語氣、而且上一題是兩輪以內的知識問答時才補；回傳（補完的問題，說明）。
+    """
+    if not prev or prev.get("age", 9) > 2 or len(text) > 18:
+        return text, ""
+    note = cfg.get("notes", {}).get(prev.get("note"))
+    named, rest = mentions(cfg, text, channel), strip_names(cfg, text)
+    if not named:
+        if FOLLOW.search(text) and note and usable(note, cfg["settings"]["business"]["today"], channel) and rest:
+            cand = f"{note['title']} {text}"
+            r = search(cfg, cand, None, channel)
+            # 補完之後要真的在那篇找到對得上的段落（小標對得上，或內文對到兩個詞以上）才承接；否則照原句處理，寧可答不出來也不硬湊
+            if r["found"] and r["top"]["id"] == note["id"]:
+                want = set(toks(rest))
+                body = set(toks(r["passages"][0]["text"])) if r["passages"] else set()
+                if want & set(toks(r["top"]["heading"])) or len(want & body) >= 2:
+                    return cand, f"承接上一題，當成在問《{note['title']}》"
+    elif len(rest) <= 1 and prev.get("topic"):
+        return f"{text} {prev['topic']}", f"承接上一題的主題「{prev['topic']}」"
+    return text, ""
+
+
 def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     """回傳 {found, top, also, passages, nearest, via}。found=False 表示沒有夠相關的內容，不要硬答。
 
@@ -292,12 +349,14 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     """
     today = cfg["settings"]["business"]["today"]
     docs = []
+    names = by_name(cfg)
     for n in cfg.get("notes", {}).values():
         if not usable(n, today, channel):
             continue
         for head, body in sections(n):
-            text = " ".join([n["title"]] * 2 + list(n.get("aliases", [])) + [head] * 3 + body)
-            docs.append({"note": n, "head": head, "body": body, "tf": _tf(toks(text)), "len": 0})
+            ptr = pointer(names, body)  # 整段只寫「見 某篇」→ 內文不算內容（只用小標比對），選中時改引用被指到的那篇
+            text = " ".join([n["title"]] * 2 + list(n.get("aliases", [])) + [head] * 3 + ([] if ptr else body))
+            docs.append({"note": n, "head": head, "body": body, "tf": _tf(toks(text)), "len": 0, "ptr": ptr})
     if not docs:
         return {"found": False, "top": None, "also": [], "passages": [], "nearest": None}
     for d in docs:
@@ -324,7 +383,7 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     runs = [r for r in re.findall(r"[\u4e00-\u9fff]+", qtext) if len(r) > 1]
     words = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", qtext)
 
-    def char_cover(tf):
+    def char_cover(tf, runs=runs, words=words):
         """問題的內容有多少比例被這一段涵蓋（以字為單位）。沒涵蓋到的字多，代表問的是這段沒寫的事。"""
         total = covered = 0
         for r in runs:
@@ -352,7 +411,7 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
             if f:
                 s += w * idf(t) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * d["len"] / avg))
         d["cover"] = char_cover(d["tf"])
-        head_hit = len(set(toks(d["head"])) & qset)
+        head_hit = d["hh"] = len(set(toks(d["head"])) & qset)
         d["score"] = s * (1.6 if d["note"]["id"] in named else 1.0) + 1.5 * head_hit
     docs.sort(key=lambda d: -d["score"])
 
@@ -361,9 +420,24 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
 
     top = docs[0]
     in_named = [d for d in docs if d["note"]["id"] in named]
+    forced = False
     if in_named and sure(in_named[0]):  # 點名了哪篇筆記，就優先只在那篇裡找
-        docs, top = in_named + [d for d in docs if d["note"]["id"] not in named], in_named[0]
-    confident = sure(top)
+        rest_docs = [d for d in docs if d["note"]["id"] not in named]
+        docs, top = in_named + rest_docs, in_named[0]
+        # 例外：點名的是對象（某張卡），問的事（例如國外手續費）那篇其實沒寫、另一篇的小標正好在講 → 引用另一篇
+        ctext = qtext
+        for nid in named:
+            nn = cfg["notes"][nid]
+            for name in sorted([nn["title"]] + list(nn.get("aliases", [])), key=len, reverse=True):
+                ctext = ctext.replace(name.lower(), " ")
+        cruns = [r for r in re.findall(r"[\u4e00-\u9fff]+", ctext) if len(r) > 1]
+        cwords = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", ctext)
+        # 只限通用的內容（常見問題、制度）；另一張卡或某個活動的內容不能拿來回答這張卡，否則會把別張卡的權益說成這張的
+        other = next((d for d in rest_docs if d["note"].get("type") in GENERIC), None)
+        if other and (cruns or cwords) and not top.get("hh") and other.get("hh") and not other.get("ptr") and other["score"] >= 3.0 \
+                and char_cover(top["tf"], cruns, cwords) < 0.6 and char_cover(other["tf"], cruns, cwords) >= 0.8:
+            docs, top, forced = [other] + [d for d in docs if d is not other], other, True
+    confident = forced or sure(top)
     near = {"title": top["note"]["title"], "heading": top["head"], "score": round(top["score"], 2)}
     via, vhits = "keyword", (vec or {}).get("hits") or []
     if vhits:
@@ -388,8 +462,17 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
                 docs = [c[2] for c in cands]
                 for d in docs:
                     d["score"] = max(d["score"], 0.01)
+    card = lambda i: cfg["notes"][i].get("type") == "信用卡"  # noqa: E731
+    if confident and top["note"]["id"] not in named and card(top["note"]["id"]) and any(card(i) for i in named):
+        confident = False  # 問的是甲卡，找到的卻是乙卡的段落 → 不拿乙卡的權益回答甲卡，當成沒有答案
     if not confident:
         return {"found": False, "top": None, "also": [], "passages": [], "nearest": near if top["score"] > 0 else None}
+    if top.get("ptr"):
+        target = [d for d in docs if d["note"]["id"] == top["ptr"] and not d.get("ptr")]
+        if target:
+            # 在被指到的那篇裡，挑小標最對得上問題的段落（對上的比例高者優先，短而準的小標勝過順帶提到的長小標）
+            top = max(target, key=lambda d: (d["hh"] / max(1, len(set(toks(d["head"])))), d["score"]))
+            docs = [top] + [d for d in docs if d is not top and not d.get("ptr")]
     n = top["note"]
     name_toks = set(toks(" ".join([n["title"]] + list(n.get("aliases", [])))))
     body_tf = _tf(toks(" ".join([top["head"]] + top["body"])))
@@ -409,7 +492,7 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
             "top": {"id": n["id"], "title": n["title"], "heading": top["head"], "answer": answer, "source": n.get("source", ""),
                     "checked": n.get("checked", ""), "level": n.get("source_level", ""), "score": round(top["score"], 2)},
             "also": [{"id": d["note"]["id"], "title": d["note"]["title"], "heading": d["head"]} for d in picks[1:]],
-            "passages": [{"title": d["note"]["title"], "heading": d["head"], "text": "\n".join(d["body"])} for d in picks]}
+            "passages": [{"id": d["note"]["id"], "title": d["note"]["title"], "heading": d["head"], "text": "\n".join(d["body"])} for d in picks]}
 
 
 def _tf(tokens):

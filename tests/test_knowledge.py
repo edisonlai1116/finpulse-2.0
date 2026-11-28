@@ -35,6 +35,84 @@ class FormatTest(unittest.TestCase):
             self.assertTrue(n["source"] and n["checked"], n["title"])
 
 
+class FollowUpTest(unittest.TestCase):
+    """多輪追問、只寫「見 某篇」的段落、寒暄、評測的檢索檢查。"""
+
+    def setUp(self):
+        from fp import llm
+        llm.CONN = llm.Connection(env={"FP_LOCAL_LLM_URL": "http://127.0.0.1:9/v1"})
+        self.s = server.make_store(":memory:", reset=True)
+
+    def talk(self, qs, cid="C002"):
+        sess, out = {}, []
+        for q in qs:
+            out.append(runtime.turn(self.s, cid, q, session=sess, log=True))
+        return out
+
+    def test_omitted_subject_is_carried_from_previous_turn(self):
+        a, b = self.talk(["幣倍卡機場貴賓室可以用幾次", "那年費呢"])
+        self.assertIn("免年費", runtime.reply_text(b))
+        self.assertNotIn("3,000", runtime.reply_text(b))
+        self.assertIn("永豐幣倍卡", b["trace"]["understand"]["carried"])
+        self.assertEqual(b["trace"]["retrieval"]["top"], "《永豐幣倍卡》〈年費〉")
+        self.assertEqual(self.s.q("SELECT text FROM conversations ORDER BY id DESC LIMIT 1")[0]["text"], "那年費呢", "紀錄保留客戶原句")
+
+    def test_omitted_topic_is_carried_when_only_a_name_is_said(self):
+        r = self.talk(["幣倍卡年費多少", "那SPORT卡呢"])[-1]
+        self.assertEqual(r["trace"]["retrieval"]["top"], "《永豐SPORT卡》〈年費〉")
+        self.assertIn("年費多少", r["trace"]["understand"]["carried"])
+
+    def test_no_carry_without_a_matching_section_or_after_other_topics(self):
+        r = self.talk(["幣倍卡機場貴賓室可以用幾次", "那要怎麼申請"])[-1]
+        self.assertFalse(r["trace"]["understand"]["carried"], "那篇沒有對得上的段落就不硬湊")
+        r = self.talk(["幣倍卡年費多少", "這期卡費多少？", "上個月刷了多少？", "那年費呢"])[-1]
+        self.assertFalse(r["trace"]["understand"]["carried"], "隔了兩題以上就不承接")
+        r = self.talk(["幣倍卡年費多少", "這期卡費多少？"])[-1]
+        self.assertEqual(r["meta"]["skills"], ["bill"], "完整的問題不受上一題影響")
+
+    def test_pointer_section_is_resolved_to_the_note_it_points_at(self):
+        a, b = self.talk(["幣倍卡國外交易手續費多少", "那年費呢"])
+        self.assertIn("1.5%", runtime.reply_text(a))
+        self.assertEqual(a["trace"]["retrieval"]["top"], "《海外刷卡手續費》〈手續費多少〉")
+        self.assertIn("免年費", runtime.reply_text(b), "對象仍是客戶點名的幣倍卡，不是被引用的那篇")
+        r = self.talk(["幣倍卡有海外回饋嗎"])[0]
+        self.assertEqual(r["trace"]["retrieval"]["top"], "《永豐幣倍卡》〈回饋〉")
+
+    def test_named_card_is_not_answered_from_another_card(self):
+        r = self.talk(["保倍卡機場貴賓室"])[0]
+        self.assertNotIn("免費 4 次", runtime.reply_text(r), "幣倍卡的權益不能拿來回答保倍卡")
+        self.assertFalse(r["trace"].get("retrieval"))
+        r = self.talk(["DAWAY卡國外手續費多少"])[0]
+        self.assertEqual(r["trace"]["retrieval"]["top"], "《海外刷卡手續費》〈手續費多少〉", "卡片筆記沒寫、常見問題有寫 → 引用常見問題")
+        self.assertEqual(self.talk(["DAWAY卡國外回饋多少"])[0]["trace"]["retrieval"]["top"], "《永豐DAWAY卡》〈回饋〉")
+
+    def test_smalltalk_gets_a_short_reply_and_is_not_logged_as_a_gap(self):
+        for q, want in (("謝謝", "不客氣"), ("你好", "您好"), ("好的，謝謝！", "不客氣"), ("OK", "好的")):
+            r = self.talk([q])[0]
+            self.assertIn(want, runtime.reply_text(r), q)
+            self.assertTrue(r["meta"]["ok"] and not r["meta"]["skills"], q)
+        self.assertEqual(self.s.q("SELECT * FROM kb_gaps"), [])
+        self.assertEqual(self.s.q("SELECT * FROM unmatched"), [])
+        self.assertEqual(self.talk(["好的 那額度還剩多少"])[0]["meta"]["skills"], ["limit"], "夾著問題就照一般問題處理")
+        a, b, c = self.talk(["下週去東京，刷哪張卡最划算？額度夠嗎？", "好", "大概 5 萬"], cid="C001")
+        self.assertIn("好的", runtime.reply_text(b))
+        self.assertEqual(c["meta"]["skills"], ["limit"], "寒暄不會打斷等待中的追問")
+
+    def test_eval_separates_retrieval_from_answer(self):
+        from fp import evals
+        res = evals.run(self.s, save=False)
+        d = {x["key"]: x for x in evals.dims(res["rows"])}
+        self.assertEqual(d["retrieved"]["passed"], d["retrieved"]["total"])
+        self.assertGreaterEqual(d["retrieved"]["total"], 12)
+        k14 = next(r for r in res["rows"] if r["id"] == "k14")
+        self.assertTrue(k14["ok"] and k14["retrieval"][0] == "《永豐幣倍卡》〈年費〉")
+        t = {"id": "x1", "customer": "C002", "turns": ["幣倍卡年費多少"], "expect_contains": ["一萬元"]}
+        row = evals.run_one(self.s, self.s.snapshot(), t)
+        self.assertFalse(row["ok"])
+        self.assertIn("檢索沒找對", row["why"])
+        self.assertIs(row["checks"]["retrieved"], False)
+
+
 class VectorTest(unittest.TestCase):
     """語意向量檢索：預設關閉；開啟後補關鍵字找不到的換句話說，而且只靠向量找到的一定要模型確認。"""
 

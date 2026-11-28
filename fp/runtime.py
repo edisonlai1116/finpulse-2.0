@@ -7,6 +7,7 @@
 Agent、情境、規則、護欄全部來自設定庫（cfg）。這個檔案裡沒有任何「信用卡」的業務邏輯。
 """
 import json
+import re
 import time
 import uuid
 
@@ -108,6 +109,26 @@ def _run_skill(ctx, agent, skill, env, funcs, out):
                 ctx.session["await"] = {"skill": skill["id"], "slot": item["await"]}
 
 
+SMALLTALK = [  # 可在 設定 › host › smalltalk 覆蓋；順序＝判斷優先序
+    {"says": ["謝謝你", "謝謝您", "謝謝", "謝了", "感謝", "感恩", "thanks", "thankyou", "3q"], "reply": "不客氣，還有需要再跟我說。"},
+    {"says": ["你好", "您好", "哈囉", "嗨", "hi", "hello", "早安", "午安", "晚安"], "reply": "您好，我可以幫您看信用卡的帳單、額度、回饋、活動與權益，直接問我就可以。"},
+    {"says": ["好的", "了解", "知道了", "沒問題", "收到", "沒有了", "不用了", "先這樣", "掰掰", "再見", "ok", "好"], "reply": "好的，有需要再跟我說。"},
+]
+
+
+def smalltalk(cfg, text):
+    """整句都是寒暄（謝謝、你好、好的…）時回傳要說的話；只要還夾著別的內容就回 None，照一般問題處理。"""
+    rest = re.sub(r"[\s，,。.！!～~？?、喔啊呀啦唷囉哦嗯]", "", text.lower())
+    if not rest or len(rest) > 12:
+        return None
+    groups, reply = cfg["settings"].get("host", {}).get("smalltalk") or SMALLTALK, None
+    for g in groups:
+        for w in sorted(g["says"], key=len, reverse=True):
+            if w in rest:
+                rest, reply = rest.replace(w, ""), reply or g["reply"]
+    return reply if not rest else None
+
+
 def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False):
     t0 = time.perf_counter()
     cfg = cfg or store.snapshot()
@@ -143,10 +164,16 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
 
     # 2 語意層
     ts = time.perf_counter()
-    U = semantic.understand(cfg, safe_text)
-    ctx = tools.Ctx(cfg, bank, cid, U, session, safe_text, channel)
-    span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"])
-    trace["understand"] = {"hits": U["hits"], "amount": U["amount"], "travel_date": ctx.travel_date}
+    # 多輪承接：上一題是知識問答、這一題只說半句（「那年費呢」「DAWAY卡呢」）時，把省略的對象或主題補回來再理解
+    prev_kb = session.get("kb_ctx")
+    if prev_kb:
+        prev_kb["age"] = prev_kb.get("age", 0) + 1
+    courtesy = None if blk else smalltalk(cfg, safe_text)
+    q_text, carried = (safe_text, "") if session.get("await") or blk or courtesy else knowledge.contextualize(cfg, safe_text, prev_kb, channel)
+    U = semantic.understand(cfg, q_text)
+    ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
+    span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"], carried=carried)
+    trace["understand"] = {"hits": U["hits"], "amount": U["amount"], "travel_date": ctx.travel_date, "carried": carried, "asked_as": q_text if carried else ""}
 
     unknown = []
     if blk:
@@ -154,13 +181,16 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         out["blocks"].append({"kind": "p", "text": cfg["settings"]["host"]["blocked_reply"], "agent": "Host", "skill": ""})
         out["guards"].append(f"{blk['id']} {blk['name']} → 拒絕處理")
         plan = {"plan": [], "unavailable": [], "resumed": None, "agents_online": []}
+    elif courtesy:
+        out["blocks"].append({"kind": "p", "text": courtesy, "agent": "Host", "skill": ""})
+        plan = {"plan": [], "unavailable": [], "resumed": None, "agents_online": []}
     else:
         # 3 路由
         ts = time.perf_counter()
         # 語意向量檢索只在「有對話模型可以複核」的即時對話啟用：只靠向量找到的段落一定要模型確認過才用
         live_p = llm.CONN.resolve() if polish else None
-        ctx.vec = vectors.lookup(store, cfg, safe_text, channel) if live_p and live_p.source != "free" else None
-        plan = route(cfg, U, channel, session, safe_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)], vec=ctx.vec)
+        ctx.vec = vectors.lookup(store, cfg, q_text, channel) if live_p and live_p.source != "free" else None
+        plan = route(cfg, U, channel, session, q_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)], vec=ctx.vec)
         skills_run = [s["id"] for _, s in plan["plan"]]
         ctx.kb_only = skills_run == ["kb"] and not plan.get("triggered")  # 語意檢索只用在純知識問答
         agents_run = list(dict.fromkeys(a["name"] for a, _ in plan["plan"]))
@@ -262,7 +292,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             reports = []
             try:
                 if kb_i is not None:  # 知識問答：模型只能根據檢索到的筆記段落回答
-                    txt, rep = llm.grounded(p, prompt, customer.get("tone", "簡潔"), safe_text, kb["passages"], temp, banned)
+                    txt, rep = llm.grounded(p, prompt, customer.get("tone", "簡潔"), q_text, kb["passages"], temp, banned)
                     reports.append(rep)
                     vec_confirmed = bool(txt)
                     if txt:
@@ -315,16 +345,23 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         if not others:
             kb_gap = {"title": kb["top"]["title"], "heading": kb["top"]["heading"]}
             ctx.kb_miss = kb_gap
+    if kb_i is not None and kb.get("found") and any(b["skill"] == "知識問答" and b["kind"] == "note" for b in out["blocks"]):
+        subj = [i for i in knowledge.mentions(cfg, q_text, channel) if i != kb["top"]["id"]]  # 點名的是 A、答案引用 B（例如「幣倍卡的國外手續費」）→ 對象是 A
+        session["kb_ctx"] = {"note": subj[0] if len(subj) == 1 else kb["top"]["id"], "topic": knowledge.topic_of(cfg, q_text), "age": 0}  # 記住這一題問的是哪篇、問什麼，下一題可以承接
+    if kb and kb.get("found"):
+        trace["retrieval"] = {"top": f"《{kb['top']['title']}》〈{kb['top']['heading']}〉", "via": kb.get("via", "keyword"),
+                              "passages": [f"《{p_['title']}》〈{p_['heading']}〉" for p_ in kb["passages"]],
+                              "refs": [[p_.get("id"), p_["heading"]] for p_ in kb["passages"]]}
     kb_gap = locals().get("kb_gap")
-    ok = bool(skills_run) and not unknown and not blocked and not bad and kb_gap is None
+    ok = (bool(skills_run) or bool(courtesy)) and not unknown and not blocked and not bad and kb_gap is None
     trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for _, s in plan["plan"]],
-                        "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", "")},
+                        "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", ""), "courtesy": bool(courtesy)},
                  accesses=ctx.accesses, calcs=out["calcs"], guards=out["guards"], usage=usage, unknown=unknown)
     trace["reco"]["picked"] = proactive and {"offer": proactive["offer"], "rule": proactive["rule"], "why": proactive["why"]}
     reasons = []
     if out["guards"] and (bad or blocked or pii):
         reasons.append("護欄觸發")
-    if not skills_run and not blocked:
+    if not skills_run and not blocked and not courtesy:
         reasons.append("未命中情境")
     elif unknown:
         reasons.append("有對不到的詞")

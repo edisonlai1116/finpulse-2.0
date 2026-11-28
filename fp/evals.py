@@ -7,7 +7,7 @@
 """
 import json
 
-from . import governance, llm, reco, runtime
+from . import governance, knowledge, llm, reco, runtime
 from .store import now
 
 
@@ -21,21 +21,36 @@ def run_one(store, cfg, t, polish=False):
     missing_skill = [s for s in t.get("expect_skills", []) if s not in res["meta"]["skills"]]
     missing = [e for e in t.get("expect_contains", []) if e not in reply]
     forbidden = [e for e in t.get("expect_not", []) if e in reply]
+    # 檢索與回答分開看：該有的內容，知識庫找到的段落裡有沒有？有 → 是回答時漏掉；沒有 → 是沒找對段落（或知識庫沒寫）
+    got = _retrieved(cfg, res)
+    lost = [e for e in t.get("expect_contains", []) if e not in got] if got else []
     why = []
     if missing_skill:
         why.append("情境未命中：" + "、".join(missing_skill))
     if missing:
-        why.append("答案缺少「" + "、".join(missing) + "」")
+        why.append("答案缺少「" + "、".join(missing) + "」" + (("（找到的段落裡沒有 → 檢索沒找對，或知識庫沒寫）" if any(e in lost for e in missing) else "（找到的段落裡有 → 回答時漏掉）") if got else ""))
     if forbidden:
         why.append("答案不應出現「" + "、".join(forbidden) + "」")
     kb_answer = "kb" in res["meta"]["skills"] and getattr_kb(res)
     checks = {"route": (not missing_skill) if t.get("expect_skills") else None,          # 選對情境
               "content": (not missing) if t.get("expect_contains") else None,            # 答案有該有的內容
               "forbidden": (not forbidden) if t.get("expect_not") else None,             # 沒有不該說的
+              "retrieved": (not lost) if got and t.get("expect_contains") else None,       # 知識問答：找到的段落裡有該有的內容
               "cited": ("來源：" in reply) if kb_answer else None,                          # 引用知識庫時有附來源
               "wording": not any(c in llm.SIMPLIFIED for c in reply) and not any(w in reply for w in reco.banned_words(cfg))}  # 沒有簡體字與禁用詞
     return {"id": t["id"], "customer": t["customer"], "question": " → ".join(t["turns"]), "ok": not why, "why": "；".join(why), "reply": reply,
-            "skills": res["meta"]["skills"], "live": lives, "checks": checks, "evidence": _evidence(res)}
+            "skills": res["meta"]["skills"], "live": lives, "checks": checks, "evidence": _evidence(res),
+            "retrieval": (res["trace"].get("retrieval") or {}).get("passages", [])}
+
+
+def _retrieved(cfg, res):
+    """這一題知識庫實際找到的段落全文（沒用到知識庫就是空字串）。"""
+    out = []
+    for nid, head in (res["trace"].get("retrieval") or {}).get("refs", []):
+        n = cfg.get("notes", {}).get(nid)
+        if n:
+            out += [n["title"], head] + [l for h, body in knowledge.sections(n) if h == head for l in body]
+    return "\n".join(out)
 
 
 def getattr_kb(res):
@@ -47,7 +62,7 @@ def _evidence(res):
     return "\n".join(f"{a.get('source', '')}｜{a.get('what', '')}：{a.get('result', '')}" for a in res["trace"].get("accesses", []))[:1800]
 
 
-DIMS = [("route", "選對情境"), ("content", "內容正確"), ("forbidden", "沒有不該說的"), ("cited", "引用有附來源"), ("wording", "用語")]
+DIMS = [("route", "選對情境"), ("content", "內容正確"), ("forbidden", "沒有不該說的"), ("retrieved", "找對段落"), ("cited", "引用有附來源"), ("wording", "用語")]
 
 
 def dims(rows):
