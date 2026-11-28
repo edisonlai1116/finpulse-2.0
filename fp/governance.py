@@ -86,6 +86,10 @@ def validate(cfg, coll, body):
             bad = accounts.check_policy(body)
             if bad:
                 raise Invalid(bad)
+        elif coll == "channels":
+            _need(body, "name", "audience")
+            if body.get("external") and not str(body.get("disclosure", "")).strip():
+                raise Invalid("對客通路一定要有 AI 揭露文字：以 AI 與客戶直接互動時要讓客戶知道對方是 AI，並告知可以改找真人")
         elif coll == "skills":
             _need(body, "name", "risk", "triggers", "reply")
             if body["risk"] not in ("低", "中", "高"):

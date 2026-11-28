@@ -42,8 +42,11 @@ SETTINGS = [
 ]
 
 CHANNELS = [
-    {"id": "cust", "name": "客戶 App", "audience": "客戶", "show_insight": False, "status": "規劃中（內部驗證後才開放）"},
-    {"id": "staff", "name": "行員助理", "audience": "客服・理專・櫃員", "show_insight": True, "status": "優先開放"},
+    # disclosure：對話一開始固定顯示的 AI 揭露（對客通路必填）；external＝內容會離開行內給客戶看
+    {"id": "cust", "name": "客戶 App", "audience": "客戶", "show_insight": False, "status": "規劃中（內部驗證後才開放）", "external": True,
+     "disclosure": "我是永豐銀行的 AI 助理，回覆由 AI 產生，僅供參考，實際仍以本行公告與審核結果為準。隨時可以輸入「轉真人」由客服專員為您服務。"},
+    {"id": "staff", "name": "行員助理", "audience": "客服・理專・櫃員", "show_insight": True, "status": "優先開放", "external": False,
+     "disclosure": "以下是 AI 產生的建議話術與資料摘要，對客戶說明前請以系統資料為準。"},
 ]
 
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"

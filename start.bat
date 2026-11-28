@@ -19,6 +19,10 @@ rem --- Simulated customers: 1,000,000 by default (first start builds a ~150 MB 
 rem --- On a slow PC, remove "rem" on the next line to use 100,000 instead:
 rem set FP_POP_N=100000
 
+rem --- Sign-in. Default is demo mode (switch identity at top right, no password).
+rem --- Remove "rem" to require one account per person; the admin temp password is printed in this window on first start:
+rem set FP_AUTH=accounts
+
 rem --- Model endpoint can also be preset here instead of typing it in the page:
 rem set FP_LLM_BASE_URL=https://litellm.example.internal/v1
 rem set FP_LLM_API_KEY=sk-xxxx

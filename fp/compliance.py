@@ -1,0 +1,269 @@
+"""合規對照：把平台的控制項對到主管機關的要求，逐項用「現在系統裡的實際狀況」舉證。
+
+對照兩份文件：
+  - 金管會「金融業運用人工智慧（AI）指引」的六大核心原則
+  - 金管會「金融業運用代理 AI 安全諮詢文件」（2026/10/13 發布徵詢；性質是諮詢文件，還不是正式指引）
+
+這是給法遵、資安、稽核看的自評底稿，不是法律意見：
+  - 條文怎麼解釋、要做到什麼程度，以主管機關文件與行內規範為準
+  - 風險分級（L1–L4）的判定標準是本平台依諮詢文件的三個面向自己訂的對照，導入時要換成行內核定的標準
+  - 平台做不到、要靠機構制度或導入時補的項目，一律照實標示，不寫成已具備
+"""
+import html
+import json
+
+from . import accounts, guards as guard_mod
+from .store import now
+
+OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
+STATUS_NOTE = {OK: "平台已經做到，右邊是現在系統裡的實際數字", PART: "做到一部分，缺的寫在說明裡", TODO: "雛形沒有做，正式導入時要補",
+               ORG: "屬於機構的制度或作業，不是一套系統能代勞的"}
+SOURCES = [
+    {"id": "ai", "name": "金融業運用人工智慧（AI）指引", "by": "金管會", "note": "六大核心原則；各業公會另訂自律規範"},
+    {"id": "agent", "name": "金融業運用代理 AI 安全諮詢文件", "by": "金管會", "note": "2026/10/13 發布徵詢；諮詢文件，尚非正式指引"},
+]
+
+# ---------------------------------------------------------------- 應用場景登錄卡與風險分級
+
+DATA_LEVELS = {1: "公開資訊（商品、活動、匯率、市場摘要）", 2: "內部非個資（內部話術、作業說明）", 3: "客戶個人資料（帳務、交易、往來、輪廓）", 4: "高度敏感（身分驗證資料、完整卡號、授信審核資料）"}
+ACTION_LEVELS = {1: "只產生內容給行內同仁參考，由人決定是否採用", 2: "直接回覆客戶（對外輸出）", 3: "代客戶寫入或送出申請（可復原）", 4: "資金移動或不可復原的異動"}
+SCOPE_LEVELS = {1: "每次由人發問才執行，步驟由情境固定", 2: "同一段對話內多步驟、跨 Agent 交接", 3: "批次或排程自動執行", 4: "持續自主運作，可自行擴充工具"}
+LEVEL_NAME = {1: "L1 低", 2: "L2 中低", 3: "L3 中高", 4: "L4 高"}
+CUSTOMER_SOURCES = ("帳務", "發卡", "回饋系統", "點數", "權益系統", "活動登錄", "客戶 360")
+INTERNAL_SOURCES = ("內部",)
+
+
+def data_level(tool):
+    """工具碰到的資料敏感度。工具文件可以用 data_level（1–4）明確指定；沒指定就依資料來源判斷。"""
+    lv = tool.get("data_level")
+    if isinstance(lv, int) and 1 <= lv <= 4:
+        return lv
+    src = tool.get("source", "")
+    return 3 if any(k in src for k in CUSTOMER_SOURCES) else 2 if any(k in src for k in INTERNAL_SOURCES) else 1
+
+
+def action_level(tool):
+    lv = tool.get("action_level")
+    if isinstance(lv, int) and 1 <= lv <= 4:
+        return lv
+    perm = tool.get("permission", "")
+    return 0 if "唯讀" in perm else 3  # 唯讀工具本身不構成動作；能寫入的至少算第 3 級
+
+
+def scenario(cfg, agent, active=None):
+    """一個 Agent ＝ 一個應用場景。回傳登錄卡：目的、責任、資料、工具、動作、輸出去向、異常處置、分級與配置的控管。"""
+    tools = [cfg["tools"][t] for t in agent.get("tools", []) if t in cfg["tools"]]
+    skills = [cfg["skills"][s] for s in agent.get("skills", []) if s in cfg["skills"]]
+    chans = [cfg["channels"][c] for c in agent.get("channels", []) if c in cfg["channels"]]
+    external = [c for c in chans if c.get("external", c["id"] == "cust")]
+    d = max([data_level(t) for t in tools] or [1])
+    a = max([action_level(t) for t in tools] + [2 if external else 1])
+    s = 2 if agent.get("cross_sell") or len(skills) > 1 else 1
+    s = min(s, 2)  # 平台目前沒有批次、排程或自主運作的 Agent
+    level = max(d, a, s)
+    g = cfg["settings"].get("governance", {})
+    high = [k["name"] for k in skills if k.get("risk") == "高"]
+    writes = [t["title"] for t in tools if action_level(t)]
+    host = cfg["settings"].get("host", {})
+    model = (active or {}).get("label", "規則草稿")
+    outside = (active or {}).get("source") in ("cloud", "free")
+    missing = [n for n, v in (("負責單位", agent.get("owner")), ("業務目的", agent.get("desc")), ("獨立身分", agent.get("identity"))) if not v]
+    missing += [f"通路「{c['name']}」沒有 AI 揭露文字" for c in external if not c.get("disclosure")]
+    return {
+        "id": agent["id"], "name": agent["name"], "status": agent.get("status", ""), "purpose": agent.get("desc", ""), "owner": agent.get("owner", ""),
+        "identity": agent.get("identity", ""), "prompt_version": (agent.get("prompt") or {}).get("version"),
+        "duties": [["業務負責", agent.get("owner") or "（未填）"], ["上架、下架、調整工具與通路", "中風險變更：主管核准"], ["護欄與高風險情境", "高風險變更：風控法遵核准"], ["事後查核", "稽核（唯讀）"]],
+        "data": [{"tool": t["title"], "source": t.get("source", ""), "level": data_level(t), "class": DATA_LEVELS[data_level(t)].split("（")[0], "permission": t.get("permission", "")} for t in tools],
+        "tools": [t["title"] for t in tools],
+        "actions": {"read_only": not writes, "writes": writes,
+                    "text": "全部是唯讀的查詢、計算與檢索；不能寫入、不能送出申請、不能交易" if not writes else "可寫入的工具：" + "、".join(writes)},
+        "outputs": [{"name": c["name"], "audience": c.get("audience", ""), "status": c.get("status", ""), "external": c in external, "disclosure": c.get("disclosure", "")} for c in chans]
+                   + [{"name": "對話紀錄與執行軌跡", "audience": "平台內，供審核與稽核", "status": "", "external": False, "disclosure": ""}]
+                   + [{"name": f"回覆潤飾模型：{model}", "audience": "內容會送到行外的模型服務" if outside else "行內或地端" if active and active.get("source") != "rules" else "未使用模型，回覆由規則產生",
+                       "status": "", "external": outside, "disclosure": ""}],
+        "abnormal": [["高風險情境", ("、".join(high) + " → 一律轉真人，不由 Agent 處理") if high else "這個場景沒有高風險情境"],
+                     ["客戶要求真人", "客戶說要找真人就轉接，不再由 AI 回答"],
+                     ["不會答", "明講答不了並記成知識缺口，不硬答：" + host.get("fallback_reply", "")[:26] + "…"],
+                     ["護欄命中", "禁用詞、提示注入、未核准文案當場攔下，進入回覆審核"],
+                     ["停用", "把 Agent 下架（變更單，主管核准）；下架後 Host 不再派工給它"],
+                     ["復原", "每次變更留版本，可復原到任一版"], ["追溯", "每一則回覆都有執行軌跡（聽懂什麼、派給誰、取了哪些資料、套了哪些護欄）與稽核紀錄"]],
+        "risk": {"level": level, "name": LEVEL_NAME[level], "dims": [
+            {"name": "資料敏感度", "level": d, "why": DATA_LEVELS[d]}, {"name": "動作影響", "level": a, "why": ACTION_LEVELS[a]}, {"name": "能力邊界", "level": s, "why": SCOPE_LEVELS[s]}]},
+        "controls": [["覆核", f"高風險與護欄命中的回覆必審；其餘抽審 {round(g.get('review_sample_rate', 0.1) * 100)}%"], ["監控", "總覽與監控：回答率、轉真人率、護欄命中、延遲與成本"],
+                     ["檢查", f"題庫評測；通過率低於 {round(cfg['settings'].get('eval', {}).get('pass_rate_min', 0.85) * 100)}% 不建議發布"], ["降級", "模型無法使用時自動改用規則草稿，服務不中斷"],
+                     ["停用", "下架 Agent 或停用個別工具"], ["復原", "版本復原（一樣走變更單）"]],
+        "missing": missing,
+    }
+
+
+def scenarios(cfg, active=None):
+    return [scenario(cfg, a, active) for a in cfg["agents"].values()]
+
+
+# ---------------------------------------------------------------- 逐項舉證
+
+def _n(store, sql, args=()):
+    return store.q(sql, args)[0]["n"]
+
+
+def evidence(store, cfg, active=None):
+    """現在系統裡的實際狀況，給下面的對照表引用。"""
+    g = guard_mod.flags(cfg)
+    gr = cfg["guardrails"]
+    on = lambda t: [x for x in gr.values() if x.get("type") == t and x.get("enabled")]
+    ev_rows = store.q("SELECT passed,total,at FROM evalruns ORDER BY id DESC LIMIT 1")
+    notes = [n for n in cfg["notes"].values() if n.get("status") == "已發布"]
+    cards = scenarios(cfg, active)
+    live = [c for c in cards if c["status"] == "已上架"]
+    chain = store.audit_verify()
+    chans = [c for c in cfg["channels"].values() if c.get("external", c["id"] == "cust")]
+    return {
+        "changes": _n(store, "SELECT COUNT(*) n FROM changes"), "changes_pending": _n(store, "SELECT COUNT(*) n FROM changes WHERE status='待覆核'"),
+        "self_approved": _n(store, "SELECT COUNT(*) n FROM changes WHERE status='已核准' AND by=decided_by"),
+        "four_eyes": bool(cfg["settings"].get("governance", {}).get("four_eyes", True)),
+        "roles": len(cfg["roles"]), "admins": len([u for u in cfg["users"].values() if cfg["roles"][u["role"]].get("admin") and u.get("enabled", True)]),
+        "audit": chain, "audit_views": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='查看客戶資料'"),
+        "agents": len(cards), "agents_live": len(live), "agents_owner": len([c for c in cards if c["owner"]]), "cards_incomplete": [c["name"] for c in cards if c["missing"]],
+        "levels": [[c["name"], c["risk"]["name"], c["status"]] for c in cards],
+        "conversations": _n(store, "SELECT COUNT(*) n FROM conversations"), "handoffs": _n(store, "SELECT COUNT(*) n FROM conversations WHERE handoff=1"),
+        "traces": _n(store, "SELECT COUNT(*) n FROM traces"),
+        "reviews_pending": _n(store, "SELECT COUNT(*) n FROM conversations WHERE review_status='待審'"),
+        "reviews_done": _n(store, "SELECT COUNT(*) n FROM conversations WHERE review_status NOT IN ('','待審')"),
+        "guard_hits": _n(store, "SELECT COUNT(*) n FROM conversations WHERE guards NOT IN ('', '[]')"),
+        "pii": bool(on("input_pii")), "inject": bool(on("input_block")), "banned": sum(len(x.get("words", [])) for x in on("output_banned")),
+        "copy_approved": bool(on("copy_approved")), "reco_rules": len(on("reco_exclude")), "consent": any("consent" in x.get("when", "") for x in on("reco_exclude")),
+        "high_handoff": bool(g.get("high_risk_handoff", True)), "guardrails_on": len([x for x in gr.values() if x.get("enabled")]), "guardrails": len(gr),
+        "eval": ev_rows[0] if ev_rows else None, "eval_min": round(cfg["settings"].get("eval", {}).get("pass_rate_min", 0.85) * 100), "tests": len(cfg["tests"]),
+        "notes": len(notes), "notes_sourced": len([n for n in notes if n.get("source") and n.get("checked")]),
+        "tools": len(cfg["tools"]), "tools_readonly": len([t for t in cfg["tools"].values() if not action_level(t)]),
+        "disclosure": [[c["name"], bool(c.get("disclosure"))] for c in chans],
+        "model": active or {"source": "rules", "label": "規則草稿", "model": ""},
+        "auth_mode": accounts.mode(store), "policy": accounts.policy(cfg), "identities": len([a for a in cfg["agents"].values() if a.get("identity")]),
+    }
+
+
+def _item(src, ref, ask, how, status, proof, gap="", page=""):
+    if status == OK and gap:  # 還有缺口就不能算「已具備」
+        status = PART
+    return {"source": src, "ref": ref, "ask": ask, "how": how, "status": status, "proof": proof, "gap": gap, "page": page}
+
+
+def controls(e):
+    """對照表。每一列：出處、要求（用自己的話摘要）、平台怎麼做、狀態、現況舉證、缺口、去哪一頁看。"""
+    ev = e["eval"]
+    model_out = e["model"]["source"] in ("cloud", "free")
+    disc_ok = bool(e["disclosure"]) and all(ok for _, ok in e["disclosure"])
+    A, B = "ai", "agent"
+    rows = [
+        # ---- AI 指引：六大核心原則
+        _item(A, "一、建立治理及問責機制", "對 AI 的使用負責，有明確的權責與覆核",
+              "所有設定變更都是變更單，依風險分流給主管或風控法遵；送審人不能核准自己的變更", OK if e["four_eyes"] and not e["self_approved"] else PART,
+              f"變更單 {e['changes']} 張、待覆核 {e['changes_pending']} 張；自己核准自己的 {e['self_approved']} 張", "" if e["four_eyes"] else "四眼原則目前被關閉", "review"),
+        _item(A, "一、建立治理及問責機制", "每個 AI 應用有負責單位", "每個 Agent 登記負責單位、目的與獨立身分", OK if e["agents_owner"] == e["agents"] else PART,
+              f"{e['agents_owner']}／{e['agents']} 個 Agent 已填負責單位", "", "agents"),
+        _item(A, "一、建立治理及問責機制", "留存可供查核的紀錄", "稽核紀錄只能新增，並以雜湊鏈串接，改過、刪過驗得出來；可匯出", OK if e["audit"]["ok"] else PART,
+              f"{e['audit']['count']} 筆，指紋鏈{'完整' if e['audit']['ok'] else '不完整'}；{'已' if e['audit']['signed'] else '未'}用金鑰簽章",
+              "雜湊鏈與資料放在同一個資料庫；正式環境要把鏈尾指紋定期送到行內日誌平台另存" if e["audit"]["ok"] else "指紋鏈驗證失敗，請到稽核紀錄頁查看", "audit"),
+        _item(A, "一、建立治理及問責機制", "人員具備足夠的 AI 知識與能力", "平台提供示範腳本與白話介面降低門檻，但訓練與考核是機構的事", ORG, "—", "教育訓練、職能要求由機構訂定"),
+        _item(A, "二、重視公平性及以人為本", "人類可控：重要決定不交給 AI", "高風險情境（爭議款、掛失）一律轉真人；調額、分期不承諾核准；Agent 隨時可下架",
+              OK if e["high_handoff"] else PART, f"對話 {e['conversations']} 則，其中轉真人 {e['handoffs']} 則；啟用中的護欄 {e['guardrails_on']}／{e['guardrails']} 條", "", "guardrails"),
+        _item(A, "二、重視公平性及以人為本", "避免演算法偏見造成不公平", "推薦用看得懂的規則，每筆推薦都說明理由與被排除的原因；可看各客群的推薦分布", PART,
+              f"推薦排除規則 {e['reco_rules']} 條；沒有使用黑箱模型做推薦", "沒有自動化的偏誤檢定（例如依年齡、地區比較推薦率的統計檢定）；接上真實資料後要補", "rules"),
+        _item(A, "三、保護隱私及客戶權益", "保護客戶個資、最小必要取用", "輸入的卡號、身分證字號先遮蔽才進紀錄與模型；Agent 只能透過閘道用授權的工具，工具全是唯讀，客戶輪廓只取級距",
+              OK if e["pii"] and e["tools_readonly"] == e["tools"] else PART, f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}；{e['tools_readonly']}／{e['tools']} 個工具唯讀", "", "tools"),
+        _item(A, "三、保護隱私及客戶權益", "尊重客戶的行銷意願", "沒有同意行銷的客戶不主動推薦；同一推薦一段對話只出現一次", OK if e["consent"] else PART, "「未同意行銷不主動推薦」護欄" + ("啟用中" if e["consent"] else "未啟用"), "", "guardrails"),
+        _item(A, "三、保護隱私及客戶權益", "客戶可以選擇不用 AI，並被告知有替代方案", "客戶說要找真人就轉接，不再由 AI 回答；對客通路的開場揭露會告知這件事", OK if disc_ok else PART,
+              "、".join(f"{n}：{'有' if ok else '缺'}揭露文字" for n, ok in e["disclosure"]) or "沒有對客通路", "PoC 的轉接是示意，還沒接真人客服系統", "roles"),
+        _item(A, "三、保護隱私及客戶權益", "誰看過客戶資料要有軌跡", "同仁查看客戶 360 會記到稽核紀錄；Agent 每次取用資料都記在該則對話的執行軌跡", OK,
+              f"查看客戶資料 {e['audit_views']} 筆；執行軌跡 {e['traces']} 則", "", "audit"),
+        _item(A, "三、保護隱私及客戶權益", "客戶資料不任意送到行外", "模型連線可指定行內或地端；會把內容送到行外的選項預設關閉，畫面標明去向",
+              PART if model_out else OK, f"目前回覆潤飾使用：{e['model']['label']}" + ("（內容會送到行外）" if model_out else ""),
+              "目前連的是行外模型，只能用模擬資料" if model_out else "", "models"),
+        _item(A, "四、確保系統穩健性與安全性", "上線前與變更後都要驗證", "固定題庫評測；核准變更前先試算對題庫的影響；通過率低於門檻不建議發布", OK if ev else PART,
+              (f"最近一次評測 {ev['passed']}／{ev['total']} 題通過（{ev['at'][:16]}）；門檻 {e['eval_min']}%" if ev else f"題庫 {e['tests']} 題，尚未執行評測"), "" if ev else "請到「評測」執行一次", "evals"),
+        _item(A, "四、確保系統穩健性與安全性", "防範惡意輸入與不當輸出", "提示注入的輸入直接拒絕；回覆與文案送出前檢查禁用詞；行銷文案要核准過才會用",
+              OK if e["inject"] and e["banned"] and e["copy_approved"] else PART, f"禁用詞 {e['banned']} 個；觸發過護欄的對話 {e['guard_hits']} 則", "", "guardrails"),
+        _item(A, "四、確保系統穩健性與安全性", "服務不中斷", "模型無法使用時自動改用規則草稿回覆", OK, "不接模型也能跑完整個題庫", "高可用、異地備援、壓力測試屬於部署架構，雛形沒有做", "models"),
+        _item(A, "四、確保系統穩健性與安全性", "存取控管", "帳號密碼或行內單一登入；錯誤鎖定、閒置登出、密碼政策；帳號異動要覆核", OK if e["auth_mode"] != "demo" else PART,
+              f"目前登入方式：{accounts.MODES[e['auth_mode']]}；系統管理員 {e['admins']} 位", "目前是示範模式（不用密碼），只能放模擬資料" if e["auth_mode"] == "demo" else "", "roles"),
+        _item(A, "四、確保系統穩健性與安全性", "對第三方（模型、雲端廠商）做風險管理", "模型、資料來源、追蹤格式都可以抽換，不綁單一廠商", PART, "模型供應商可在「模型」頁切換",
+              "供應商評選、合約、委外與上雲的申請是機構作業", "models"),
+        _item(A, "四、確保系統穩健性與安全性", "資安檢測", "已做：密碼雜湊、跨站請求防護、內容安全政策、自動化測試", TODO, "—", "弱點掃描、滲透測試、原始碼檢測都還沒做；正式上線前必做"),
+        _item(A, "五、落實透明性與可解釋性", "用 AI 與客戶互動時要揭露", "每個通路設定開場揭露文字；對客通路沒填就不能存檔", OK if disc_ok else PART,
+              "、".join(f"{n}：{'有' if ok else '缺'}" for n, ok in e["disclosure"]) or "沒有對客通路", "", "roles"),
+        _item(A, "五、落實透明性與可解釋性", "回答有依據、說得出為什麼", "知識型回答附來源與查核日；每則回覆可展開執行軌跡；推薦附理由",
+              OK if e["notes"] and e["notes_sourced"] == e["notes"] else PART, f"已發布筆記 {e['notes_sourced']}／{e['notes']} 篇有來源與查核日", "", "kb"),
+        _item(A, "六、促進永續發展", "AI 策略符合永續原則、維護員工權益", "平台定位是輔助行員（客服、理專、櫃員先用），並統計用量與成本", ORG, "—", "永續策略與員工權益是機構政策"),
+        # ---- 代理 AI 諮詢文件
+        _item(B, "安全治理", "以「應用場景」為管理單位，講清楚目的、責任、資料、工具、動作、輸出去向與異常處置", "每個 Agent 自動產生「應用場景登錄卡」，內容直接取自現行設定，不會和實際不一致",
+              OK if not e["cards_incomplete"] else PART, f"{e['agents']} 個場景；" + ("全部欄位齊全" if not e["cards_incomplete"] else "欄位不齊：" + "、".join(e["cards_incomplete"])), "", "comply"),
+        _item(B, "安全治理", "依風險配置覆核、監控、檢查、降級、停用、復原", "回覆審核（高風險必審＋抽審）、營運監控、題庫評測、規則草稿備援、Agent 下架、版本復原", OK,
+              f"待審回覆 {e['reviews_pending']} 則、已審 {e['reviews_done']} 則；上架中 {e['agents_live']}／{e['agents']} 個 Agent", "", "replies"),
+        _item(B, "風險分級", "依資料敏感度、動作影響、能力邊界分級，就高不就低", "每個場景依三個面向自動算出 L1–L4，取最高的那一級", PART,
+              "；".join(f"{n} {lv}" for n, lv, _ in e["levels"]), "各級的判定標準是平台自訂的對照，要換成行內核定的標準", "comply"),
+        _item(B, "風險分級", "納入生命週期管理，重大變更時重新評估", "工具、通路、情境一改，分級立即重算；這些變更本身要走變更單", PART, "Agent 的變更屬中風險，主管核准",
+              "核准畫面還沒有顯示「這張變更單會讓分級從幾級變幾級」", "review"),
+        _item(B, "安全控管｜身分", "把代理 AI 當成有行動能力的非人類身分來管", "每個 Agent 有獨立身分，權限＝授權給它的工具與通路；人員另有帳號與角色", OK if e["identities"] == e["agents"] else PART,
+              f"{e['identities']}／{e['agents']} 個 Agent 有獨立身分", "Agent 身分還沒有接行內的身分管理系統（憑證輪替、到期）", "agents"),
+        _item(B, "安全控管｜設備與執行環境、網路", "限制執行環境與可連線的對象", "後端只用 Python 內建函式庫、可離線執行；對外連線只有「模型」頁設定的端點", TODO,
+              f"目前模型：{e['model']['label']}", "網路區隔、主機強化、容器與金鑰管理屬於部署，要依行內環境設計"),
+        _item(B, "安全控管｜應用與工作負載", "限制可呼叫的工具（最小權限）", "Agent 只能透過工具閘道取資料；沒授權的工具呼叫不到；上架前檢查情境需要的工具都已授權", OK,
+              f"工具 {e['tools']} 個，全部登記來源與權限", "", "tools"),
+        _item(B, "安全控管｜資料", "保護敏感資料", "輸入個資遮蔽、工具唯讀、輪廓只取級距、對客內容只引用有來源的已發布筆記", OK if e["pii"] else PART,
+              f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}", "資料庫加密、欄位級遮罩、保存期限要依行內規範在導入時設定", "guardrails"),
+        _item(B, "安全控管｜行為控制", "可限制、可阻斷", "護欄在輸入、推薦、輸出各一道；高風險情境直接轉真人；個別 Agent 與工具可停用", OK,
+              f"啟用中的護欄 {e['guardrails_on']} 條；觸發過 {e['guard_hits']} 則", "", "guardrails"),
+        _item(B, "安全控管｜可視性與分析", "可觀測、可回溯", "每則對話有完整執行軌跡（可匯出 OpenTelemetry 格式給行內監控平台）、營運指標、稽核紀錄", OK,
+              f"執行軌跡 {e['traces']} 則；稽核 {e['audit']['count']} 筆", "還沒有實際接行內的監控與日誌平台", "logs"),
+        _item(B, "安全控管｜復原", "可復原", "設定每一版都留存，可復原；Agent 沒有寫入能力，沒有需要回滾的交易", PART, "版本復原走變更單", "資料庫備份與還原程序要在導入時建立", "review"),
+    ]
+    return rows
+
+
+def assess(store, cfg, active=None):
+    e = evidence(store, cfg, active)
+    rows = controls(e)
+    tally = {s: len([r for r in rows if r["status"] == s]) for s in (OK, PART, TODO, ORG)}
+    return {"at": now(), "sources": SOURCES, "status_note": STATUS_NOTE, "tally": tally, "items": rows, "scenarios": scenarios(cfg, active),
+            "levels": {"data": DATA_LEVELS, "action": ACTION_LEVELS, "scope": SCOPE_LEVELS, "name": LEVEL_NAME},
+            "disclaimer": "這是依平台現況自動產生的自評底稿，不是法律意見。條文的解釋與應達到的程度以主管機關文件與行內規範為準；風險分級的判定標準為平台自訂的對照，導入時應換成行內核定的標準。"}
+
+
+# ---------------------------------------------------------------- 可列印的自評報告
+
+def report_html(data, version, who, bank="永豐銀行"):
+    """獨立的一份 HTML：存檔後用瀏覽器開，可直接列印或另存 PDF。內容與畫面相同，另加產出資訊。"""
+    q = lambda s: html.escape(str(s if s is not None else ""))
+    cls = {OK: "ok", PART: "pt", TODO: "td", ORG: "og"}
+    out = [f"""<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>AI 治理自評底稿｜FinPulse Agent Platform</title><style>
+body{{font-family:"Microsoft JhengHei","PingFang TC","Noto Sans CJK TC",sans-serif;color:#1F2937;margin:28px auto;max-width:1080px;padding:0 20px;font-size:13px;line-height:1.6}}
+h1{{color:#13294B;font-size:22px;margin:0}}h2{{color:#13294B;font-size:16px;border-left:4px solid #D4892A;padding-left:8px;margin:26px 0 8px}}h3{{color:#13294B;font-size:14px;margin:16px 0 4px}}
+table{{border-collapse:collapse;width:100%;margin:6px 0}}th,td{{border:1px solid #E2E6EC;padding:5px 8px;vertical-align:top;text-align:left}}th{{background:#F6F7F9;color:#13294B;white-space:nowrap}}
+.s{{font-weight:800;border-radius:3px;padding:1px 7px;white-space:nowrap}}.ok{{background:#E6F4EC;color:#1E7A4D}}.pt{{background:#FDF4E7;color:#A3621A}}.td{{background:#FBE9E7;color:#B5382B}}.og{{background:#EEF1F5;color:#4F5B6B}}
+.m{{color:#6B7685}}.box{{background:#FDF4E7;border:1px solid #EBC88F;border-radius:6px;padding:8px 12px;margin:10px 0}}.lv{{font-weight:900;color:#13294B}}
+@media print{{body{{margin:0;max-width:none}}h2{{break-after:avoid}}tr{{break-inside:avoid}}.card{{break-inside:avoid}}}}</style></head><body>
+<h1>AI 治理自評底稿</h1><div class="m">FinPulse Agent Platform v{q(version)}｜{q(bank)}｜產出時間 {q(data['at'])}｜產出人 {q(who)}</div>
+<div class="box">{q(data['disclaimer'])}</div>
+<h2>總覽</h2><table><tr>{''.join(f'<th>{q(k)}</th>' for k in data['tally'])}</tr><tr>{''.join(f'<td><b>{v}</b> 項<div class="m">{q(data["status_note"][k])}</div></td>' for k, v in data['tally'].items())}</tr></table>"""]
+    for src in data["sources"]:
+        out.append(f"<h2>對照：{q(src['by'])}《{q(src['name'])}》</h2><div class='m'>{q(src['note'])}</div><table><tr><th>出處</th><th>要求（摘要）</th><th>平台怎麼做</th><th>狀態</th><th>現況舉證</th><th>缺口與待辦</th></tr>")
+        for r in [r for r in data["items"] if r["source"] == src["id"]]:
+            out.append(f"<tr><td>{q(r['ref'])}</td><td>{q(r['ask'])}</td><td>{q(r['how'])}</td><td><span class='s {cls[r['status']]}'>{q(r['status'])}</span></td><td>{q(r['proof'])}</td><td>{q(r['gap'])}</td></tr>")
+        out.append("</table>")
+    out.append("<h2>應用場景登錄卡</h2><div class='m'>一個 Agent 一張，內容直接取自現行設定。</div>")
+    for c in data["scenarios"]:
+        out.append(f"<div class='card'><h3>{q(c['name'])}　<span class='lv'>{q(c['risk']['name'])}</span>　<span class='m'>{q(c['status'])}｜身分 {q(c['identity'])}｜提示詞第 {q(c['prompt_version'])} 版</span></h3><table>"
+                   f"<tr><th>業務目的</th><td>{q(c['purpose'])}</td></tr>"
+                   f"<tr><th>責任分工</th><td>{'；'.join(q(a) + '：' + q(b) for a, b in c['duties'])}</td></tr>"
+                   f"<tr><th>可取用資料</th><td>{'；'.join(q(d['tool']) + '（' + q(d['source']) + '，' + q(d['class']) + '，' + q(d['permission']) + '）' for d in c['data']) or '—'}</td></tr>"
+                   f"<tr><th>可執行動作</th><td>{q(c['actions']['text'])}</td></tr>"
+                   f"<tr><th>輸出去向</th><td>{'；'.join(q(o['name']) + '（' + q(o['audience']) + ('，對外' if o['external'] else '') + '）' for o in c['outputs'])}</td></tr>"
+                   f"<tr><th>風險分級</th><td>{'；'.join(q(d['name']) + ' 第 ' + str(d['level']) + ' 級：' + q(d['why']) for d in c['risk']['dims'])}　→ 取最高：<b>{q(c['risk']['name'])}</b></td></tr>"
+                   f"<tr><th>異常處置</th><td>{'；'.join(q(a) + '：' + q(b) for a, b in c['abnormal'])}</td></tr>"
+                   f"<tr><th>配置的控管</th><td>{'；'.join(q(a) + '：' + q(b) for a, b in c['controls'])}</td></tr>"
+                   + (f"<tr><th>待補</th><td>{q('、'.join(c['missing']))}</td></tr>" if c["missing"] else "") + "</table></div>")
+    lv = data["levels"]
+    out.append("<h2>分級對照（平台自訂，導入時換成行內核定標準）</h2><table><tr><th>級別</th><th>資料敏感度</th><th>動作影響</th><th>能力邊界</th></tr>"
+               + "".join(f"<tr><td class='lv'>{q(lv['name'][i])}</td><td>{q(lv['data'][i])}</td><td>{q(lv['action'][i])}</td><td>{q(lv['scope'][i])}</td></tr>" for i in (1, 2, 3, 4)) + "</table>")
+    out.append(f"<div class='m' style='margin-top:18px'>稽核紀錄鏈尾指紋：{q(data.get('audit_head', ''))}</div></body></html>")
+    return "".join(out)

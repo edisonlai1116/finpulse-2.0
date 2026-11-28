@@ -116,6 +116,21 @@ SMALLTALK = [  # 可在 設定 › host › smalltalk 覆蓋；順序＝判斷�
 ]
 
 
+HUMAN = re.compile(r"(轉|找|接|要|換|給我).{0,4}(真人|人工|專員|客服)|真人客服|人工客服|不要.{0,3}(ai|機器人)|(跟|和|與)(真)?人(說|講|談|聊)")
+HANDOFF_REPLY = "好的，為您轉接客服專員。剛才的對話內容會一併交給專員，您不用再說一次。"
+
+
+def wants_human(cfg, text):
+    """客戶明講要找真人：一律轉接，不再由 AI 回答（客戶有選擇不使用 AI 服務的權利）。長句子照一般問題處理，避免誤判。"""
+    t = re.sub(r"\s", "", text.lower())
+    if not t or len(t) > 16:
+        return None
+    host = cfg["settings"].get("host", {})
+    words = host.get("handoff_phrases")
+    hit = any(w in t for w in words) if words else (t in ("真人", "人工", "客服", "專員") or bool(HUMAN.search(t)))
+    return host.get("handoff_reply", HANDOFF_REPLY) if hit else None
+
+
 def smalltalk(cfg, text):
     """整句都是寒暄（謝謝、你好、好的…）時回傳要說的話；只要還夾著別的內容就回 None，照一般問題處理。"""
     rest = re.sub(r"[\s，,。.！!～~？?、喔啊呀啦唷囉哦嗯]", "", text.lower())
@@ -169,6 +184,10 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     if prev_kb:
         prev_kb["age"] = prev_kb.get("age", 0) + 1
     courtesy = None if blk else smalltalk(cfg, safe_text)
+    human = None if blk else wants_human(cfg, safe_text)
+    if human:
+        courtesy, handoff = human, True
+        out["guards"].append("客戶要求真人服務 → 轉接，不由 Agent 回答")
     q_text, carried = (safe_text, "") if session.get("await") or blk or courtesy else knowledge.contextualize(cfg, safe_text, prev_kb, channel)
     U = semantic.understand(cfg, q_text)
     ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
@@ -359,7 +378,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     kb_gap = locals().get("kb_gap")
     ok = (bool(skills_run) or bool(courtesy)) and not unknown and not blocked and not bad and kb_gap is None
     trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for _, s in plan["plan"]],
-                        "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", ""), "courtesy": bool(courtesy)},
+                        "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", ""), "courtesy": bool(courtesy), "human": bool(human)},
                  accesses=ctx.accesses, calcs=out["calcs"], guards=out["guards"], usage=usage, unknown=unknown)
     trace["reco"]["picked"] = proactive and {"offer": proactive["offer"], "rule": proactive["rule"], "why": proactive["why"]}
     reasons = []

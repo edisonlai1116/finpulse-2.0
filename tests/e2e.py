@@ -199,7 +199,7 @@ async def main():
         await pg.click("button:has-text('產生 60 則模擬流量')")
         await pg.wait_for_function("document.querySelector('.kpi b') && +document.querySelector('.kpi b').textContent >= 60", timeout=30000)
         await shot("dashboard")
-        for page in ["kb", "arch", "tools", "models", "products", "market", "personas", "guardrails", "roles", "audit", "evals", "logs"]:
+        for page in ["kb", "arch", "tools", "models", "products", "market", "personas", "guardrails", "roles", "comply", "audit", "evals", "logs"]:
             await open_(page)
             assert await pg.locator("#main h1").count() == 1, page
             assert "note r" not in await pg.inner_html("#main"), f"{page} 顯示錯誤"
@@ -424,6 +424,31 @@ async def main():
         await settle()
         assert await pg.evaluate("document.querySelectorAll('svg.kg .kgn.t-note').length") == 0
         await shot("graph")
+
+        # 14b 合規對照：對照表有現況舉證、登錄卡有分級；對話開場有 AI 揭露，客戶說要真人就轉接
+        await open_("comply")
+        await pg.wait_for_selector("table.cmp")
+        body = await pg.inner_text("#main")
+        assert "不是法律意見" in body and "建立治理及問責機制" in body and "變更單" in body and "弱點掃描" in body, body[:300]
+        await pg.evaluate("A.tabs('cmp','agent')")
+        await settle()
+        assert "應用場景" in await pg.inner_text("table.cmp") and "可觀測" in await pg.inner_text("table.cmp")
+        await pg.evaluate("A.tabs('cmp','card')")
+        await pg.wait_for_selector(".cmpc")
+        card = await pg.inner_text("#cmp_credit_card")
+        assert "L3 中高" in card and "唯讀" in card and "一律轉真人" in card and "開場揭露" in card, card[:400]
+        assert "L1 低" in await pg.inner_text("#cmp_market")
+        await shot("comply")
+        await pg.evaluate("A.view('front')")
+        await pg.wait_for_selector(".aidisc")
+        assert "AI" in await pg.inner_text(".aidisc")
+        await pg.fill("#q", "我要找真人客服")
+        await pg.click(".inp button")
+        await pg.wait_for_function("!S.busy")
+        await settle()
+        assert "轉接客服專員" in await pg.inner_text("#ms")
+        await pg.evaluate("A.view('back')")
+        await settle()
 
         # 15 帳號與登入：切到帳號密碼 → 發臨時密碼 → 登出 → 錯誤密碼 → 臨時密碼登入被要求先改 → 稽核可驗證 → 切回示範模式
         n_err = len(errs)

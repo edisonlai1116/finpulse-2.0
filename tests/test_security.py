@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
-from fp import accounts, governance, seed  # noqa: E402
+from fp import accounts, compliance, governance, llm, runtime, seed  # noqa: E402
 from fp.store import Store  # noqa: E402
 
 accounts.ITER = 1200  # 測試用：正式值是 600,000 次
@@ -118,6 +118,21 @@ class AccountsTest(unittest.TestCase):
         with self.assertRaises(governance.Invalid):
             governance.submit(self.s, admin, "settings", "security", dict(pol, min_len=4))
 
+    def test_first_start_in_accounts_mode_issues_an_admin_temp_password(self):
+        self.assertIsNone(accounts.bootstrap(self.s, self.cfg))  # 示範模式不需要
+        accounts.set_mode(self.s, "accounts")
+        uid, pw = accounts.bootstrap(self.s, self.cfg)
+        self.assertEqual(uid, "u_admin")
+        token, _ = accounts.login(self.s, self.cfg, uid, pw)
+        self.assertTrue(accounts.session(self.s, self.cfg, token)["must_change"])
+        self.assertIsNone(accounts.bootstrap(self.s, self.cfg))  # 已經有人有密碼就不再產生
+        self.assertNotIn(pw, json.dumps(self.s.q("SELECT * FROM audit"), ensure_ascii=False))
+        uid2, pw2 = accounts.bootstrap(self.s, self.cfg, force=True)  # 忘記密碼：--reset-admin
+        self.assertNotEqual(pw, pw2)
+        with self.assertRaises(accounts.Denied):
+            accounts.login(self.s, self.cfg, uid, pw)
+        accounts.set_mode(self.s, "demo")
+
     def test_disabled_account_cannot_login(self):
         accounts.set_password(self.s, self.cfg, "u_pm", GOOD)
         token, _ = accounts.login(self.s, self.cfg, "u_pm", GOOD)
@@ -170,6 +185,64 @@ class AuditChainTest(unittest.TestCase):
         s._snap = None
         self.assertEqual(s.ensure(seed.CONFIG, ("roles", "users", "policies")), ["users/u_admin"])
         self.assertIn("u_admin", s.snapshot()["users"])
+
+
+class ComplianceTest(unittest.TestCase):
+    def setUp(self):
+        self.s = server.make_store(":memory:", reset=True)
+        self.cfg = self.s.snapshot()
+
+    def test_scenario_cards_and_risk_levels_follow_the_live_config(self):
+        cards = {c["id"]: c for c in compliance.scenarios(self.cfg)}
+        cc = cards["credit_card"]
+        self.assertEqual((cc["risk"]["level"], [d["level"] for d in cc["risk"]["dims"]]), (3, [3, 2, 2]))  # 碰客戶資料、直接回客戶 → 中高
+        self.assertEqual(cards["market"]["risk"]["level"], 1)  # 只給行員看的公開資訊
+        self.assertTrue(cc["actions"]["read_only"] and not cc["missing"])
+        self.assertIn("交易疑問", cc["abnormal"][0][1])
+        # 給它一個能寫入的工具：動作影響升到第 3 級，登錄卡同步改變（就高不就低）
+        cfg = json.loads(json.dumps(self.cfg))
+        cfg["tools"]["fx_quote"]["permission"] = "可寫入"
+        fx = compliance.scenario(cfg, cfg["agents"]["fx"])
+        self.assertEqual((fx["risk"]["level"], fx["actions"]["read_only"]), (3, False))
+        # 對客通路拿掉揭露文字：登錄卡標示待補，而且這種設定存不進去
+        cfg["channels"]["cust"]["disclosure"] = ""
+        self.assertTrue(any("揭露" in m for m in compliance.scenario(cfg, cfg["agents"]["credit_card"])["missing"]))
+        with self.assertRaises(governance.Invalid):
+            governance.submit(self.s, governance.user_of(self.s, "u_data"), "channels", "cust", dict(self.cfg["channels"]["cust"], disclosure=" "))
+
+    def test_mapping_is_backed_by_live_evidence_and_never_overclaims(self):
+        d = compliance.assess(self.s, self.cfg, llm.CONN.public()["active"])
+        self.assertEqual(sum(d["tally"].values()), len(d["items"]))
+        self.assertEqual({r["source"] for r in d["items"]}, {"ai", "agent"})
+        for r in d["items"]:
+            self.assertFalse(r["status"] == compliance.OK and r["gap"], r["ask"])  # 還有缺口就不能標已具備
+        by = {r["ask"]: r for r in d["items"]}
+        self.assertEqual(by["資安檢測"]["status"], compliance.TODO)
+        self.assertEqual(by["存取控管"]["status"], compliance.PART)  # 示範模式不用密碼，不能算已具備
+        self.assertIn("尚未執行評測", by["上線前與變更後都要驗證"]["proof"])
+        # 做了事，舉證跟著變
+        pm, mgr = governance.user_of(self.s, "u_pm"), governance.user_of(self.s, "u_mgr")
+        ch = governance.submit(self.s, pm, "campaigns", "K1", dict(self.cfg["campaigns"]["K1"], end="2026-12-06"))
+        governance.decide(self.s, mgr, ch["id"], True)
+        runtime.turn(self.s, "C003", "這筆不是我刷的", channel="cust")
+        d2 = compliance.assess(self.s, self.s.snapshot(), None)
+        by = {r["ask"]: r for r in d2["items"]}
+        self.assertIn("變更單 1 張", by["對 AI 的使用負責，有明確的權責與覆核"]["proof"])
+        self.assertIn("轉真人 1 則", by["人類可控：重要決定不交給 AI"]["proof"])
+        html = compliance.report_html(dict(d2, audit_head="abc"), "9.9.9", "測試<b>")
+        self.assertIn("信用卡 Agent", html)
+        self.assertIn("測試&lt;b&gt;", html)
+        self.assertNotIn("<script", html)
+
+    def test_customer_can_ask_for_a_human(self):
+        for text in ("轉真人", "我要找客服", "可以換真人客服嗎", "不要機器人"):
+            r = runtime.turn(self.s, "C001", text, channel="cust")
+            self.assertTrue(r["meta"]["handoff"], text)
+            self.assertIn("轉接客服專員", json.dumps(r["reply"], ensure_ascii=False))
+        r = runtime.turn(self.s, "C001", "這期卡費多少？", channel="cust")
+        self.assertFalse(r["meta"]["handoff"])
+        r = runtime.turn(self.s, "C001", "客服專員上次跟我說年費可以減免，請問條件是什麼", channel="cust")
+        self.assertNotIn("轉接客服專員", json.dumps(r["reply"], ensure_ascii=False))  # 只是提到客服，不是要找真人
 
 
 class LoginApiTest(unittest.TestCase):
@@ -249,6 +322,14 @@ class LoginApiTest(unittest.TestCase):
             self.assertIn("發臨時密碼", csv)
             self.assertIn("最後一筆指紋", csv)
             self.assertNotIn(t["password"], csv)
+            # 合規對照與自評報告
+            code, cmp_, _ = self.call(b, "GET", "/api/compliance")
+            self.assertEqual((code, len(cmp_["scenarios"])), (200, 3))
+            self.assertEqual(next(r for r in cmp_["items"] if r["ask"] == "存取控管")["status"], "已具備")  # 帳號密碼登入中
+            code, rep, hdr = self.call(b, "GET", "/api/compliance/report")
+            self.assertIn("text/html", hdr["Content-Type"])
+            self.assertIn("AI 治理自評底稿", rep)
+            self.assertIn("陳專員", rep)
             # 強制登出、登出
             self.assertEqual(self.call(a, "POST", "/api/accounts/u_pm/revoke", {})[0], 200)
             self.assertEqual(self.call(b, "GET", "/api/bootstrap")[0], 401)

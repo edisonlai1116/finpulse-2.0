@@ -279,3 +279,20 @@ def status(store, cfg):
                     "last_login": time.strftime("%Y-%m-%d %H:%M", time.localtime(c["last_login"])) if c.get("last_login") else "", "last_ip": c.get("last_ip", ""),
                     "sessions": live.get(u["id"], 0)})
     return out
+
+
+def first_admin(cfg):
+    return next((u for u in cfg["users"].values() if u.get("enabled", True) and cfg["roles"][u["role"]].get("admin")), None)
+
+
+def bootstrap(store, cfg, force=False):
+    """帳號密碼模式下還沒有任何人有密碼（或忘了管理員密碼，force=True）：替第一位系統管理員產生臨時密碼。
+    回傳 (帳號, 臨時密碼)，由呼叫端印在伺服器主控台；不寫進稽核內容。沒事可做回傳 None。"""
+    if not force and (mode(store) != "accounts" or store.q("SELECT 1 FROM credentials WHERE hash IS NOT NULL AND hash != '' LIMIT 1")):
+        return None
+    admin = first_admin(cfg)
+    if not admin:
+        return None
+    pw = issue_temp(store, cfg, admin["id"])
+    store.audit("system", "產生管理員臨時密碼", admin["id"], "由伺服器主控台產生；首次登入須變更")
+    return admin["id"], pw

@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, compliance, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -67,7 +67,7 @@ def bootstrap(req):
     cfg = STORE.snapshot()
     bank = MockBank(cfg)
     customers = []
-    for c in bank.customers():
+    for c in sorted(bank.customers(), key=lambda c: c["id"]):  # 固定順序：示意客戶被調整過（文件重寫）也不會換位置
         f = reco.features(cfg, bank, c["id"])
         customers.append({"id": c["id"], "name": c["name"], "age": c["age"], "samples": c["samples"], "segment": f["segment"], "personas": f["personas"]})
     return {"user": req.user, "users": [governance.user_of(STORE, u) for u in cfg["users"]], "policies": list(cfg["policies"].values()),
@@ -188,6 +188,26 @@ def audit_export(req):
     w.writerow(["最後一筆指紋", ver["head"], "金鑰簽章", "是" if ver["signed"] else "否"])
     STORE.audit(req.user, "匯出稽核紀錄", f"{len(rows)} 筆", "條件：" + (json.dumps({k: v for k, v in req.query.items() if v}, ensure_ascii=False) if any(req.query.values()) else "全部"))
     return Raw(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"finpulse_audit_{now()[:10]}.csv")
+
+
+# ---------------------------------------------------------------- 合規對照
+
+def _assess():
+    data = compliance.assess(STORE, STORE.snapshot(), llm.CONN.public()["active"])
+    data["audit_head"] = STORE.audit_verify()["head"]
+    return data
+
+
+@route("GET", "/api/compliance")
+def compliance_get(req):
+    return _assess()
+
+
+@route("GET", "/api/compliance/report")
+def compliance_report(req):
+    data = _assess()
+    STORE.audit(req.user, "產出自評底稿", "合規對照", "、".join(f"{k} {v} 項" for k, v in data["tally"].items()))
+    return Raw(compliance.report_html(data, __version__, f"{req.user['name']}（{req.user['role_name']}）").encode("utf-8"), "text/html; charset=utf-8", f"finpulse_ai_self_assessment_{now()[:10]}.html")
 
 
 # ---------------------------------------------------------------- 帳號與登入
@@ -1018,6 +1038,7 @@ def main():
     ap.add_argument("--reset", action="store_true", help="清空並載入初始示意資料")
     ap.add_argument("--simulate", type=int, default=0, help="啟動時產生 N 則模擬流量")
     ap.add_argument("--open", action="store_true", help="啟動後自動開啟瀏覽器")
+    ap.add_argument("--reset-admin", action="store_true", help="替系統管理員產生一組臨時密碼後結束（忘記管理員密碼時用）")
     a = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):  # Windows 主控台不是 UTF-8 時避免印中文出錯
         try:
@@ -1025,6 +1046,13 @@ def main():
         except (AttributeError, ValueError):
             pass
     make_store(a.db, a.reset)
+    boot = accounts.bootstrap(STORE, STORE.snapshot(), force=a.reset_admin)
+    if boot:
+        print(f"\n  系統管理員帳號：{boot[0]}\n  臨時密碼：{boot[1]}\n  （只顯示這一次；登入後系統會要求立刻改掉）\n", flush=True)
+    if a.reset_admin:
+        if not boot:
+            print("找不到啟用中的系統管理員帳號。", flush=True)
+        return
     if a.simulate:
         metrics.simulate(STORE, a.simulate)
         if AUTOLEARN:

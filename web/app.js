@@ -117,6 +117,7 @@ function renderFront() {
   <div class="ph">
     <div class="hd">${staff ? '行員助理' : '永豐 App'}<span>示意</span></div>
     ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}<span class="tag m">${esc(top.rule)}</span></div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}</div></div>`}
+    <div class="aidisc">${esc((S.boot.channels.find(x => x.id === S.chan) || {}).disclosure || (staff ? '以下是 AI 產生的建議，對客戶說明前請以系統資料為準。' : '我是 AI 助理，回覆由 AI 產生，僅供參考。隨時可以輸入「轉真人」由客服專員為您服務。'))}</div>
     <div class="ms" id="ms">${msgs || `<div class="empty">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
     <div class="chips">${c.samples.map(q => `<button data-q="${esc(q)}" onclick="send(this.dataset.q)">${esc(q)}</button>`).join('')}${staff ? '<button data-q="最近日圓走勢怎麼樣？" onclick="send(this.dataset.q)">最近日圓走勢怎麼樣？</button>' : ''}</div>
     <div class="inp"><input id="q" type="text" placeholder="輸入問題，例如：下週去東京刷哪張卡？" onkeydown="if(event.key==='Enter')send()"><button class="b g" onclick="send()">送出</button></div>
@@ -152,7 +153,7 @@ function genHtml(u) {
 const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'],
   ['語意層', 'sem', '詞庫・本體・字典'], ['語意層', 'graph', '知識圖譜'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
-  ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '帳號與權限'], ['治理', 'audit', '稽核紀錄'],
+  ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '帳號與權限'], ['治理', 'comply', '合規對照'], ['治理', 'audit', '稽核紀錄'],
   ['品質', 'evals', '評測題庫'], ['品質', 'logs', '對話與追蹤']];
 // ---------- 知識圖譜：力導向版面（節點互斥、關係像彈簧拉近），以及拖曳、縮放、平移
 const KGR = {customer: 32, card: 28, campaign: 27, offer: 24, tier: 23, segment: 23, region: 22, category: 22, note: 25};
@@ -843,6 +844,35 @@ const P = {
     return head('帳號與權限', '誰可以登入、誰可以改什麼、誰可以核准什麼。帳號異動與政策調整都走覆核，並留下稽核紀錄', tab === 'acc' ? `<span class="mut sm">變更風險 ${riskTag('高')}</span><button class="b g" onclick="A.sel('users','__new')">＋ 新增帳號</button>` : '') + top + seg + body;
   },
 
+  async comply() {
+    const d = await api('GET', '/api/compliance'), tab = S.tab.cmp || 'ai', cls = {'已具備': 'ok', '部分具備': 'g', '導入時補齊': 'bad', '機構層級': 'n'};
+    const kpis = `<div class="grid" style="grid-template-columns:repeat(4,1fr)">${Object.entries(d.tally).map(([k, v]) => `<div class="card kpi"><b>${v}</b><span><span class="tag ${cls[k]}">${k}</span></span><i>${esc(d.status_note[k])}</i></div>`).join('')}</div>`;
+    const seg = `<div class="seg2" style="max-width:640px;margin-bottom:10px">${[['ai', 'AI 指引六大原則'], ['agent', '代理 AI 諮詢文件'], ['card', '應用場景登錄卡']].map(([k, v]) => `<button class="${tab === k ? 'on' : ''}" onclick="A.tabs('cmp','${k}')">${v}</button>`).join('')}</div>`;
+    let body;
+    if (tab === 'card') {
+      const lv = d.levels, bar = x => `<div class="cmpd"><span>${esc(x.name)}</span><div class="cmpb">${[1, 2, 3, 4].map(i => `<i class="${i <= x.level ? 'on' : ''}"></i>`).join('')}</div><em>第 ${x.level} 級｜${esc(x.why)}</em></div>`;
+      const kv = rows => `<table class="kgp">${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('')}</table>`;
+      body = d.scenarios.map(c => `<div class="card dt cmpc" id="cmp_${c.id}"><div class="h2">${esc(c.name)}<span class="cmplv l${c.risk.level}">${esc(c.risk.name)}</span><small>${esc(c.status)}・身分 ${esc(c.identity || '未設定')}・提示詞第 ${c.prompt_version || '—'} 版</small><span class="r"><button class="b l s" onclick="S.sel.agents='${c.id}';A.open('agents')">開啟設定</button></span></div>
+        ${c.missing.length ? `<div class="note r">登錄卡還缺：${esc(c.missing.join('、'))}</div>` : ''}
+        <div class="grid" style="grid-template-columns:1fr 1fr">
+          <div><div class="cmph">業務目的</div><div class="cmpt">${esc(c.purpose)}</div>
+            <div class="cmph">風險分級<small>三個面向取最高</small></div>${c.risk.dims.map(bar).join('')}
+            <div class="cmph">責任分工</div>${kv(c.duties)}
+            <div class="cmph">輸出去向</div><table class="kgp">${c.outputs.map(o => `<tr><td>${esc(o.name)}${o.external ? ' <span class="tag g">對外</span>' : ''}</td><td>${esc(o.audience)}${o.status ? '・' + esc(o.status) : ''}${o.disclosure ? `<div class="mut sm">開場揭露：${esc(o.disclosure)}</div>` : ''}</td></tr>`).join('')}</table></div>
+          <div><div class="cmph">可取用資料與工具<small>${c.tools.length} 個，只能透過閘道呼叫</small></div><table class="kgp">${c.data.map(x => `<tr><td>${esc(x.tool)}</td><td>${esc(x.source)}・<span class="${x.level >= 3 ? 'cmps' : 'mut'}">${esc(x.class)}</span>・${esc(x.permission)}</td></tr>`).join('') || '<tr><td colspan="2" class="mut">沒有工具</td></tr>'}</table>
+            <div class="cmph">可執行動作</div><div class="cmpt">${c.actions.read_only ? '<span class="tag ok">唯讀</span> ' : '<span class="tag bad">可寫入</span> '}${esc(c.actions.text)}</div>
+            <div class="cmph">異常處置、停用與追溯</div>${kv(c.abnormal)}
+            <div class="cmph">依風險配置的控管</div>${kv(c.controls)}</div>
+        </div></div>`).join('')
+        + `<div class="card dt"><div class="h2">分級對照<small>平台自訂；導入時換成行內核定的標準</small></div><table><tr><th>級別</th><th>資料敏感度</th><th>動作影響</th><th>能力邊界</th></tr>${[1, 2, 3, 4].map(i => `<tr><td><span class="cmplv l${i}">${esc(lv.name[i])}</span></td><td>${esc(lv.data[i])}</td><td>${esc(lv.action[i])}</td><td>${esc(lv.scope[i])}</td></tr>`).join('')}</table></div>`;
+    } else {
+      const src = d.sources.find(x => x.id === tab), rows = d.items.filter(x => x.source === tab);
+      body = `<div class="card"><div class="dt"><div class="h2">${esc(src.by)}《${esc(src.name)}》<small>${esc(src.note)}</small></div></div><table class="cmp"><tr><th>出處</th><th>要求（摘要）</th><th>平台怎麼做</th><th>狀態</th><th>現況舉證</th><th>缺口與待辦</th></tr>${rows.map(r => `<tr><td class="sm"><b>${esc(r.ref)}</b></td><td>${esc(r.ask)}</td><td class="sm">${esc(r.how)}${r.page ? ` <a class="lk" onclick="A.open('${r.page}')">去看 ›</a>` : ''}</td><td><span class="tag ${cls[r.status]}">${r.status}</span></td><td class="sm">${esc(r.proof)}</td><td class="sm mut">${esc(r.gap)}</td></tr>`).join('')}</table></div>`;
+    }
+    return head('合規對照', '把平台的控制項對到主管機關的要求，逐項用「現在系統裡的實際狀況」舉證。給法遵、資安、稽核的自評底稿', `<span class="mut sm">${d.at.slice(5, 16)} 產生</span><button class="b g" onclick="A.cmpReport()">下載自評報告</button>`)
+      + `<div class="note">${esc(d.disclaimer)}</div>` + kpis + seg + body;
+  },
+
   async audit() {
     const q = S.tab.aud || {}, qs = Object.entries(q).filter(([, v]) => v).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
     const r = await api('GET', '/api/audit' + (qs ? '?' + qs : '')), items = r.items, v = S.tab.audV;
@@ -937,6 +967,8 @@ const A = {
   auditQ(k, v) { S.tab.aud = Object.assign({}, S.tab.aud, {[k]: v}); guard(renderBack); },
   async auditExport(qs) { await guard(async () => { const r = await fetch('/api/audit/export' + (qs ? '?' + qs : ''), {headers: {'X-User': S.uid, 'X-FP-Request': '1'}}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '匯出失敗');
     const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get('Content-Disposition') || '').replace(/.*filename="([^"]+)".*/, '$1') || 'audit.csv'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('✓ 已匯出；這次匯出也記在稽核紀錄'); await renderBack(); }); },
+  async cmpReport() { await guard(async () => { const r = await fetch('/api/compliance/report', {headers: {'X-User': S.uid, 'X-FP-Request': '1'}}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '下載失敗');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get('Content-Disposition') || '').replace(/.*filename="([^"]+)".*/, '$1') || 'report.html'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('✓ 已下載；用瀏覽器開啟後可列印或另存 PDF'); }); },
   async auditVerify() { await guard(async () => { S.tab.audV = await api('GET', '/api/audit/verify'); S.tab.audV.at = new Date().toLocaleTimeString('zh-TW', {hour12: false}); toast(S.tab.audV.ok ? '✓ 稽核紀錄完整，沒有被改動' : '✗ 稽核紀錄不完整', S.tab.audV.ok ? '' : 'r'); await renderBack(); }); },
   cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; if (/^S?\d{1,7}$/.test(id)) id = 'S' + id.replace('S', '').padStart(7, '0');  // 「42」「S42」都當成 S0000042
     const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
