@@ -319,7 +319,7 @@ class LoginApiTest(unittest.TestCase):
             self.assertEqual(self.call(b, "POST", "/api/accounts/u_mgr/temp", {})[0], 403)  # 不是管理員
             # 帳號清單：管理員看全部，一般同仁只看自己；回應裡沒有任何密碼資料
             code, lst, _ = self.call(a, "GET", "/api/accounts")
-            self.assertEqual(len(lst["items"]), 6)
+            self.assertEqual(len(lst["items"]), 7)
             self.assertEqual({i["id"] for i in self.call(b, "GET", "/api/accounts")[1]["items"]}, {"u_pm"})
             self.assertNotIn("hash", json.dumps(lst))
             # 查看客戶資料留軌跡；稽核可驗證、可匯出
@@ -347,6 +347,60 @@ class LoginApiTest(unittest.TestCase):
             code, r, _ = self.call(a, "POST", "/api/security/mode", {"mode": "demo"})
         self.assertEqual((code, r["mode"]), (200, "demo"))
         self.assertEqual(self.call(anon, "GET", "/api/bootstrap", user="u_mgr")[1]["user"]["id"], "u_mgr")
+
+
+class FrontOnlyTest(LoginApiTest):
+    """試用同仁：只能用對話體驗。分流要由伺服器把關，不能只靠畫面把按鈕藏起來。"""
+
+    def test_full_login_flow(self):
+        pass  # 這個類別只借用上面的 call／client
+
+    def test_tester_can_chat_but_cannot_reach_admin_side(self):
+        t = self.client()
+        code, boot, _ = self.call(t, "GET", "/api/bootstrap", user="u_test")
+        self.assertEqual((code, boot["user"]["front_only"], boot["policies"]), (200, True, []))
+        code, r, _ = self.call(t, "POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？", "channel": "staff"}, user="u_test")
+        self.assertEqual(code, 200)
+        self.assertIn("18,450", json.dumps(r["reply"], ensure_ascii=False))
+        self.assertFalse({"trace", "spans"} & set(r))  # 不給執行軌跡
+        self.assertEqual(self.call(t, "POST", "/api/events", {"conv_id": r["conv_id"], "type": "feedback", "data": {"value": "up"}}, user="u_test")[0], 200)
+        self.assertEqual(self.call(t, "GET", "/api/home?customer=C001&channel=staff", user="u_test")[0], 200)
+        for method, path in (("GET", "/api/cfg/agents"), ("GET", "/api/audit"), ("GET", "/api/conversations"), ("GET", "/api/accounts"), ("GET", "/api/package/export"),
+                             ("PUT", "/api/cfg/campaigns/K1"), ("POST", "/api/simulate"), ("POST", "/api/reset"), ("GET", "/api/compliance")):
+            self.assertEqual(self.call(t, method, path, {} if method != "GET" else None, user="u_test")[0], 403, path)
+        self.assertIn("trace", self.call(t, "POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？"}, user="u_pm")[1])  # 維護者照舊看得到
+        with urllib.request.urlopen(self.base + "/admin") as r:  # /admin 與 / 是同一份程式，分流靠登入後的角色
+            self.assertIn("FinPulse", r.read().decode("utf-8"))
+
+    def test_batch_tester_accounts_are_immediate_but_cannot_be_promoted_without_review(self):
+        a, b = self.client(), self.client()
+        accounts._ip_fails.clear()
+        rows = [{"id": "e10234", "name": "王小明", "dept": "客服中心"}, {"id": "e10567", "name": "李小華"}]
+        self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": rows}, user="u_pm")[0], 403)
+        self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": [{"id": "x y", "name": "壞"}]}, user="u_admin")[0], 422)
+        code, r, _ = self.call(a, "POST", "/api/accounts/batch", {"rows": rows}, user="u_admin")
+        self.assertEqual((code, [u["id"] for u in r["items"]]), (200, ["e10234", "e10567"]))
+        self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": rows}, user="u_admin")[0], 422)  # 重複
+        st = server.STORE
+        self.assertEqual(st.snapshot()["users"]["e10234"]["role"], "tester")
+        self.assertNotIn(r["items"][0]["password"], json.dumps(st.q("SELECT * FROM audit"), ensure_ascii=False))
+        admin = governance.user_of(st, "u_admin")
+        up = governance.submit(st, admin, "users", "e10234", dict(st.snapshot()["users"]["e10234"], role="pm"))
+        self.assertEqual((up["risk"], up["status"]), ("高", "待覆核"))  # 升級成維護者要風控法遵核准
+        off = governance.submit(st, admin, "users", "e10567", dict(st.snapshot()["users"]["e10567"], enabled=False))
+        self.assertEqual(off["status"], "已生效")  # 停用試用帳號不必覆核
+        # 帳號密碼登入：試用同仁用臨時密碼登入、改密碼之後只看得到自己
+        self.call(a, "POST", "/api/security/mode", {"mode": "accounts", "password": GOOD}, user="u_admin")
+        try:
+            pw = r["items"][0]["password"]
+            self.assertEqual(self.call(b, "POST", "/api/auth/login", {"user": "e10234", "password": pw})[0], 200)
+            self.assertEqual(self.call(b, "POST", "/api/auth/password", {"old": pw, "new": "Harbor-Lantern-88"})[0], 200)
+            code, boot, _ = self.call(b, "GET", "/api/bootstrap")
+            self.assertEqual((boot["user"]["id"], [u["id"] for u in boot["users"]]), ("e10234", ["e10234"]))
+            self.assertEqual(self.call(b, "GET", "/api/cfg/agents")[0], 403)
+            self.assertEqual(self.call(b, "POST", "/api/auth/login", {"user": "e10567", "password": r["items"][1]["password"]})[0], 401)  # 已停用
+        finally:
+            self.call(a, "POST", "/api/security/mode", {"mode": "demo"})
 
 
 class ApiGatewayTest(unittest.TestCase):

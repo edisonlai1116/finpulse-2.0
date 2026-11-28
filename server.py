@@ -29,7 +29,9 @@ STORE = None
 VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記憶體資料庫不寫檔
 GATE = auth.Gate()
 ROUTES = []
-QUIET = ("/api/population",)  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+QUIET = ("/api/population",)
+# 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
+FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
 
 def route(method, pattern):
@@ -70,7 +72,8 @@ def bootstrap(req):
     for c in sorted(bank.customers(), key=lambda c: c["id"]):  # 固定順序：示意客戶被調整過（文件重寫）也不會換位置
         f = reco.features(cfg, bank, c["id"])
         customers.append({"id": c["id"], "name": c["name"], "age": c["age"], "samples": c["samples"], "segment": f["segment"], "personas": f["personas"]})
-    return {"user": req.user, "users": [governance.user_of(STORE, u) for u in cfg["users"]], "policies": list(cfg["policies"].values()),
+    front = req.user.get("front_only")
+    return {"user": req.user, "users": [req.user] if front and req.auth_mode != "demo" else [governance.user_of(STORE, u) for u in cfg["users"]], "policies": [] if front else list(cfg["policies"].values()),
             "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers,
             "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"],
             "auth": {"mode": req.auth_mode, "mode_name": accounts.MODES[req.auth_mode], "pinned": bool(accounts.pinned()), "must_change": req.must_change}}
@@ -103,12 +106,6 @@ def versions(req, coll, doc_id):
 @route("POST", "/api/rollback")
 def rollback(req):
     return _to_vault(governance.rollback(STORE, req.user, req.body["coll"], req.body["id"], req.body["version"]))
-
-
-@route("GET", "/api/export")
-def export(req):
-    cfg = STORE.snapshot()
-    return {k: list(v.values()) for k, v in cfg.items() if k != "mock_customers"}
 
 
 @route("GET", "/api/tools")
@@ -414,6 +411,34 @@ def accounts_act(req, uid, act):
     return {"ok": True}
 
 
+@route("POST", "/api/accounts/batch")
+def accounts_batch(req):
+    """一次建立多個試用帳號並發臨時密碼（只限「只能用對話體驗」的角色）。密碼只在這次回應出現。"""
+    admin_only(req)
+    cfg = STORE.snapshot()
+    role = next((r for r in cfg["roles"].values() if r.get("front_only")), None)
+    rows = req.body.get("rows") or []
+    if not role:
+        raise Http(400, "這個環境沒有試用角色")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
+        raise Http(400, "一次請新增 1～200 個帳號")
+    seen, clean = set(cfg["users"]), []
+    for r in rows:
+        uid, name = str(r.get("id") or "").strip(), str(r.get("name") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{2,32}", uid) or not name:
+            raise Http(422, f"「{uid or '（空白）'}」格式不對：帳號要是 2～32 個英數字，而且要有姓名")
+        if uid in seen:
+            raise Http(422, f"帳號 {uid} 已經存在或重複了")
+        seen.add(uid)
+        clean.append({"id": uid, "name": name[:20], "role": role["id"], "dept": str(r.get("dept") or "").strip()[:30], "enabled": True})
+    out = []
+    for u in clean:
+        governance.submit(STORE, req.user, "users", u["id"], u, note="批次新增試用帳號")
+        out.append({"id": u["id"], "name": u["name"], "dept": u["dept"], "password": accounts.issue_temp(STORE, STORE.snapshot(), u["id"])})
+    STORE.audit(req.user, "批次新增試用帳號", f"{len(out)} 個", "、".join(u["id"] for u in clean)[:300] + "・已發臨時密碼，首次登入須變更")
+    return {"items": out, "role": role["name"]}
+
+
 @route("POST", "/api/security/mode")
 def security_mode(req):
     admin_only(req)
@@ -448,6 +473,8 @@ def chat(req):
     res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True)
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
+    if req.user.get("front_only"):  # 試用同仁只拿回覆，不給執行軌跡與內部欄位
+        res = {k: v for k, v in res.items() if k not in ("trace", "spans")}
     return res
 
 
@@ -1026,6 +1053,8 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if not GATE.enabled:
             return False
+        if accounts.mode(STORE) != "demo" and not path.startswith(("/download/", "/login", "/api/login", "/api/logout")):
+            return False  # 已改成每人一組帳號：由帳號登入把關，不必再輸入整站共用的存取密碼
         if path == "/api/login" and method == "POST":
             n = int(self.headers.get("Content-Length") or 0)
             try:
@@ -1058,7 +1087,7 @@ class Handler(BaseHTTPRequestHandler):
     def _static(self, path):
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
-        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        rel = "index.html" if path in ("/", "", "/admin", "/admin/") else path.lstrip("/")  # /＝對話體驗；/admin＝管理平台（同一份程式，登入後依角色分流）
         full = os.path.normpath(os.path.join(WEB, rel))
         if not full.startswith(WEB) or not os.path.isfile(full):
             return self._send(404, {"error": "找不到頁面"})
@@ -1117,6 +1146,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(401, {"error": "請先登入" if self.auth_mode == "accounts" else "單一登入沒有帶入可辨識的員工代號，請洽系統管理員", "auth": self.auth_mode})
                 if self.must_change:
                     return self._send(403, {"error": "請先變更密碼", "must_change": True})
+                if self.user.get("front_only") and not any(method == m and (u.path == p or (p.endswith("/") and u.path.startswith(p))) for m, p in FRONT_API):
+                    return self._send(403, {"error": "試用帳號只能使用對話體驗"})
                 if self.user.get("readonly") and method != "GET":
                     return self._send(403, {"error": f"{self.user['role_name']}只能檢視，不能執行這個動作"})
             for m, pat, fn in ROUTES:

@@ -49,7 +49,12 @@ async def main():
         await pg.wait_for_selector(".navsel")
         assert await pg.is_visible(".navsel") and not await pg.is_visible("#nav button >> nth=0")
         for name in PAGES:
-            await pg.select_option(".navsel", name)
+            if name == "report":  # 成效報告併在「總覽與監控」裡，從上方的分頁進去
+                await pg.select_option(".navsel", "dash")
+                await pg.wait_for_timeout(500)
+                await pg.tap(".opsseg button >> nth=1")
+            else:
+                await pg.select_option(".navsel", name)
             await pg.wait_for_timeout(700)
             assert await pg.locator("#main h1").count() == 1, name
             await no_sideways(name)

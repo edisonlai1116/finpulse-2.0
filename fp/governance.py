@@ -32,7 +32,7 @@ def user_of(store, uid, strict=False):
         u = next(iter(cfg["users"].values()))
     r = cfg["roles"][u["role"]]
     return {"id": u["id"], "name": u["name"], "role": r["id"], "role_name": r["name"], "approve": r.get("approve", []), "review": bool(r.get("review")),
-            "admin": bool(r.get("admin")), "readonly": bool(r.get("readonly")), "dept": u.get("dept", ""), "enabled": u.get("enabled", True)}
+            "admin": bool(r.get("admin")), "readonly": bool(r.get("readonly")), "front_only": bool(r.get("front_only")), "dept": u.get("dept", ""), "enabled": u.get("enabled", True)}
 
 
 def editors_of(pol, coll, doc_id):
@@ -56,6 +56,10 @@ def risk_of(cfg, coll, before, after):
         risk = "低"
     if coll == "settings" and doc.get("id") in ("governance", "security"):
         risk = "高"
+    if coll == "users":  # 只能用對話體驗的試用帳號，新增、停用不必覆核；一旦牽涉到其他角色（含把試用帳號升級）仍是高風險
+        fo = lambda d: d is None or bool(cfg["roles"].get(d.get("role"), {}).get("front_only"))
+        if fo(before) and fo(after):
+            risk = "低"
     return risk
 
 

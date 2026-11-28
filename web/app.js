@@ -24,6 +24,9 @@ async function need(...colls) { await Promise.all(colls.map(async c => { D[c] = 
 const byId = (coll, id) => (D[coll] || []).find(x => x.id === id);
 const skillNames = s => (s || '').split('、').filter(Boolean).map(i => byId('skills', i)?.name || i).join('、');
 const me = () => S.boot.user || S.boot.users.find(u => u.id === S.uid);
+const frontOnly = () => !!(S.boot && S.boot.user && S.boot.user.front_only);
+/* 兩個入口：/ 是對話體驗，/admin 是管理平台。同一份程式，登入後依角色分流；試用帳號進不了 /admin（伺服器也會擋） */
+const setPath = () => { const want = S.view === 'back' ? '/admin' : '/'; if (location.pathname !== want) history.replaceState(null, '', want + location.hash); };
 const demoMode = () => !S.boot || !S.boot.auth || S.boot.auth.mode === 'demo';
 /* ---- 登入畫面（帳號密碼模式才會出現）---- */
 function authWall(kind, msg) {
@@ -48,7 +51,10 @@ function topBar() {
   $('whoName').innerHTML = demo ? '' : `<b>${esc(u.name)}</b>｜${esc(u.role_name)}`;
   if (demo) { $('user').innerHTML = S.boot.users.filter(x => x.enabled !== false).map(x => `<option value="${x.id}">${esc(x.name)}｜${esc(x.role_name)}</option>`).join(''); $('user').value = S.uid; }
   else S.uid = u.id;
-  document.querySelector('.top .tbtn.g').style.display = demo ? '' : 'none';
+  const fo = frontOnly(); document.body.classList.toggle('fo', fo);
+  document.querySelector('.top .tabs').style.display = $('llmchip').style.display = fo ? 'none' : '';
+  if (fo) { S.view = 'front'; S.trace = null; $('drawer').classList.remove('on'); if ($('demobar')) $('demobar').className = ''; setPath(); }
+  document.querySelector('.top .tbtn.g').style.display = demo && !fo ? '' : 'none';
   document.querySelector('.top .env').textContent = demo ? 'PoC・只使用模擬資料' : 'PoC・模擬資料・' + S.boot.auth.mode_name;
 }
 async function dl(path, fallback) { const r = await fetch(path, {headers: {'X-User': S.uid, 'X-FP-Request': '1'}}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '下載失敗');
@@ -79,7 +85,7 @@ async function send(t) {
   S.busy = true; S.msgs.push({u: t}); renderFront();
   await guard(async () => {
     const r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid});
-    S.sid = r.session_id; S.msgs.push({a: r}); S.trace = r;
+    S.sid = r.session_id; S.msgs.push({a: r}); S.trace = r.trace ? r : null;
   });
   S.busy = false; renderFront();
 }
@@ -152,11 +158,18 @@ function genHtml(u) {
 }
 
 /* ============================== 後台：共用 ============================== */
-const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'report', '成效報告'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'], ['Agent', 'api', '對外 API'],
+/* 導覽：日常會用到的放前面；「系統管理」那一組是給資訊、資安、法遵、稽核的，預設收合，免得業務同仁一進來看到二十幾頁。 */
+const SYS = '系統管理';
+const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'],
   ['語意層', 'sem', '詞庫・本體・字典'], ['語意層', 'graph', '知識圖譜'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
-  ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
-  ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '帳號與權限'], ['治理', 'comply', '合規對照'], ['治理', 'migrate', '環境搬遷'], ['治理', 'audit', '稽核紀錄'],
-  ['品質', 'evals', '評測題庫'], ['品質', 'logs', '對話與追蹤']];
+  ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'], ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'],
+  ['品質', 'evals', '評測題庫'], ['品質', 'logs', '對話與追蹤'],
+  [SYS, 'arch', '系統架構'], [SYS, 'tools', '工具'], [SYS, 'models', '模型'], [SYS, 'api', '對外 API'], [SYS, 'roles', '帳號與權限'], [SYS, 'audit', '稽核紀錄'], [SYS, 'comply', '合規對照'], [SYS, 'migrate', '環境搬遷']];
+const NAVOF = {report: 'dash'};  // 沒有自己導覽項目的頁面，亮哪一項
+const OPS = on => `<div class="seg2 opsseg">${[['dash', '即時監控'], ['report', '成效報告']].map(([k, v]) => `<button class="${on === k ? 'on' : ''}" onclick="A.open('${k}')">${v}</button>`).join('')}</div>`;
+const navOn = id => (NAVOF[S.page] || S.page) === id;
+const sysOpen = () => S.navSys === undefined ? (NAV.some(n => n[0] === SYS && navOn(n[1])) || ['admin', 'risk', 'auditor'].includes(me().role)) : S.navSys;
+
 // ---------- 知識圖譜：力導向版面（節點互斥、關係像彈簧拉近），以及拖曳、縮放、平移
 const KGR = {customer: 32, card: 28, campaign: 27, offer: 24, tier: 23, segment: 23, region: 22, category: 22, note: 25};
 function kgLayout(nodes, edges, W, H) {
@@ -209,7 +222,7 @@ async function renderBack() {
   const badge = {learn: m.learn_pending, review: m.pending_changes, replies: m.pending_reviews, sem: m.unmatched, kb: m.kb_gaps};
   let g = '';
   const groups = [...new Set(NAV.map(n => n[0]))];
-  $('nav').innerHTML = `<select class="navsel" aria-label="選擇頁面" onchange="A.open(this.value)">${groups.map(gp => `<optgroup label="${gp}">${NAV.filter(n => n[0] === gp).map(n => `<option value="${n[1]}"${S.page === n[1] ? ' selected' : ''}>${n[2]}${badge[n[1]] ? '（' + badge[n[1]] + '）' : ''}</option>`).join('')}</optgroup>`).join('')}</select>` + NAV.map(n => (n[0] !== g ? `<div class="gp">${g = n[0]}</div>` : '') + `<button class="${S.page === n[1] ? 'on' : ''}" onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`).join('');
+  $('nav').innerHTML = `<select class="navsel" aria-label="選擇頁面" onchange="A.open(this.value)">${groups.map(gp => `<optgroup label="${gp}">${NAV.filter(n => n[0] === gp).map(n => `<option value="${n[1]}"${navOn(n[1]) ? ' selected' : ''}>${n[2]}${badge[n[1]] ? '（' + badge[n[1]] + '）' : ''}</option>`).join('')}</optgroup>`).join('')}</select>` + NAV.map(n => (n[0] !== g ? ((g = n[0]) === SYS ? `<div class="gp tg" id="navsys" onclick="A.navSys()" title="帳號、稽核、合規、模型、對外 API 等系統管理頁">${g}<em>${sysOpen() ? '收合 ▾' : '展開 ▸'}</em></div>` : `<div class="gp">${g}</div>`) : '') + (n[0] === SYS && !sysOpen() ? '' : `<button class="${navOn(n[1]) ? 'on' : ''}" onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`)).join('');
   let html;
   try { html = await P[S.page](); } catch (e) { html = `<div class="note r">${esc(e.message)}</div>`; }
   if (seq === renderSeq) $('main').innerHTML = html;
@@ -311,7 +324,7 @@ function demoBar(title, text, btn, fn, i, bad) { let b = $('demobar'); if (!b) {
   demoBar.fn = fn; const more = i != null;
   b.className = 'on' + (bad ? ' bad' : ''); b.innerHTML = `<div class="dbt"><b>示範 ${esc(title)}</b><span>${esc(text)}</span></div><div class="dbb">${btn ? `<button class="b g" onclick="A.demoNext()">${esc(btn)}</button>` : ''}${more && i + 1 < DEMOS.length ? `<button class="b l" onclick="A.demo(${i + 1})">下一段 ▶</button>` : ''}${more ? `<button class="b l" onclick="A.guide()">腳本</button><button class="b l" onclick="$('demobar').className=''">✕</button>` : ''}</div>`; }
 const say = t => { const s = document.querySelector('#demobar .dbt span'); if (s) s.textContent = t; };
-async function asUser(uid) { if (S.uid !== uid) { S.uid = uid; $('user').value = uid; S.boot = await api('GET', '/api/bootstrap'); } }
+async function asUser(uid) { if (S.uid !== uid) { S.uid = uid; $('user').value = uid; S.boot = await api('GET', '/api/bootstrap'); topBar(); } }
 async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.chan = 'cust'; S.sid = null; S.msgs = []; S.trace = null; S.view = 'front'; await render(); await wait(500); }
 async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
 async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); if (S.msgs.length && !S.msgs[S.msgs.length - 1].a) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
@@ -399,7 +412,7 @@ const P = {
   },
   async dash() {
     const m = D.metrics, ev = m.last_eval;
-    return head('總覽與監控', '營運指標全部由對話、事件與覆核紀錄即時算出', `${demoMode() ? '<button class="b l" onclick="A.simulate()">產生 60 則模擬流量</button>' : ''}<button class="b l" onclick="A.exportCfg()">匯出設定（JSON）</button><button class="b l" onclick="A.pkg()">下載公司電腦版</button>`)
+    return OPS('dash') + head('總覽與監控', '營運指標全部由對話、事件與覆核紀錄即時算出', `${demoMode() ? '<button class="b l" onclick="A.simulate()">產生 60 則模擬流量</button>' : ''}<button class="b l" onclick="A.pkg()">下載公司電腦版</button>`)
       + `<div class="grid" style="grid-template-columns:repeat(6,1fr)">
         <div class="card kpi"><b>${m.conversations}</b><span>對話數</span><i>${m.simulated ? '其中模擬 ' + m.simulated : ''}</i></div>
         <div class="card kpi"><b>${m.answer_rate}%</b><span>答得出來</span><i>未命中 ${m.fallback_rate}%</i></div>
@@ -843,6 +856,9 @@ const P = {
     } else body = `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">角色</div></div><table><tr><th>角色</th><th>職責</th><th>可核准</th><th>審核回覆</th><th>使用者</th></tr>${D.roles.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="mut sm">${esc(r.desc)}</td><td>${(r.approve || []).map(riskTag).join(' ') || '<span class="mut">—</span>'}</td><td>${r.review ? '<span class="tag ok">可</span>' : '<span class="mut">—</span>'}</td><td>${D.users.filter(u => u.role === r.id).map(u => esc(u.name)).join('、')}</td></tr>`).join('')}</table></div>
       <div class="card"><div class="dt"><div class="h2">各類設定的變更政策</div></div><table><tr><th>設定</th><th>變更風險</th><th>誰可以改</th><th>誰核准</th></tr>${D.policies.map(p => `<tr><td><b>${esc(p.name)}</b></td><td>${riskTag(p.risk)}</td><td>${p.editors.map(e => esc(byId('roles', e)?.name || e)).join('、')}</td><td class="mut">${p.risk === '低' ? '自動生效，留紀錄' : p.risk === '中' ? '主管' : '風控法遵'}</td></tr>`).join('')}</table></div></div>
       <div class="card"><div class="dt"><div class="h2">通路<small>Agent 上架時要指定開放哪些通路</small></div></div><table><tr><th>通路</th><th>對象</th><th>狀態</th><th>顯示客戶重點</th></tr>${D.channels.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.audience)}</td><td>${esc(c.status)}</td><td>${c.show_insight ? '是' : '否'}</td></tr>`).join('')}</table></div>`;
+    if (tab === 'acc' && admin) body += `<div class="card dt" id="batchcard"><div class="h2">批次新增試用帳號<small>「試用同仁」只能用對話體驗，進不了管理平台；新增後立即生效並發臨時密碼</small></div>
+      ${S.tab.batchOut ? `<div class="note">以下臨時密碼只顯示這一次，請複製後分別交給本人；第一次登入時系統會要求改掉。</div><table id="batchout"><tr><th>帳號</th><th>姓名</th><th>單位</th><th>臨時密碼</th></tr>${S.tab.batchOut.map(u => `<tr><td><b>${esc(u.id)}</b></td><td>${esc(u.name)}</td><td>${esc(u.dept)}</td><td class="mono">${esc(u.password)}</td></tr>`).join('')}</table><div class="syn"><button class="b l" onclick="S.tab.batchOut=null;A.accTab('acc')">我已經複製好了，關閉</button></div>`
+        : `<textarea id="batchrows" rows="4" placeholder="一行一位：帳號,姓名,單位（單位可省略）&#10;例如：&#10;e10234,王小明,客服中心&#10;e10567,李小華,信義分行"></textarea><div class="syn"><button class="b" onclick="A.batchUsers()">建立帳號並產生臨時密碼</button><span class="mut sm">一次最多 200 位${real ? '' : '；目前是示範模式，切換為帳號密碼登入後這些帳號才用得到'}</span></div>`}</div>`;
     return head('帳號與權限', '誰可以登入、誰可以改什麼、誰可以核准什麼。帳號異動與政策調整都走覆核，並留下稽核紀錄', tab === 'acc' ? `<span class="mut sm">變更風險 ${riskTag('高')}</span><button class="b g" onclick="A.sel('users','__new')">＋ 新增帳號</button>` : '') + top + seg + body;
   },
 
@@ -850,7 +866,7 @@ const P = {
     await need('settings');
     const scope = S.tab.rpScope || 'all', d = await api('GET', '/api/report?scope=' + scope), u = d.usage, cls = {'達標': 'ok', '未達標': 'bad', '樣本不足': 'g', '尚無資料': 'b'};
     const fmt = c => c.value == null ? '—' : c.value.toLocaleString('en-US') + (c.unit === '%' ? '%' : ''), canEdit = me().role === 'data', mx = Math.max(1, ...d.by_day.map(x => x.n));
-    return head('成效報告', 'PoC 要回答三件事：有沒有用、穩不穩、花多少。門檻先訂好，數字由對話紀錄算出來', `<button class="b l" onclick="A.rpExport('csv')">匯出 CSV</button><button class="b g" onclick="A.rpExport('html')">下載報告</button>`)
+    return OPS('report') + head('成效報告', 'PoC 要回答三件事：有沒有用、穩不穩、花多少。門檻先訂好，數字由對話紀錄算出來', `<button class="b l" onclick="A.rpExport('csv')">匯出 CSV</button><button class="b g" onclick="A.rpExport('html')">下載報告</button>`)
       + `<div class="seg2" style="max-width:480px;margin-bottom:10px">${Object.entries(d.scopes).map(([k, v]) => `<button class="${scope === k ? 'on' : ''}" onclick="A.tabs('rpScope','${k}')">${v}</button>`).join('')}</div>`
       + (d.caveat ? `<div class="note" id="rpcav">${esc(d.caveat)}</div>` : '')
       + `<div class="mut sm" style="margin:4px 0 8px">${d.n.toLocaleString('en-US')} 則對話（實際 ${d.real}、模擬 ${d.simulated}）${d.period.length ? '・' + d.period.join(' ～ ') : ''}・少於 ${d.min_sample} 則不判定達標與否</div>
@@ -1001,11 +1017,12 @@ function agentRead() {
   return o;
 }
 const A = {
-  view(v) { S.view = v; $('drawer').classList.remove('on'); guard(render); },
-  open(p) { S.page = p; S.view = 'back'; $('drawer').classList.remove('on'); guard(render); },
-  user(id) { S.uid = id; guard(async () => { S.boot = await api('GET', '/api/bootstrap'); await render(); }); },
+  navSys() { S.navSys = !sysOpen(); guard(renderBack); },
+  view(v) { if (v === 'back' && frontOnly()) { toast('試用帳號只能使用對話體驗', 'w'); v = 'front'; } S.view = v; setPath(); $('drawer').classList.remove('on'); guard(render); },
+  open(p) { if (frontOnly()) { toast('試用帳號只能使用對話體驗', 'w'); return; } S.page = p; S.view = 'back'; setPath(); $('drawer').classList.remove('on'); guard(render); },
+  user(id) { S.uid = id; guard(async () => { S.boot = await api('GET', '/api/bootstrap'); topBar(); await render(); }); },
   async login() { const e = $('aw_e'); e.textContent = ''; try { await api('POST', '/api/auth/login', {user: $('aw_u').value, password: $('aw_p').value}); } catch (x) { e.textContent = x.message; $('aw_p').value = ''; return; }
-    try { await boot(); await render(); } catch (x) { /* 需要先改密碼時，畫面已換成變更密碼 */ } },
+    try { await boot(); if (!frontOnly() && location.pathname.startsWith('/admin')) S.view = 'back'; await render(); } catch (x) { /* 需要先改密碼時，畫面已換成變更密碼 */ } },
   async logout() { try { await api('POST', '/api/auth/logout', {}); } catch (x) { /* 已經登出也沒關係 */ } S.sid = null; S.msgs = []; S.trace = null; S.pwOptional = false; authWall('login'); },
   pwDialog() { S.pwOptional = true; authWall('change'); },
   wallOff() { S.pwOptional = false; S.walled = null; $('authwall').classList.remove('on'); },
@@ -1013,6 +1030,8 @@ const A = {
     try { await api('POST', '/api/auth/password', {old: $('aw_o').value, new: $('aw_n').value}); } catch (x) { e.textContent = x.message; return; }
     S.pwOptional = false; toast('✓ 密碼已變更'); try { await boot(); await render(); } catch (x) { /* 交給登入畫面 */ } },
   accTab(v) { S.tab.acc = v; guard(renderBack); },
+  async batchUsers() { await guard(async () => { const rows = $('batchrows').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const p = l.split(/[,，\t]/).map(x => x.trim()); return {id: p[0], name: p[1] || '', dept: p[2] || ''}; });
+    if (!rows.length) throw new Error('請至少輸入一位'); const r = await api('POST', '/api/accounts/batch', {rows}); S.tab.batchOut = r.items; delete D.users; toast(`✓ 已建立 ${r.items.length} 個試用帳號`); await renderBack(); }); },
   modeAsk() { const pol = S.tab.accPol || {}; drawer(closeBtn('切換為帳號密碼登入') + `<div class="g"><b>切換之後會發生什麼</b>右上角不能再切換身分，每個人要用自己的帳號密碼登入；示範用的功能（示範腳本、重置、產生模擬流量、調整示意客戶）會關閉。</div>
     <div class="g"><b>先替自己設定密碼</b>切換後您會直接以「${esc(me().name)}」登入；其他同仁由您在帳號清單發臨時密碼，第一次登入時必須改掉。</div>
     <div class="fr"><label>新密碼</label><div><input type="password" id="md_p" autocomplete="new-password"></div></div><div class="fr"><label>再輸入一次</label><div><input type="password" id="md_p2" autocomplete="new-password"></div></div>
@@ -1182,7 +1201,6 @@ const A = {
   async evalSet() { const g = $('ev_g').value.split('\n').map(x => x.trim()).filter(Boolean); await saveDoc('settings', 'eval', {id: 'eval', pass_rate_min: Math.min(1, Math.max(0, (+$('ev_min').value || 0) / 100)), guidelines: g}); },
   async runEval() { await guard(async () => { const r = await api('POST', '/api/evals/run', {}); toast(`評測完成：${r.passed}／${r.total} 通過`, r.passed === r.total ? '' : 'w'); await renderBack(); }); },
   async simulate() { await guard(async () => { toast('產生模擬流量中…', 'w'); const r = await api('POST', '/api/simulate', {n: 60, seed: Date.now() % 1000}); toast(`✓ 已產生 ${r.made} 則模擬對話`); await renderBack(); }); },
-  async exportCfg() { await guard(async () => { const c = await api('GET', '/api/export'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], {type: 'application/json'})); a.download = 'finpulse-config.json'; a.click(); toast('已匯出全部設定（不含客戶資料）'); }); },
   async reset() { if (!confirm('確定要重置？所有對話、變更與稽核紀錄都會清空，設定回到初始狀態。')) return; await guard(async () => { await api('POST', '/api/reset', {confirm: 'RESET'}); S.sid = null; S.msgs = []; S.trace = null; S.sel = {}; S.draft = {}; S.boot = await api('GET', '/api/bootstrap'); $('drawer').classList.remove('on'); toast('已重置為初始示範資料'); await render(); }); },
   /* ===== 示範腳本：每一段按「執行」就自動切換身分與客戶、實際發問、實際操作 ===== */
   guide() { if (!demoMode()) { toast('示範腳本只在示範模式提供', 'w'); return; } const d = $('drawer'); if (d.classList.contains('on') && d.dataset.k === 'guide') { d.classList.remove('on'); d.dataset.k = ''; return; } d.dataset.k = 'guide'; if ($('demobar')) $('demobar').className = '';  // 腳本清單打開時收起下方的示範列，才不會擋到按鈕
@@ -1198,6 +1216,7 @@ const A = {
 };
 (async function start() {
   try {
+    if (location.pathname.startsWith('/admin')) S.view = 'back';
     await boot();
     await render();
   } catch (e) { if (S.walled) return; document.body.innerHTML = `<div style="padding:40px;font-size:16px">無法連上伺服器：${esc(e.message)}<br>請確認已執行 <code>python server.py</code></div>`; }

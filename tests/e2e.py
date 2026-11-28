@@ -528,6 +528,43 @@ async def main():
         assert "搬遷測試" not in await pg.inner_text("#main")
         await shot("migrate")
 
+        # 14f 導覽收合與分流：系統管理頁預設收合；試用同仁只有對話體驗，進不了管理平台、看不到執行軌跡
+        await pg.select_option("#user", "u_pm")
+        await settle()
+        await pg.evaluate("S.navSys = undefined; A.open('dash')")
+        await settle()
+        assert not await pg.is_visible("#nav button:has-text('稽核紀錄')") and await pg.is_visible("#nav button:has-text('知識庫')")
+        assert await pg.evaluate("document.querySelectorAll('#nav button').length") <= 18
+        await pg.click("#navsys")
+        await settle()
+        assert await pg.is_visible("#nav button:has-text('稽核紀錄')")
+        await pg.click(".opsseg button:has-text('成效報告')")
+        await pg.wait_for_selector("#rp_answer_rate")
+        assert "on" in await pg.get_attribute("#nav button:has-text('總覽與監控')", "class")
+        await pg.select_option("#user", "u_test")
+        await pg.wait_for_function("document.body.classList.contains('fo')")
+        await settle()
+        assert await pg.is_visible(".ph") and not await pg.is_visible("#tabB") and not await pg.is_visible(".card.tr") and not await pg.is_visible("#back")
+        assert await pg.evaluate("location.pathname") == "/"
+        await pg.evaluate("A.open('audit')")
+        await settle()
+        assert "只能使用對話體驗" in await toast() and not await pg.is_visible("#back")
+        await pg.evaluate("A.cust('C001')")
+        await pg.wait_for_function("!S.busy && S.cust === 'C001' && document.querySelector('.ph').innerText.includes('林先生')")
+        await pg.fill("#q", "這期卡費多少？")
+        await pg.click(".inp button")
+        await pg.wait_for_function("!S.busy")
+        await settle()
+        assert "18,450" in await pg.inner_text("#ms")
+        await shot("tester")
+        await pg.select_option("#user", "u_pm")
+        await pg.wait_for_function("!document.body.classList.contains('fo')")
+        await settle()
+        assert await pg.is_visible("#tabB")
+        await pg.click("#tabB")
+        await settle()
+        assert await pg.evaluate("location.pathname") == "/admin"
+
         # 15 帳號與登入：切到帳號密碼 → 發臨時密碼 → 登出 → 錯誤密碼 → 臨時密碼登入被要求先改 → 稽核可驗證 → 切回示範模式
         n_err = len(errs)
         pw_admin, pw_pm = "Tulip-River-2026!", "Maple-Bridge-4471"

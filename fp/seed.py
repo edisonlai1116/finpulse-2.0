@@ -430,6 +430,7 @@ ROLES = [
     {"id": "manager", "name": "主管", "desc": "核准中風險變更、審核回覆", "approve": ["中"], "review": True},
     {"id": "risk", "name": "風控法遵", "desc": "核准高風險變更、維護護欄、審核回覆", "approve": ["中", "高"], "review": True},
     {"id": "auditor", "name": "稽核（唯讀）", "desc": "檢視所有紀錄，不能變更", "approve": [], "readonly": True},
+    {"id": "tester", "name": "試用同仁", "desc": "只能使用對話體驗並回饋意見；進不了管理平台，也看不到執行軌跡與設定", "approve": [], "front_only": True},
     {"id": "admin", "name": "系統管理員", "desc": "管理帳號、登入方式與密碼政策；不能改業務設定，也不能核准變更（職務分離）", "approve": [], "admin": True},
 ]
 
@@ -440,6 +441,7 @@ USERS = [
     {"id": "u_risk", "name": "吳法遵", "role": "risk", "dept": "法令遵循處", "enabled": True},
     {"id": "u_audit", "name": "稽核同仁", "role": "auditor", "dept": "稽核處", "enabled": True},
     {"id": "u_admin", "name": "林管理員", "role": "admin", "dept": "資訊處", "enabled": True},
+    {"id": "u_test", "name": "張行員", "role": "tester", "dept": "客服中心", "enabled": True},
 ]
 
 # 每個設定集合：顯示名稱、變更風險、誰可以改

@@ -273,3 +273,12 @@ a.b{display:inline-flex;align-items:center;border-radius:5px;padding:5px 12px;fo
 #pkgfile{font-size:13px;max-width:100%}
 .rpb .brow{grid-template-columns:110px 1fr 128px}
 @media(max-width:820px){.grid.rpg{grid-template-columns:1fr 1fr!important}.rpb .brow{grid-template-columns:84px 1fr 112px}}
+
+/* ---- 導覽收合、總覽分頁 ---- */
+.nav .gp.tg{cursor:pointer;display:flex;align-items:center;margin-top:8px;border-top:1px solid rgba(255,255,255,.12);padding-top:11px}.nav .gp.tg em{margin-left:auto;font-style:normal;font-size:11px;color:#9FB0C8;letter-spacing:0}
+.nav .gp.tg:hover em{color:#fff}
+.opsseg{max-width:320px;margin-bottom:10px}
+
+/* ---- 試用帳號：只有對話體驗，不顯示執行軌跡 ---- */
+body.fo #front .tr{display:none}body.fo #front{justify-content:center}
+#batchrows{width:100%;font-size:13px}
