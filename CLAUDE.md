@@ -39,6 +39,7 @@
 - 會把內容送到公司外面的功能（例如免費線上模型）只能在雲端示範站預設開啟；本機與公司電腦版一律預設關閉，而且畫面上要寫清楚內容會送到哪裡。
 - 語意檢索（`fp/vectors.py`）是加在關鍵字檢索上的選用功能：只靠向量的命中一定要經模型確認、不能蓋過已命中的情境；沒設定向量模型時行為要與原本完全相同（題庫基準不變）。
 - 核准過的文案（推薦、合規說明）不交給模型改寫：情境回覆項目標 `"kind": "offer"` 或 `note`。
+- 「示範腳本」（`web/app.js` 的 `DEMOS`）每一段都是真的操作平台，不是播放錄好的畫面。改了示範會用到的頁面、按鈕文字或種子資料，要跑 `tests/e2e_demo.py`。
 - 介面文字一律繁體中文、白話，不用工程術語。
 - CSS 類別不要用會互相覆蓋的單字母通用名（踩過：`.b`、`.m`、`.top`）。
 
@@ -49,6 +50,7 @@ python -m unittest discover -s tests
 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習，測試結果才固定
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
+python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本九段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。

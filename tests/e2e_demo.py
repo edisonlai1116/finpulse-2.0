@@ -1,0 +1,67 @@
+"""示範腳本逐段自動執行的檢查（需要 playwright 與 Chrome）。請用全新的資料庫：
+
+    FP_AUTOLEARN=0 python server.py --db /tmp/fp_demo.db --reset --port 8093 --simulate 60 &
+    python tests/e2e_demo.py http://127.0.0.1:8093 [截圖資料夾] [mobile]
+"""
+import asyncio
+import os
+import sys
+
+from playwright.async_api import async_playwright
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8093"
+SHOTS = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] != "-" else None
+MOBILE = len(sys.argv) > 3 and sys.argv[3] == "mobile"
+
+
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"))
+        ctx = await b.new_context(**({"viewport": {"width": 390, "height": 844}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True} if MOBILE else {"viewport": {"width": 1440, "height": 900}}))
+        pg = await ctx.new_page()
+        errs = []
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        await pg.goto(BASE)
+        await pg.wait_for_selector(".ph")
+
+        async def run(n, expect, then=None, then_expect=None):
+            if await pg.is_visible("#demobar button:has-text('腳本')"):  # 示範列上的「腳本」：手機上抽屜會蓋住上方列
+                await pg.click("#demobar button:has-text('腳本')")
+            else:
+                await pg.click("button.tbtn.g")
+            await pg.click(f"#drawer .dm >> nth={n - 1} >> button")
+            await pg.wait_for_function("!S.demoing", timeout=90000)
+            bar = await pg.inner_text("#demobar")
+            assert "沒有跑完" not in bar, bar
+            body = await pg.inner_text("body")
+            for e in expect:
+                assert e in body, (n, e, body[-900:])
+            if SHOTS:
+                await pg.screenshot(path=os.path.join(SHOTS, f"demo{'_m' if MOBILE else ''}_{n}.png"))
+            if then:
+                await pg.click(f"#demobar button:has-text('{then}')")
+                await pg.wait_for_function("!S.demoing", timeout=90000)
+                await pg.wait_for_timeout(600)
+                body = await pg.inner_text("body")
+                for e in then_expect or []:
+                    assert e in body, (n, e, body[-900:])
+                if SHOTS:
+                    await pg.screenshot(path=os.path.join(SHOTS, f"demo{'_m' if MOBILE else ''}_{n}b.png"))
+            print("示範", n, "通過")
+
+        await run(1, ["大概 5 萬", "幣倍卡"])
+        await run(2, ["來源：永豐幣倍卡〈機場貴賓室〉", "沒有把握"], "到知識庫看知識缺口", ["房貸利率現在多少"])
+        await run(3, ["會引用《永豐幣倍卡》〈機場貴賓室〉"])
+        await run(4, ["影響評估"], "核准，回前台再問一次", ["DAWHO 卡"])
+        await run(5, ["把「熊貓」歸入〈外送平台〉"], "回前台再問一次", ["foodpanda"])
+        await run(6, ["王先生"], "看為什麼推、為什麼不推", ["推薦"])
+        await run(7, ["可以換日圓嗎", "外匯 Agent"])
+        await run(8, ["模型連線"])
+        await run(9, ["這筆不是我刷的", "真人"], "看回覆審核", ["回覆審核"])
+        await run(4, ["DAWHO 卡"])  # 再按一次不會壞：已經改過就直接問
+        await b.close()
+        assert not errs, errs
+        print("示範腳本全部通過" + ("（手機）" if MOBILE else ""))
+
+
+asyncio.run(main())

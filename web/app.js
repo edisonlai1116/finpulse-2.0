@@ -225,6 +225,53 @@ async function collPage(o) {
 const bars = (rows, label, val, fmt) => { const mx = Math.max(1, ...rows.map(val)); return rows.map(r => `<div class="brow"><span>${esc(label(r))}</span><div class="bar"><i style="width:${val(r) / mx * 100}%"></i></div><span class="mut">${fmt ? fmt(r) : val(r)}</span></div>`).join('') || '<div class="mut sm">尚無資料</div>'; };
 
 /* ============================== 後台：各頁 ============================== */
+/* ===== 示範腳本的自動執行 ===== */
+const wait = ms => new Promise(r => setTimeout(r, ms));
+function demoBar(title, text, btn, fn, i, bad) { let b = $('demobar'); if (!b) { b = document.createElement('div'); b.id = 'demobar'; document.body.appendChild(b); }
+  demoBar.fn = fn; const more = i != null;
+  b.className = 'on' + (bad ? ' bad' : ''); b.innerHTML = `<div class="dbt"><b>示範 ${esc(title)}</b><span>${esc(text)}</span></div><div class="dbb">${btn ? `<button class="b g" onclick="A.demoNext()">${esc(btn)}</button>` : ''}${more && i + 1 < DEMOS.length ? `<button class="b l" onclick="A.demo(${i + 1})">下一段 ▶</button>` : ''}${more ? `<button class="b l" onclick="A.guide()">腳本</button><button class="b l" onclick="$('demobar').className=''">✕</button>` : ''}</div>`; }
+const say = t => { const s = document.querySelector('#demobar .dbt span'); if (s) s.textContent = t; };
+async function asUser(uid) { if (S.uid !== uid) { S.uid = uid; $('user').value = uid; S.boot = await api('GET', '/api/bootstrap'); } }
+async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.chan = 'cust'; S.sid = null; S.msgs = []; S.trace = null; S.view = 'front'; await render(); await wait(500); }
+async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
+async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); if (S.msgs.length && !S.msgs[S.msgs.length - 1].a) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
+const DEMOS = [
+  {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '看「執行軌跡」：它先聽懂「東京＝日本」「划算＝回饋」，再查這位客戶的卡與活動，最後才回答。',
+    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 2200); await askQ('大概 5 萬'); }},
+  {t: '答得準，答不出來就說不知道', d: '陳小姐問幣倍卡貴賓室（附來源），再問房貸利率（知識庫沒有，不硬答）。', done: '第一題附了來源與查核日；第二題知識庫沒有，平台不給數字，並把問題記成「知識缺口」。',
+    run: async () => { say('切換到客戶：陳小姐（她沒有幣倍卡）'); await toFront('C002'); await askQ('幣倍卡機場貴賓室可以用幾次', 2200); await askQ('房貸利率現在多少');
+      return {btn: '到知識庫看知識缺口', fn: () => toPage('kb', 'u_pm')}; }},
+  {t: '業務自己維護知識', d: '以陳專員進知識庫，用「試問」看這個問法會引用哪一段。', done: '「試問」顯示會引用哪篇筆記的哪一段。改筆記、按「寫一篇」或「匯入文件」都要送出覆核才生效。',
+    run: async () => { say('切換身分：陳專員（信用卡部 PM）→ 知識庫'); await toPage('kb', 'u_pm'); $('kbq').value = '幣倍卡機場貴賓室可以用幾次'; say('試問：「幣倍卡機場貴賓室可以用幾次」'); await A.kbTry(); $('kbq').scrollIntoView({block: 'center'}); }},
+  {t: '後台一改，答案跟著變（含覆核）', d: '陳專員把幣倍卡加碼活動的截止日改成 12/5 → 黃經理看影響評估 → 核准 → 回前台再問東京。', done: '活動提前結束後，同一句話的答案換成另一張卡。示範完可在「覆核與版本 → 版本紀錄」復原。',
+    run: async () => { await asUser('u_pm'); await need('campaigns'); const k = byId('campaigns', 'K1'); const back = async () => { await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？'); };
+      if (k.end === '2026-12-05') { say('截止日已經是 12/5（之前示範過），直接回前台問'); await back(); return; }
+      say('陳專員：把「幣倍卡精選通路加碼」截止日改成 12/5，送出覆核'); await toPage('campaigns', 'u_pm'); const ch = await api('PUT', '/api/cfg/campaigns/K1', {body: Object.assign({}, k, {end: '2026-12-05'}), note: '示範：活動提前結束'}); await wait(900);
+      if (ch.status === '已生效') { await back(); return; }
+      say('切換身分：黃經理 → 覆核與版本 → 影響評估'); await toPage('review', 'u_mgr'); await A.impact(ch.id);
+      return {say: '黃經理核准前，先看這張變更單會讓題庫裡哪幾題的答案改變。看完按右邊的按鈕。', btn: '核准，回前台再問一次', fn: async () => { say('黃經理核准'); await api('POST', `/api/changes/${ch.id}/approve`, {}); $('drawer').classList.remove('on'); await wait(600); await back(); say('答案變了：活動結束後改推另一張卡。'); }}; }},
+  {t: '越用越準（平台自己學）', d: '林先生問三次「上個月熊貓花多少」→ AI 優化建議學一輪 → 再問一次。', done: '',
+    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); for (let n = 0; n < 3; n++) await askQ('上個月熊貓花多少', n < 2 ? 700 : 1800);
+      say('切換身分：陳專員 → AI 優化建議 → 立即學習一次'); await toPage('learn', 'u_pm'); const o = await api('POST', '/api/learn/run', {}); await renderBack(); await wait(600);
+      const again = async () => { await toFront('C001'); await askQ('上個月熊貓花多少'); say('平台現在認得「熊貓＝外送平台」了。'); };
+      const q = o.queue.find(x => x.kind === 'glossary' && x.payload.term === '熊貓');
+      return {say: o.ran.auto ? `平台自己提出「把熊貓歸入外送平台」，重問舊問題、跑題庫確認沒退步後自動套用（${o.ran.auto} 件）。下方「已自動套用」可以撤回。` : q ? '平台提出了「把熊貓歸入外送平台」，還在等人審核（上方清單）。按右邊的按鈕採用。' : '「熊貓」之前已經學會了（看下方「已自動套用」或「最近處理的建議」）。',
+        btn: q && !o.ran.auto ? '採用，回前台再問一次' : '回前台再問一次', fn: async () => { if (q && !o.ran.auto) await api('POST', `/api/learn/${q.id}/accept`, {}); await again(); }}; }},
+  {t: '因人而異的推薦', d: '切換陳小姐、王先生，看首頁推薦不同。', done: '兩位客戶的首頁推薦不同：依資產、消費、持卡與行銷同意決定。',
+    run: async () => { say('客戶：陳小姐'); await toFront('C002'); await wait(1800); say('客戶：王先生'); await toFront('C003'); await wait(1200);
+      return {btn: '看為什麼推、為什麼不推', fn: () => toPage('reco', 'u_pm')}; }},
+  {t: '上架新 Agent，不改程式', d: '李分析師把外匯 Agent 改成已上架 → 黃經理核准 → 前台問「可以換日圓嗎」。', done: '外匯 Agent 上架後直接接手換匯問題，沒有改任何程式。',
+    run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx'); const ask = async () => { await toFront('C001'); await askQ('可以換日圓嗎'); };
+      if (a.status !== '已上架') { say('李分析師：Agent 管理 → 把外匯 Agent 改成「已上架」，送出覆核'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(1000);
+        if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(900); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(900); } }
+      else say('外匯 Agent 已經上架，直接到前台問');
+      await ask(); }},
+  {t: '接模型', d: '打開模型連線：看目前用哪個模型，可填公司 LiteLLM 的網址與金鑰。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。回覆下方的執行軌跡第 7 步會顯示模型實際改寫了什麼。',
+    run: async () => { await toFront('C002'); await askQ('這期卡費多少？', 1200); await A.llmQuick(); }},
+  {t: '治理與監控', d: '王先生說「這筆不是我刷的」→ 高風險，轉真人。再看回覆審核。', done: '高風險問題不讓 AI 自己答，直接轉真人，並進入回覆審核清單。',
+    run: async () => { say('切換到客戶：王先生'); await toFront('C003'); await askQ('這筆不是我刷的');
+      return {btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }},
+];
 const P = {
   async learn() {
     const o = await api('GET', '/api/learn'), st = o.settings, r = me().role, canRun = ['data', 'pm', 'manager'].includes(r);
@@ -782,18 +829,17 @@ const A = {
   async simulate() { await guard(async () => { toast('產生模擬流量中…', 'w'); const r = await api('POST', '/api/simulate', {n: 60, seed: Date.now() % 1000}); toast(`✓ 已產生 ${r.made} 則模擬對話`); await renderBack(); }); },
   async exportCfg() { await guard(async () => { const c = await api('GET', '/api/export'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], {type: 'application/json'})); a.download = 'finpulse-config.json'; a.click(); toast('已匯出全部設定（不含客戶資料）'); }); },
   async reset() { if (!confirm('確定要重置？所有對話、變更與稽核紀錄都會清空，設定回到初始狀態。')) return; await guard(async () => { await api('POST', '/api/reset', {confirm: 'RESET'}); S.sid = null; S.msgs = []; S.trace = null; S.sel = {}; S.draft = {}; S.boot = await api('GET', '/api/bootstrap'); $('drawer').classList.remove('on'); toast('已重置為初始示範資料'); await render(); }); },
-  guide() { const d = $('drawer'); if (d.classList.contains('on') && d.dataset.k === 'guide') { d.classList.remove('on'); d.dataset.k = ''; return; } d.dataset.k = 'guide';
-    drawer(closeBtn('示範腳本') + `
-    <div class="g"><b>1　同一句話，平台怎麼答</b>對話體驗選林先生，點 <code>下週去東京，刷哪張卡最划算？額度夠嗎？</code>，看右側的執行軌跡。再回 <code>大概 5 萬</code>。</div>
-    <div class="g"><b>2　知識庫：答得準、答不出來就說不知道</b>選陳小姐問 <code>幣倍卡機場貴賓室可以用幾次</code>（她沒有幣倍卡，答案來自知識庫並附來源）。再問 <code>房貸利率現在多少</code>：知識庫沒有，Agent 不硬答，問題進入「知識庫」的知識缺口。</div>
-    <div class="g"><b>3　業務自己維護知識</b>身分：陳專員。「知識庫」用「試問」看會引用哪一段；改一篇筆記或按「寫一篇」→ 送出覆核 → 黃經理核准 → 再問一次。也可以用 Obsidian 開啟 knowledge 資料夾編輯，再按「從資料夾同步」。</div>
-    <div class="g"><b>4　後台一改，答案跟著變（含覆核）</b>「活動」把幣倍卡精選通路加碼截止日改 12/5 → 送出覆核 → 黃經理在「覆核與版本」先按「影響評估」再核准 → 回前台再問東京。<span class="mut sm">（示範完可在「版本紀錄」復原。）</span></div>
-    <div class="g"><b>5　越用越準（平台自己學）</b>問兩三次 <code>上個月熊貓花多少</code> → 「AI 優化建議」按「立即學習一次」→ 平台提出「把熊貓歸入外送平台」並附上套用前後的回答；次數夠、驗證通過會自動套用，否則按「採用」→ 再問一次。答不出來的問題（例如房貸利率）會整理成知識缺口，請業務補。</div>
-    <div class="g"><b>6　因人而異的推薦</b>切換陳小姐、王先生，首頁推薦不同。「推薦與文案」看為什麼推、為什麼不推。「客戶 360」關掉行銷同意再看。</div>
-    <div class="g"><b>7　上架新 Agent，不改程式</b>李分析師在「Agent 管理」把外匯 Agent 改成已上架 → 黃經理核准 → 前台問 <code>可以換日圓嗎</code>。</div>
-    <div class="g"><b>8　接模型</b>李分析師在「模型」輸入端點與金鑰，或在這台電腦啟動地端模型（平台自動偵測）→「測試連線」→ 回前台問同一題，執行軌跡第 7 步會顯示實際呼叫與改寫檢查結果。</div>
-    <div class="g"><b>9　治理與監控</b>王先生問 <code>這筆不是我刷的</code> → 轉真人。「回覆審核」「稽核紀錄」「總覽與監控」「系統架構」。</div>
-    <button class="b bad" onclick="A.reset()">重置所有示範資料</button>`); },
+  /* ===== 示範腳本：每一段按「執行」就自動切換身分與客戶、實際發問、實際操作 ===== */
+  guide() { const d = $('drawer'); if (d.classList.contains('on') && d.dataset.k === 'guide') { d.classList.remove('on'); d.dataset.k = ''; return; } d.dataset.k = 'guide'; if ($('demobar')) $('demobar').className = '';  // 腳本清單打開時收起下方的示範列，才不會擋到按鈕
+    drawer(closeBtn('示範腳本') + `<div class="mut sm" style="margin-bottom:8px">每一段按「▶ 執行」，平台會自己切換客戶與身分、實際發問、實際操作，畫面下方會說明現在在做什麼。全部是模擬資料，示範完可按最下面的「重置」。</div>` +
+      DEMOS.map((s, i) => `<div class="g dm"><b>${i + 1}　${s.t}</b><span>${s.d}</span><button class="b g s" onclick="A.demo(${i})">▶ 執行</button></div>`).join('') +
+      `<button class="b bad" onclick="A.reset()">重置所有示範資料</button>`); },
+  async demo(i) { if (S.demoing) return toast('上一段還在執行，請稍候', 'w'); S.demoing = true; $('drawer').classList.remove('on'); $('drawer').dataset.k = '';
+    const s = DEMOS[i]; demoBar(`${i + 1}　${s.t}`, '準備中…');
+    try { const next = await s.run(i); demoBar(`${i + 1}　${s.t}`, (next && next.say) || s.done, next && next.btn, next && next.fn, i); }
+    catch (e) { demoBar(`${i + 1}　${s.t}`, '這一段沒有跑完：' + e.message, null, null, i, true); }
+    S.demoing = false; },
+  async demoNext() { const fn = demoBar.fn; if (!fn || S.demoing) return; S.demoing = true; demoBar.fn = null; const b = document.querySelector('#demobar .dbb .b.g'); if (b) b.remove(); try { await fn(); } catch (e) { say('沒有完成：' + e.message); } S.demoing = false; },
 };
 (async function start() {
   try {
