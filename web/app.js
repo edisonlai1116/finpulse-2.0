@@ -124,6 +124,52 @@ const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優�
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
   ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '權限'], ['治理', 'audit', '稽核紀錄'],
   ['品質', 'evals', '評測題庫'], ['品質', 'logs', '對話與追蹤']];
+// ---------- 知識圖譜：力導向版面（節點互斥、關係像彈簧拉近），以及拖曳、縮放、平移
+const KGR = {customer: 32, card: 28, campaign: 27, offer: 24, tier: 23, segment: 23, region: 22, category: 22, note: 25};
+function kgLayout(nodes, edges, W, H) {
+  const P = {}, order = ['customer', 'card', 'campaign', 'tier', 'region', 'category', 'offer', 'segment', 'note'];
+  const ns = nodes.slice().sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || (a.id < b.id ? -1 : 1));
+  ns.forEach((n, i) => { const a = i / ns.length * 2 * Math.PI; P[n.id] = {x: W / 2 + W * .3 * Math.cos(a), y: H / 2 + H * .3 * Math.sin(a), vx: 0, vy: 0}; });  // 起點固定（不用亂數），每次排出來都一樣
+  const es = edges.filter(e => P[e.s] && P[e.t]), ids = ns.map(n => n.id), ax = H / W;
+  for (let it = 0; it < 600; it++) {
+    const cool = 1 - it / 600;
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+      const a = P[ids[i]], b = P[ids[j]]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy; if (d2 < 1) { dx = (i - j) || 1; dy = 1; d2 = dx * dx + 1; }
+      const d = Math.sqrt(d2), f = 15000 / d2; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; }
+    es.forEach(e => { const a = P[e.s], b = P[e.t], dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 1, f = (d - 135) * .05; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; });
+    ids.forEach(id => { const p = P[id]; p.vx += (W / 2 - p.x) * .008 * ax; p.vy += (H / 2 - p.y) * .008;
+      const v = Math.sqrt(p.vx * p.vx + p.vy * p.vy), max = 30 * cool + 1; if (v > max) { p.vx *= max / v; p.vy *= max / v; }
+      p.x = Math.max(40, Math.min(W - 40, p.x + p.vx)); p.y = Math.max(40, Math.min(H - 40, p.y + p.vy)); p.vx *= .55; p.vy *= .55; });
+  }
+  for (let k = 0; k < 40; k++) for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {  // 最後把疊在一起的節點推開
+    const a = P[ids[i]], b = P[ids[j]], dx = a.x - b.x, dy = a.y - b.y, d = Math.sqrt(dx * dx + dy * dy) || 1, min = 72;
+    if (d < min) { const m = (min - d) / 2; a.x += dx / d * m; a.y += dy / d * m; b.x -= dx / d * m; b.y -= dy / d * m; } }
+  return P;
+}
+function kgEdge(e) {  // 線段兩端停在圓的邊緣；關係名稱沿著線擺，永遠不會上下顛倒
+  const a = KG.pos[e.s], b = KG.pos[e.t], dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 1, ra = KG.r[e.s] + 1, rb = KG.r[e.t] + 4;
+  let ang = Math.atan2(dy, dx) * 180 / Math.PI; if (ang > 90 || ang < -90) ang += 180;
+  return {x1: (a.x + dx / d * ra).toFixed(1), y1: (a.y + dy / d * ra).toFixed(1), x2: (b.x - dx / d * rb).toFixed(1), y2: (b.y - dy / d * rb).toFixed(1), tf: `translate(${((a.x + b.x) / 2).toFixed(1)},${((a.y + b.y) / 2).toFixed(1)}) rotate(${ang.toFixed(1)})`};
+}
+const KG = {key: null, pos: {}, view: {k: 1, x: 0, y: 0}, r: {}, edges: [], ptr: {}, drag: null,
+  pt(ev) { const svg = $('kgsvg'), r = svg.getBoundingClientRect(), s = Math.min(r.width / KG.W, r.height / KG.H); return {x: (ev.clientX - r.left - (r.width - KG.W * s) / 2) / s, y: (ev.clientY - r.top - (r.height - KG.H * s) / 2) / s}; },
+  apply() { const v = $('kgv'); if (v) v.setAttribute('transform', `translate(${KG.view.x},${KG.view.y}) scale(${KG.view.k})`); },
+  zoom(f, at) { const k = Math.max(.4, Math.min(4, KG.view.k * f)), c = at || {x: KG.W / 2, y: KG.H / 2}, r = k / KG.view.k; KG.view.x = c.x - (c.x - KG.view.x) * r; KG.view.y = c.y - (c.y - KG.view.y) * r; KG.view.k = k; KG.apply(); },
+  wheel(ev) { ev.preventDefault(); KG.zoom(ev.deltaY < 0 ? 1.12 : 1 / 1.12, KG.pt(ev)); },
+  down(ev) { const g = ev.target.closest('.kgn'), p = KG.pt(ev); KG.ptr[ev.pointerId] = p; try { $('kgsvg').setPointerCapture(ev.pointerId); } catch (e) { /* 合成事件沒有可捕捉的指標 */ }
+    const n = Object.keys(KG.ptr).length; if (n === 2) { const [a, b] = Object.values(KG.ptr); KG.drag = {pinch: Math.hypot(a.x - b.x, a.y - b.y), k: KG.view.k}; return; }
+    KG.drag = {id: g ? g.dataset.id : null, g, from: p, last: p, moved: false}; },
+  move(ev) { if (!KG.drag || !KG.ptr[ev.pointerId]) return; const p = KG.pt(ev); KG.ptr[ev.pointerId] = p; const d = KG.drag;
+    if (d.pinch) { const [a, b] = Object.values(KG.ptr); if (b) KG.zoom(d.k * Math.hypot(a.x - b.x, a.y - b.y) / d.pinch / KG.view.k, {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}); return; }
+    if (Math.hypot(p.x - d.from.x, p.y - d.from.y) > 4) d.moved = true; if (!d.moved) return;
+    const dx = p.x - d.last.x, dy = p.y - d.last.y; d.last = p;
+    if (d.id) { const q = KG.pos[d.id]; q.x += dx / KG.view.k; q.y += dy / KG.view.k; d.g.setAttribute('transform', `translate(${q.x.toFixed(1)},${q.y.toFixed(1)})`);
+      document.querySelectorAll('#kgsvg .kge').forEach(el => { if (el.dataset.s !== d.id && el.dataset.t !== d.id) return; const g = kgEdge({s: el.dataset.s, t: el.dataset.t}), l = el.firstElementChild;
+        l.setAttribute('x1', g.x1); l.setAttribute('y1', g.y1); l.setAttribute('x2', g.x2); l.setAttribute('y2', g.y2); el.lastElementChild.setAttribute('transform', g.tf); }); }
+    else { KG.view.x += dx; KG.view.y += dy; KG.apply(); } },
+  up(ev) { const d = KG.drag; delete KG.ptr[ev.pointerId]; if (!d) return; if (Object.keys(KG.ptr).length) { KG.drag = null; KG.ptr = {}; return; } KG.drag = null;
+    if (!d.pinch && !d.moved) { if (d.id) A.tabs('gsel', d.id); else if (S.tab.gsel !== '') A.tabs('gsel', ''); } },
+};
 async function renderBack() {
   const seq = ++renderSeq;
   const m = await api('GET', '/api/metrics'); D.metrics = m;
@@ -551,41 +597,58 @@ const P = {
   async graph() {
     const cust = S.tab.gcust === undefined ? S.cust : S.tab.gcust;  // '' ＝ 不放客戶，只看商品與知識
     const G = await api('GET', '/api/graph' + (cust ? '?customer=' + cust : ''));
-    const types = G.types.filter(t => t.count), colW = 150, rowH = 34, top = 46, max = Math.max(...types.map(t => t.count));
-    const pos = {}, N = {};
-    types.forEach((t, ci) => G.nodes.filter(n => n.type === t.id).forEach((n, ri) => { N[n.id] = n; pos[n.id] = {x: ci * colW + 14, y: top + (max - t.count) * rowH / 2 + ri * rowH, c: ci}; }));
-    const W = types.length * colW, H = top + max * rowH + 6;
-    const sel = S.tab.gsel && pos[S.tab.gsel] ? S.tab.gsel : (cust && pos['customer:' + cust] ? 'customer:' + cust : '');
-    const near = new Set(sel ? [sel] : []); G.edges.forEach(e => { if (e.s === sel) near.add(e.t); if (e.t === sel) near.add(e.s); });
-    const cut = t => t.length > 9 ? t.slice(0, 8) + '…' : t;  // 節點寬度放得下 9 個中文字
-    const NW = 122, labels = [];
-    const line = e => { const a = pos[e.s], b = pos[e.t]; if (!a || !b) return ''; const on = sel && (e.s === sel || e.t === sel);
-      let d;
-      if (a.c === b.c) { const x = a.x + NW; d = `M${x},${a.y + 13} C${x + 26},${a.y + 13} ${x + 26},${b.y + 13} ${x},${b.y + 13}`; if (on) labels.push([x + 22, (a.y + b.y) / 2 + 17, 'middle', e.name]); }
-      else { const L = a.c < b.c ? a : b, R = a.c < b.c ? b : a, x1 = L.x + NW, x2 = R.x, m = (x1 + x2) / 2; d = `M${x1},${L.y + 13} C${m},${L.y + 13} ${m},${R.y + 13} ${x2},${R.y + 13}`;
-        if (on) { const o = pos[e.s === sel ? e.t : e.s], right = o.c > pos[sel].c; labels.push([right ? o.x - 3 : o.x + NW + 3, o.y + 10, right ? 'end' : 'start', e.name]); } }  // 關係名稱標在另一端節點旁邊，才不會擠在一起
-      return `<path class="kge${on ? ' on' : sel ? ' off' : ''}" d="${d}"/>`; };
-    const box = n => { const p = pos[n.id]; return `<g class="kgn t-${n.type}${n.id === sel ? ' sel' : ''}${sel && !near.has(n.id) ? ' off' : ''}${n.attrs.live === false ? ' idle' : ''}" onclick="A.tabs('gsel','${esc(n.id)}')"><title>${esc(n.name)}（${esc(n.src)}${n.attrs.live === false ? '・未進行' : ''}）</title><rect x="${p.x}" y="${p.y}" width="${NW}" height="26" rx="5"/><text x="${p.x + NW / 2}" y="${p.y + 17}" text-anchor="middle">${esc(cut(n.name))}</text></g>`; };
-    const lines = G.edges.filter(e => !(sel && (e.s === sel || e.t === sel))).map(line).join('') + G.edges.filter(e => sel && (e.s === sel || e.t === sel)).map(line).join('');
-    const svg = `<svg class="kg" viewBox="0 0 ${W} ${H}" style="min-width:${Math.min(W, 1150)}px">${types.map((t, i) => `<text class="kgh" x="${i * colW + 14 + NW / 2}" y="18" text-anchor="middle">${t.name}（${t.count}）</text>`).join('')}
-      ${lines}${G.nodes.map(box).join('')}${labels.map(l => `<text class="kgl" x="${l[0]}" y="${l[1]}" text-anchor="${l[2]}">${esc(l[3])}</text>`).join('')}</svg>`;
-    const sn = N[sel], rels = sn ? G.edges.filter(e => e.s === sel || e.t === sel) : [];
-    const detail = sn ? `<div class="h2">${esc(sn.name)}<small>${esc(types.find(t => t.id === sn.type).name)}・來源：${esc(sn.src)}</small><span class="r"><button class="b l s" onclick="A.tabs('gsel','')">取消選取</button></span></div>
+    const hide = S.tab.ghide || {}, iso = !!S.tab.giso, mob = innerWidth <= 820;
+    const linked = new Set(); G.edges.forEach(e => { linked.add(e.s); linked.add(e.t); });
+    const alone = G.nodes.filter(n => !linked.has(n.id)).length;
+    const nodes = G.nodes.filter(n => (iso || linked.has(n.id)) && !hide[n.type]), N = {}; nodes.forEach(n => N[n.id] = n);
+    const edges = G.edges.filter(e => N[e.s] && N[e.t]);
+    const W = mob ? 640 : 900, H = mob ? 780 : 620, key = [cust, iso, mob, G.nodes.length, G.edges.length].join('|');
+    if (KG.key !== key) {  // 版面只在資料或客戶改變時重算；點選、拖曳、縮放都沿用同一份座標
+      KG.key = key; KG.pos = kgLayout(G.nodes.filter(n => iso || linked.has(n.id)), G.edges, W, H);
+      const c = cust && KG.pos['customer:' + cust]; KG.view = mob ? {k: 1.5, x: W / 2 - (c ? c.x : W / 2) * 1.5, y: H / 2 - (c ? c.y : H / 2) * 1.5} : {k: 1, x: 0, y: 0};
+    }
+    KG.W = W; KG.H = H; KG.edges = edges; KG.r = {}; nodes.forEach(n => KG.r[n.id] = KGR[n.type] || 24);
+    const sel = S.tab.gsel && N[S.tab.gsel] ? S.tab.gsel : (S.tab.gsel === '' ? '' : cust && N['customer:' + cust] ? 'customer:' + cust : '');
+    const near = new Set(sel ? [sel] : []); edges.forEach(e => { if (e.s === sel) near.add(e.t); if (e.t === sel) near.add(e.s); });
+    const cap = t => {  // 圓裡放兩行：英文單字不拆開，放不下的用 … 收尾
+      const tk = (t.replace(/^永豐|信用卡$/g, '') || t).match(/[A-Za-z0-9.]+|\s+|[^A-Za-z0-9.\s]/g) || [t], w = x => /^[A-Za-z0-9.]+$/.test(x) ? x.length * .58 : /^\s+$/.test(x) ? .3 : 1, lines = ['', ''], used = [0, 0]; let i = 0, cut = false;
+      for (const x of tk) { if (i === 0 && used[0] + w(x) > 4.3 && used[0] > 0) i = 1; if (i === 1 && used[1] + w(x) > 4.3) { cut = true; break; } if (!lines[i] && /^\s+$/.test(x)) continue; lines[i] += x; used[i] += w(x); }
+      if (cut) lines[1] = lines[1].replace(/.$/, '') + '…'; return lines[1] ? lines.map(l => l.trim()) : [lines[0].trim()]; };
+    const eg = e => { const g = kgEdge(e), on = sel && (e.s === sel || e.t === sel);
+      return `<g class="kge${on ? ' on' : sel ? ' off' : ''}" data-s="${esc(e.s)}" data-t="${esc(e.t)}"><line x1="${g.x1}" y1="${g.y1}" x2="${g.x2}" y2="${g.y2}" marker-end="url(#kga${on ? 'N' : ''})"/><text transform="${g.tf}" text-anchor="middle" dy="-3">${esc(e.name)}</text></g>`; };
+    const ng = n => { const p = KG.pos[n.id], r = KG.r[n.id], c = cap(n.name);
+      return `<g class="kgn t-${n.type}${n.id === sel ? ' sel' : ''}${sel && !near.has(n.id) ? ' off' : ''}${n.attrs.live === false ? ' idle' : ''}" data-id="${esc(n.id)}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})"><title>${esc(n.name)}（${esc(G.types.find(t => t.id === n.type).name)}）</title><circle r="${r}"/>${c.map((l, i) => `<text y="${(i - (c.length - 1) / 2) * 12 + 4}" text-anchor="middle">${esc(l)}</text>`).join('')}</g>`; };
+    const svg = `<svg class="kg" id="kgsvg" viewBox="0 0 ${W} ${H}" onpointerdown="KG.down(event)" onpointermove="KG.move(event)" onpointerup="KG.up(event)" onpointercancel="KG.up(event)" onwheel="KG.wheel(event)">
+      <defs><marker id="kga" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#A9B4C4"/></marker><marker id="kgaN" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#13294B"/></marker></defs>
+      <g id="kgv" transform="translate(${KG.view.x},${KG.view.y}) scale(${KG.view.k})">${edges.filter(e => !(sel && (e.s === sel || e.t === sel))).map(eg).join('')}${edges.filter(e => sel && (e.s === sel || e.t === sel)).map(eg).join('')}${nodes.map(ng).join('')}</g></svg>`;
+    const relCount = {}; edges.forEach(e => relCount[e.name] = (relCount[e.name] || 0) + 1);
+    const legend = `<div class="kgleg">${G.types.filter(t => t.count).map(t => `<button class="kgchip t-${t.id}${hide[t.id] ? ' out' : ''}" title="按一下隱藏或顯示這一類節點" onclick="A.kgHide('${t.id}')"><i></i>${t.name} ${t.count}</button>`).join('')}</div>
+      <div class="kgleg rel"><span class="mut sm">關係</span>${Object.entries(relCount).map(([k, v]) => `<span class="kgrel">${esc(k)} ${v}</span>`).join('')}</div>`;
+    const PK = {full: '全名', kind: '類型', reward: '回饋方式', domestic: '國內回饋', overseas: '國外回饋', online: '網購回饋', fee: '年費', fee_note: '年費說明', lounge: '貴賓室（次／年）', rate: '最高回饋', start: '開始', end: '結束', status: '狀態', task: '要先完成', cap: '回饋上限', checked: '查核日', level: '來源等級', desc: '說明'};
+    const pv = (k, v) => ['domestic', 'overseas', 'online', 'rate'].includes(k) ? v + '%' : ['fee', 'cap'].includes(k) ? nt(v) : String(v);
+    const sn = N[sel], rels = sn ? edges.filter(e => e.s === sel || e.t === sel) : [];
+    const panel = sn ? `<div class="h2"><span class="kgchip t-${sn.type}"><i></i>${esc(G.types.find(t => t.id === sn.type).name)}</span><span class="r"><button class="b l s" onclick="A.tabs('gsel','')">取消選取</button></span></div>
+        <b class="navy" style="font-size:17px">${esc(sn.name)}</b>
+        <table class="kgp"><tr><td>代號</td><td class="mono">${esc(sn.key)}</td></tr><tr><td>來源</td><td>${esc(sn.src)}</td></tr>${Object.entries(sn.attrs).filter(([k, v]) => PK[k] && v !== '' && v !== null && !(k === 'lounge' && !v) && !(k === 'cap' && !v)).map(([k, v]) => `<tr><td>${PK[k]}</td><td>${esc(pv(k, v))}</td></tr>`).join('')}</table>
+        <div class="h2" style="margin-top:4px">關係<small>${rels.length} 條</small></div>
         ${rels.length ? rels.map(e => { const out = e.s === sel, o = N[out ? e.t : e.s]; return `<div class="kgr"><span class="tag ${out ? 'n' : 'b'}">${out ? '' : '← '}${esc(e.name)}${out ? ' →' : ''}</span><b class="navy" style="cursor:pointer" onclick="A.tabs('gsel','${esc(o.id)}')">${esc(o.name)}</b>${e.label ? `<span>${esc(e.label)}</span>` : ''}<span class="mut sm">來源：${esc(e.src)}</span></div>`; }).join('') : '<div class="mut">這個節點沒有連到任何東西。</div>'}`
-      : '<div class="h2">點一個節點看它的關係</div><div class="mut">每條關係都標了來源：商品資料庫、活動資料庫、筆記裡的連結、Persona 規則、推薦規則、客戶 360。</div>';
-    const aff = cust ? (G.affinity.length ? G.affinity.slice(0, 5).map(a => `<div class="kga"><div class="kv2 sm"><b class="navy">${esc(a.name)}</b><span class="tag">${a.type === 'card' ? '還沒持有的卡' : '還沒完成的活動'}</span><span class="mut">接近程度 ${Math.round(a.score * 100)}</span></div><div class="bar"><i style="width:${a.score * 100}%"></i></div><div class="mut sm">${esc(a.path)}</div></div>`).join('') : '<div class="mut">沒有可比較的商品或活動。</div>')
+      : `<div class="h2">點一個節點看它的屬性與關係</div><div class="mut">節點是資料（客戶、卡片、活動、筆記…），箭頭是關係。每條關係都標了來源：商品資料庫、活動資料庫、筆記裡的連結、Persona 規則、推薦規則、客戶 360。</div><div class="mut sm">節點可以拖曳；滾輪或右上角的按鈕縮放；拖曳空白處移動畫面。</div>`;
+    const aff = cust ? (G.affinity.length ? G.affinity.slice(0, 5).map(a => `<div class="kga"><div class="kv2 sm"><b class="navy" style="cursor:pointer" onclick="A.tabs('gsel','${esc(a.id)}')">${esc(a.name)}</b><span class="tag">${a.type === 'card' ? '還沒持有的卡' : '還沒完成的活動'}</span><span class="mut">接近程度 ${Math.round(a.score * 100)}</span></div><div class="bar"><i style="width:${a.score * 100}%"></i></div><div class="mut sm">${esc(a.path)}</div></div>`).join('') : '<div class="mut">沒有可比較的商品或活動。</div>')
       : '<div class="mut">先在右上角選一位客戶，才會把客戶接到圖上。</div>';
     return head('知識圖譜', '把客戶、商品、活動、知識筆記照「本體」定義的關係連成一張圖。Agent 沿著關係回答，例如某張卡有什麼活動、兩張卡差在哪',
-        `<div class="seg2 kgc">${[['', '不放客戶'], ...S.boot.customers.map(k => [k.id, k.name])].map(k => `<button class="${k[0] === cust ? 'on' : ''}" onclick="S.tab.gsel='';A.tabs('gcust','${k[0]}')">${k[1]}</button>`).join('')}</div>`)
-      + `<div class="grid kg3">
-        <div class="card dt"><div class="h2">這張圖怎麼來的</div><div>共 <b>${G.nodes.length}</b> 個節點、<b>${G.edges.length}</b> 條關係，全部由平台已有的資料導出：商品、活動、知識筆記、詞庫、Persona 規則、推薦規則與客戶 360。</div><div class="mut sm">不用另外維護。那些資料改了（都要走覆核），圖就跟著變。</div></div>
+        `<div class="seg2 kgc">${[['', '不放客戶'], ...S.boot.customers.map(k => [k.id, k.name])].map(k => `<button class="${k[0] === cust ? 'on' : ''}" onclick="delete S.tab.gsel;A.tabs('gcust','${k[0]}')">${k[1]}</button>`).join('')}</div>`)
+      + `<div class="grid kgmain">
+        <div class="card kgbox">${legend}
+          <div class="kgtools"><button class="b l s" title="放大" onclick="KG.zoom(1.25)">＋</button><button class="b l s" title="縮小" onclick="KG.zoom(0.8)">－</button><button class="b l s" onclick="A.kgReset()">重新排列</button><button class="b l s" onclick="A.tabs('giso',${!iso})">${iso ? '隱藏' : '顯示'}沒有關係的節點（${alone}）</button></div>
+          <div class="kgw">${svg}</div>
+          <div class="kgfoot"><span>${nodes.length} 個節點・${edges.length} 條關係${sel ? '・已選：' + esc(sn.name) : ''}</span><span>節點可拖曳・滾輪縮放・拖曳空白處移動</span></div></div>
+        <div class="card dt kgside">${panel}</div></div>
+      <div class="grid kg3">
+        <div class="card dt"><div class="h2">這張圖怎麼來的</div><div>共 <b>${G.nodes.length}</b> 個節點、<b>${G.edges.length}</b> 條關係，全部由平台已有的資料導出：商品、活動、知識筆記、詞庫、Persona 規則、推薦規則與客戶 360。</div><div class="mut sm">不用另外維護。那些資料改了（都要走覆核），圖就跟著變。之後資料量大了，可以原樣放進圖資料庫。</div></div>
         <div class="card dt"><div class="h2">Agent 怎麼用這張圖</div><div class="sm">客戶問的是「關係」時，先在圖上找到該看哪裡，再引用那一段並附來源：</div><div class="syn">${['幣倍卡有什麼活動', '精選通路加碼適用哪張卡', 'DAWHO卡和幣倍卡差在哪', '大戶Plus刷DAWHO卡回饋多少'].map(q => `<button class="b l s" onclick="A.kgAsk('${q}')">${q}</button>`).join('')}</div><div class="mut sm">按一題會到對話體驗實際問一次；「對話與追蹤」看得到走過哪些關係。</div></div>
         <div class="card dt"><div class="h2">GNN 的位置<span class="tag m">規劃中，尚未訓練</span></div><div class="sm">圖上的「接近程度」目前用${esc(G.scorer)}，不需要訓練。</div><div class="mut sm">之後由數據團隊用行內真實交易訓練圖神經網路（GNN），分數從同一個接口換進來，規則、文案與覆核都不用動。模擬資料訓練出來的模型沒有意義，所以這裡沒有訓練。</div></div></div>
-      <div class="card"><div class="dt"><div class="h2">關聯圖<small>${sel ? '已選：' + esc(sn.name) + '，只標出它的關係' : '點節點看關係；滑鼠停在節點上看全名與來源'}</small></div></div><div class="kgw">${svg}</div></div>
-      <div class="grid kg2">
-        <div class="card dt">${detail}</div>
-        <div class="card dt"><div class="h2">圖上最接近這位客戶的商品與活動<small>示範</small></div>${aff}
-          <div class="note b">只看圖上的距離，沒有納入核准規則與文案裡的判斷，不會直接變成對客推薦。推薦規則可以用 <span class="mono">affinity('卡片代號')</span> 取用這個分數。客戶資料為模擬。</div></div></div>
+      <div class="card dt"><div class="h2">圖上最接近這位客戶的商品與活動<small>示範</small></div>${aff}
+        <div class="note b">只看圖上的距離，沒有納入核准規則與文案裡的判斷，不會直接變成對客推薦。推薦規則可以用 <span class="mono">affinity('卡片代號')</span> 取用這個分數。客戶資料為模擬。</div></div>
       ${G.orphans.length ? `<div class="note">沒有連到任何東西的項目：${G.orphans.map(esc).join('、')}。商品資料庫沒有對應的卡片、筆記裡也沒有連結，Agent 無法沿著關係找到它們，只能靠關鍵字。</div>` : ''}`;
   },
 
@@ -768,6 +831,8 @@ const A = {
     guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
   tabs(k, v) { S.tab[k] = v; guard(renderBack); },
   kgAsk(q) { S.view = 'front'; guard(async () => { await render(); await send(q); }); },
+  kgHide(t) { const h = S.tab.ghide || (S.tab.ghide = {}); h[t] = !h[t]; guard(renderBack); },
+  kgReset() { KG.key = null; guard(renderBack); },
   try(q) { S.view = 'front'; guard(async () => { await render(); if (q) send(q); }); },
   cta(conv, a, offer) { api('POST', '/api/events', {conv_id: conv, type: 'cta_click', data: {cta: a, offer: offer || null}}).catch(() => {}); toast('示意：導向既有的「' + a.replace(/^(查看|前往|了解|申請|設定|看)/, '') + '」頁面，不在對話內直接交易', 'w'); },
   fb(mi, v) { const m = S.msgs[mi]; m.fb = v; api('POST', '/api/events', {conv_id: m.a.conv_id, type: 'feedback', data: {value: v}}).catch(() => {}); renderFront(); toast(v === 'up' ? '已記錄：有幫助' : '已記錄：沒幫助，這則對話會進入回覆審核', v === 'up' ? '' : 'w'); },
