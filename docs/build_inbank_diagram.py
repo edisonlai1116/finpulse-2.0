@@ -134,7 +134,7 @@ HTML = f'''<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
 <title>FinPulse Agent Platform｜行內建置目標架構</title><style>{CSS}</style></head><body><div class="wrap">
 <header><h1>FinPulse Agent Platform｜<em>行內建置目標架構</em></h1>
 <p>把現在的 PoC 搬進行內之後，系統長什麼樣子：分區、資料流、資料放哪裡、分幾步走、還有哪些事要決定</p>
-<div class="meta"><span>規劃稿・2026/11/28</span><span>對應程式：GitHub edisonlai1116/finpulse-2.0（私有）</span><span class="w">標 ◇ 的是依一般銀行架構推定，實際名稱與分區以資訊處為準</span><span class="w">不含時程</span></div></header>
+<div class="meta"><span>規劃稿・2026/11/28（v2：補向量索引）</span><span>對應程式：GitHub edisonlai1116/finpulse-2.0（私有）</span><span class="w">標 ◇ 的是依一般銀行架構推定，實際名稱與分區以資訊處為準</span><span class="w">不含時程</span></div></header>
 
 <section><h2>一、三個設計原則<small>整張圖都是從這三句話長出來的</small></h2>
 <div class="g3">
@@ -173,6 +173,7 @@ HTML = f'''<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
  ['稽核紀錄', '誰在何時改了什麼、誰核准', '<span class="t r">機敏・不可改</span>', '平台留一份，同時即時送行內日誌平台', 'audit／changes 表', '否'],
  ['客戶特徵', '等級、客群、Persona、推薦所需標籤', '<span class="t r">機敏</span>', '客戶特徵庫，每日由資料倉儲產生', '模擬（由編號計算）', '否（只用來選規則）'],
  ['優化建議', '聽不懂的詞、知識缺口、AI 的建議與驗證結果', '<span class="t">內部</span>', '設定庫', 'unmatched／kb_gaps／suggestions 表', '詞與例句會'],
+ ['向量索引', '每個筆記小節一筆向量（由知識筆記算出來，可隨時重建）', '<span class="t">同知識筆記</span>', '設定庫（量大時換向量庫）', 'kb_vectors 表', '筆記小節與客戶的問題會送向量模型'],
  ['模型金鑰', 'LiteLLM 的金鑰', '<span class="t r">機密</span>', '金鑰管理系統注入；關閉畫面輸入', '伺服器記憶體（畫面輸入）', '—'],
  ['<span class="mut">帳務、交易、額度</span>', '客戶的實際資料', '<span class="t r">機敏</span>', '<b>留在既有系統</b>，平台只在回答當下查詢，不落地', '模擬連接器', '算進草稿的數字會（見上）'],
 ])}</table></div></section>
@@ -212,7 +213,7 @@ HTML = f'''<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
  ['存取密碼 <code>fp/auth.py</code>', '行內單一登入', '<span class="t g">改接</span>', '角色（業務、數據、主管、風控法遵、稽核）對應行內職務'],
  ['金鑰由畫面輸入', '金鑰管理系統注入', '<span class="t g">改接</span>', '關閉畫面輸入；程式已支援由環境變數帶入'],
  ['稽核與軌跡存在平台資料庫', '另外即時送行內監控與日誌平台', '<span class="t r">新做</span>', '軌跡已是 OpenTelemetry 格式，缺的是傳送程式'],
- ['知識檢索：字詞比對', '加上語意向量檢索', '<span class="t r">新做</span>', '向量模型同樣走 LiteLLM'],
+ ['知識檢索：關鍵字＋語意向量（選用，已做）', '向量模型走 LiteLLM；向量先放行內資料庫', '<span class="t g">改接</span>', '向量存放是一個可替換的小介面。小節數在十萬以內不需要專門的向量庫；行內若用 PostgreSQL 可接 pgvector，到數百萬筆以上再評估 Milvus 這類向量資料庫 ◇'],
  ['網頁伺服器：Python 內建', '行內標準的應用平台 ◇', '<span class="t g">改接或重寫</span>', '若行內規定特定語言或框架，執行服務需依規範重寫；設定與內容不受影響'],
  ['一萬位模擬客戶', '不帶入正式', '<span class="t">移除</span>', '只留在開發與測試環境'],
 ])}</table></div></section>

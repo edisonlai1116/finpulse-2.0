@@ -44,7 +44,7 @@ class VectorTest(unittest.TestCase):
         self.llm, self.vectors = llm, vectors
         self.s = server.make_store(":memory:", reset=True)
         self.addCleanup(self.s.close)
-        self.srv, self.seen = fake_llm.make(key="sk-x", model="gpt-x", cannot=("繳稅", "晉級"))
+        self.srv, self.seen = fake_llm.make(key="sk-x", model="gpt-x", cannot=("服務費",))
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/v1"
@@ -79,12 +79,22 @@ class VectorTest(unittest.TestCase):
 
     def test_vector_only_hit_is_dropped_when_the_model_says_it_cannot_answer(self):
         self.on()
-        text, r = self.ask("大戶要怎麼晉級到 Plus")       # 假向量模型會找錯段落，假對話模型回「無法回答」
+        text, r = self.ask("出國刷卡會被收什麼服務費")     # 語意找得到段落，但假對話模型回「無法回答」
         self.assertIn("沒有把握", text)
         self.assertNotIn("來源：", text)
         self.assertFalse(r["meta"]["ok"])
-        self.assertTrue(self.s.q("SELECT 1 FROM kb_gaps WHERE question LIKE '%晉級%'"))
+        self.assertTrue(self.s.q("SELECT 1 FROM kb_gaps WHERE question LIKE '%服務費%'"))
         self.assertIn("沒有把握", self.ask("房貸利率現在多少")[0])  # 相似度不到門檻：照舊當成知識缺口
+
+    def test_keyword_rank_breaks_ties_when_the_most_similar_section_is_wrong(self):
+        self.on()
+        cfg, q = self.s.snapshot(), "大戶要怎麼晉級到 Plus"
+        vec = self.vectors.lookup(self.s, cfg, q)
+        self.assertEqual(vec["hits"][0]["heading"], "DAWAY GO 怎麼升級")              # 假向量模型的第一名是錯的（別張卡的升級）
+        from fp import semantic
+        r = knowledge.search(cfg, q, semantic.understand(cfg, q), vec=vec)
+        self.assertEqual((r["via"], r["top"]["title"], r["top"]["heading"]), ("vector", "DAWHO大戶分級制度", "大戶Plus 怎麼升級"))  # 關鍵字名次把對的段落排上來
+        self.assertIn("來源：DAWHO大戶分級制度〈大戶Plus 怎麼升級〉", self.ask(q)[0])
 
     def test_keyword_hits_keep_working_and_index_follows_note_changes(self):
         self.on()

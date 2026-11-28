@@ -15,6 +15,34 @@ from array import array
 from . import knowledge, llm
 from .store import now
 
+class SqliteVectors:
+    """向量的存放處。現在量小（幾十到幾千段），直接放 SQLite、查詢時全部比一遍（等於向量庫的 FLAT 索引，召回 100%）。
+
+    小節數到十萬以上才需要專門的向量庫；屆時實作同樣這四個方法（rows／upsert／delete／count）接上
+    pgvector 或 Milvus 即可，上面的建索引與檢索流程不用改。
+    """
+
+    def __init__(self, store):
+        self.store = store
+
+    def meta(self):
+        return {(r["note_id"], r["heading"]): r for r in self.store.q("SELECT note_id, heading, hash, model FROM kb_vectors")}
+
+    def rows(self, model):
+        return self.store.q("SELECT note_id, heading, vec FROM kb_vectors WHERE model=?", (model,))
+
+    def upsert(self, key, digest, model, vec):
+        self.store.x("INSERT OR REPLACE INTO kb_vectors(note_id,heading,hash,model,dim,vec,at) VALUES(?,?,?,?,?,?,?)",
+                     (key[0], key[1], digest, model, len(vec), vec.tobytes(), now()))
+
+    def delete(self, key):
+        self.store.x("DELETE FROM kb_vectors WHERE note_id=? AND heading=?", key)
+
+    def count(self, model):
+        return self.store.q("SELECT COUNT(*) AS n FROM kb_vectors WHERE model=?", (model,))[0]["n"]
+
+
+BACKEND = SqliteVectors  # 換向量庫時改這裡
 LOCK = threading.Lock()
 STATE = {"running": False, "error": "", "at": ""}
 _CACHE = {}  # (模型, 問題) → 向量；避免同一回合重複呼叫
@@ -53,17 +81,16 @@ def sync(store):
     with LOCK:
         STATE.update(running=True, error="")
         try:
-            want = _chunks(store.snapshot())
-            have = {(r["note_id"], r["heading"]): r for r in store.q("SELECT note_id, heading, hash, model FROM kb_vectors")}
+            want, vs = _chunks(store.snapshot()), BACKEND(store)
+            have = vs.meta()
             for key in set(have) - set(want):
-                store.x("DELETE FROM kb_vectors WHERE note_id=? AND heading=?", key)
+                vs.delete(key)
             todo = [k for k, (_, h) in want.items() if k not in have or have[k]["hash"] != h or have[k]["model"] != model]
             for i in range(0, len(todo), 16):
                 batch = todo[i:i + 16]
                 vecs = p.embed([want[k][0] for k in batch], model)
                 for k, v in zip(batch, vecs):
-                    store.x("INSERT OR REPLACE INTO kb_vectors(note_id,heading,hash,model,dim,vec,at) VALUES(?,?,?,?,?,?,?)",
-                            (k[0], k[1], want[k][1], model, len(v), _norm(v).tobytes(), now()))
+                    vs.upsert(k, want[k][1], model, _norm(v))
             STATE["at"] = now()
             return {"enabled": True, "total": len(want), "updated": len(todo), "removed": len(set(have) - set(want))}
         except llm.LLMError as e:
@@ -86,12 +113,12 @@ def sync_async(store):
     return True
 
 
-def lookup(store, cfg, text, channel="cust", k=5):
+def lookup(store, cfg, text, channel="cust", k=10):
     """回傳 {"min": 門檻, "hits": [{note_id, heading, score}]}；沒啟用或失敗時回傳 None（退回只用關鍵字）。"""
     p, model = provider()
     if not p or not text:
         return None
-    rows = store.q("SELECT note_id, heading, vec FROM kb_vectors WHERE model=?", (model,))
+    rows = BACKEND(store).rows(model)
     if not rows:
         return None
     try:
@@ -119,7 +146,7 @@ def lookup(store, cfg, text, channel="cust", k=5):
 
 def status(store):
     p, model = provider()
-    n = store.q("SELECT COUNT(*) AS n FROM kb_vectors WHERE model=?", (model,))[0]["n"] if model else 0
+    n = BACKEND(store).count(model) if model else 0
     total = len(_chunks(store.snapshot()))
     return {"model": model, "enabled": bool(p), "ready": bool(p) and n > 0, "indexed": n, "total": total, "running": STATE["running"], "error": STATE["error"], "at": STATE["at"],
             "min": float((llm.CONN.state.get("embed") or {}).get("min") or 0.5),

@@ -208,6 +208,7 @@ def _days(a, b):
 
 
 LONG_SECTION = 500
+RRF_K = 60  # 倒數名次融合的常數（業界常用值）
 
 
 def _title_sim(a, b):
@@ -370,12 +371,23 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
         vtop = find(vhits[0])
         if confident:
             via = "both" if vtop is top else "keyword"
-        elif vtop is not None and vhits[0]["score"] >= vec["min"] and (not named or vtop["note"]["id"] in named):
-            top, confident, via = vtop, True, "vector"
-            rest = [find(h) for h in vhits[1:] if h["score"] >= vhits[0]["score"] - 0.05]
-            docs = [top] + [d for d in rest if d is not None and d is not top]
-            for d in docs:
-                d["score"] = max(d["score"], 0.01)
+        else:
+            # 候選＝語意相似度過門檻的段落；再用 RRF（倒數名次融合，k=60）把關鍵字名次加進來排序：
+            # 語意第一名不一定對，兩種檢索都排前面的段落比較可靠。
+            kw_rank = {id(d): i for i, d in enumerate(docs[:10]) if d["score"] > 0}
+            cands = []
+            for i, h in enumerate(vhits):
+                d = find(h)
+                if d is not None and h["score"] >= vec["min"] and (not named or d["note"]["id"] in named):
+                    fused = 1 / (RRF_K + i + 1) + (1 / (RRF_K + kw_rank[id(d)] + 1) if id(d) in kw_rank else 0)
+                    cands.append((fused, h["score"], d))
+            if cands:
+                cands.sort(key=lambda c: (-c[0], -c[1]))
+                top, confident, via = cands[0][2], True, "vector"
+                vbest = cands[0][1]
+                docs = [c[2] for c in cands]
+                for d in docs:
+                    d["score"] = max(d["score"], 0.01)
     if not confident:
         return {"found": False, "top": None, "also": [], "passages": [], "nearest": near if top["score"] > 0 else None}
     n = top["note"]
@@ -393,7 +405,7 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
         scored = sorted(range(len(lines)), key=lambda i: -len(set(toks(lines[i])) & qset))[:5]
         lines = [lines[i] for i in sorted(scored)]
     answer = "\n".join(re.sub(r"^\s*[-*]\s+", "・", l) for l in lines) + ("\n" + more if more else "")
-    return {"found": True, "nearest": near, "via": via, "vscore": vhits[0]["score"] if vhits and via != "keyword" else None,
+    return {"found": True, "nearest": near, "via": via, "vscore": (vbest if via == "vector" else vhits[0]["score"]) if vhits and via != "keyword" else None,
             "top": {"id": n["id"], "title": n["title"], "heading": top["head"], "answer": answer, "source": n.get("source", ""),
                     "checked": n.get("checked", ""), "level": n.get("source_level", ""), "score": round(top["score"], 2)},
             "also": [{"id": d["note"]["id"], "title": d["note"]["title"], "heading": d["head"]} for d in picks[1:]],
