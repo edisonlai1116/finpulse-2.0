@@ -70,7 +70,7 @@ def set_mode(store, m):
         raise Denied("沒有這種登入方式")
     if pinned():
         raise Denied("登入方式已由部署設定（FP_AUTH）指定，不能在這裡切換")
-    store.x("INSERT INTO sysmeta(k,v) VALUES('auth_mode',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (m,))
+    store.x("INSERT OR REPLACE INTO sysmeta(k,v) VALUES('auth_mode',?)", (m,))
     if m != "accounts":
         store.x("DELETE FROM auth_sessions")
 
@@ -149,10 +149,11 @@ def set_password(store, cfg, uid, pw, must_change=False, enforce=True):
         check_password(pol, user, pw, hist)
     salt = secrets.token_hex(16)
     keep = json.dumps(hist[:max(0, pol["history"] - 1)] if pol["history"] else [])
-    store.x("INSERT INTO credentials(user_id,salt,hash,iter,changed_at,history,fails,locked_until,must_change) VALUES(?,?,?,?,?,?,0,0,?) "
-            "ON CONFLICT(user_id) DO UPDATE SET salt=excluded.salt, hash=excluded.hash, iter=excluded.iter, changed_at=excluded.changed_at, "
-            "history=excluded.history, fails=0, locked_until=0, must_change=excluded.must_change",
-            (uid, salt, _hash(pw, salt, ITER), ITER, int(time.time()), keep, 1 if must_change else 0))
+    vals = (salt, _hash(pw, salt, ITER), ITER, int(time.time()), keep, 1 if must_change else 0, uid)
+    if row:  # 不用 upsert 語法：舊版 Python 內建的 SQLite 不支援
+        store.x("UPDATE credentials SET salt=?, hash=?, iter=?, changed_at=?, history=?, fails=0, locked_until=0, must_change=? WHERE user_id=?", vals)
+    else:
+        store.x("INSERT INTO credentials(salt,hash,iter,changed_at,history,fails,locked_until,must_change,user_id) VALUES(?,?,?,?,?,0,0,?,?)", vals)
 
 
 def issue_temp(store, cfg, uid):
