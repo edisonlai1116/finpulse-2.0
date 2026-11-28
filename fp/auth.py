@@ -60,7 +60,7 @@ button{margin-top:12px;width:100%;font-size:15px;font-weight:800;padding:10px;bo
 #e{min-height:18px;margin-top:10px;font-size:13px;color:#C0392B;font-weight:700}small{display:block;margin-top:14px;font-size:12px;color:#98A2B3;line-height:1.6}</style></head>
 <body><form onsubmit="return go(event)"><h1>Fin<b>Pulse</b> Agent Platform</h1><p>PoC 示範環境，請輸入存取密碼</p>
 <input id="p" type="password" autocomplete="current-password" placeholder="密碼" autofocus><button>進入</button><div id="e"></div>
-<small>本環境只含模擬資料，未連接任何行內系統。</small></form>
+<small>本環境只含模擬資料，未連接任何行內系統。<br>版本 v__VERSION__</small></form>
 <script>async function go(ev){ev.preventDefault();const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('p').value})});
 if(r.ok){location.href='/';}else{const j=await r.json().catch(()=>({}));document.getElementById('e').textContent=j.error||'無法登入';}return false;}</script></body></html>"""
 

@@ -660,7 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             if authed:
                 self._send(302, b"", headers=[("Location", "/")])
             else:
-                self._html(200, auth.LOGIN_PAGE)
+                self._html(200, auth.LOGIN_PAGE.replace("__VERSION__", __version__))
             return True
         if authed:
             return False

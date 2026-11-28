@@ -138,7 +138,7 @@ async function renderBack() {
 function llmChip() { const l = S.boot.llm || {source: 'rules'}, c = $('llmchip'); if (!c) return;
   c.innerHTML = l.source === 'rules' ? '<i class="dot w"></i>模型：未連線' : `<i class="dot"></i>${l.source === 'local' ? '地端' : l.source === 'free' ? '免費' : '金鑰'}：${esc(l.model)}`; }
 async function render() {
-  llmChip();
+  llmChip(); if ($('ver')) $('ver').textContent = 'v' + (S.boot.version || '');
   $('front').classList.toggle('on', S.view === 'front'); $('back').classList.toggle('on', S.view === 'back');
   $('tabF').classList.toggle('on', S.view === 'front'); $('tabB').classList.toggle('on', S.view === 'back');
   if (S.view === 'front') { await loadFront(); renderFront(); } else await renderBack();
