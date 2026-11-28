@@ -461,6 +461,15 @@ POLICIES = [
     {"id": "tools", "name": "工具", "risk": "高", "editors": ["data"]},
     {"id": "guardrails", "name": "護欄", "risk": "高", "editors": ["risk", "data"]},
     {"id": "users", "name": "帳號", "risk": "高", "editors": ["admin"]},
+    {"id": "api_clients", "name": "API 用戶端", "risk": "高", "editors": ["data", "admin"]},
+]
+
+# 可以用程式呼叫平台的系統（對外 API /v1）。金鑰不在這裡，由管理員在「對外 API」頁產生。
+API_CLIENTS = [
+    {"id": "app_backend", "name": "行動銀行 App 後端（示意）", "owner": "數位金融處", "channels": ["cust"], "rate_per_min": 120, "daily_quota": 50000, "enabled": True,
+     "note": "客戶在 App 內發問，由 App 後端帶已驗證的客戶代號呼叫"},
+    {"id": "cc_desk", "name": "客服系統（示意）", "owner": "客服中心", "channels": ["staff"], "rate_per_min": 60, "daily_quota": 20000, "enabled": True,
+     "note": "客服專員的輔助話術，以及轉真人時取得交接內容"},
 ]
 
 TESTS = [
@@ -543,5 +552,5 @@ CONFIG = {
     "settings": SETTINGS, "channels": CHANNELS, "agents": AGENTS, "skills": SKILLS, "tools": TOOLS, "models": MODELS,
     "glossary": GLOSSARY, "ontology": ONTOLOGY, "dictionary": DICTIONARY, "products": PRODUCTS, "campaigns": CAMPAIGNS,
     "offers": OFFERS, "rules": RULES, "personas": PERSONAS, "guardrails": GUARDRAILS, "market": MARKET,
-    "roles": ROLES, "users": USERS, "policies": POLICIES, "tests": TESTS, "mock_customers": CUSTOMERS, "notes": NOTES,
+    "roles": ROLES, "users": USERS, "policies": POLICIES, "api_clients": API_CLIENTS, "tests": TESTS, "mock_customers": CUSTOMERS, "notes": NOTES,
 }

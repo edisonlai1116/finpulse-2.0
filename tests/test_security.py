@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
-from fp import accounts, compliance, governance, llm, runtime, seed  # noqa: E402
+from fp import accounts, apigw, compliance, governance, llm, runtime, seed  # noqa: E402
 from fp.store import Store  # noqa: E402
 
 accounts.ITER = 1200  # 測試用：正式值是 600,000 次
@@ -210,6 +210,16 @@ class ComplianceTest(unittest.TestCase):
         with self.assertRaises(governance.Invalid):
             governance.submit(self.s, governance.user_of(self.s, "u_data"), "channels", "cust", dict(self.cfg["channels"]["cust"], disclosure=" "))
 
+    def test_change_request_shows_risk_level_change_before_approval(self):
+        data = governance.user_of(self.s, "u_data")
+        mk = dict(self.cfg["agents"]["market"], channels=["staff", "cust"])  # 原本只給行員看的市場資訊，改成也對客
+        ch = governance.submit(self.s, data, "agents", "market", mk)
+        lv = compliance.level_change(self.cfg, governance.get_change(self.s, ch["id"]))
+        self.assertEqual([(x["agent"], x["before"], x["after"], x["up"]) for x in lv], [("市場資訊 Agent", "L1 低", "L2 中低", True)])
+        self.assertIn("動作影響 1→2", lv[0]["dims"])
+        k = governance.submit(self.s, governance.user_of(self.s, "u_pm"), "campaigns", "K1", dict(self.cfg["campaigns"]["K1"], end="2026-12-07"))
+        self.assertEqual(compliance.level_change(self.cfg, governance.get_change(self.s, k["id"])), [])
+
     def test_mapping_is_backed_by_live_evidence_and_never_overclaims(self):
         d = compliance.assess(self.s, self.cfg, llm.CONN.public()["active"])
         self.assertEqual(sum(d["tally"].values()), len(d["items"]))
@@ -337,6 +347,118 @@ class LoginApiTest(unittest.TestCase):
             code, r, _ = self.call(a, "POST", "/api/security/mode", {"mode": "demo"})
         self.assertEqual((code, r["mode"]), (200, "demo"))
         self.assertEqual(self.call(anon, "GET", "/api/bootstrap", user="u_mgr")[1]["user"]["id"], "u_mgr")
+
+
+class ApiGatewayTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = server.make_store(":memory:", reset=True)
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def call(self, method, path, body=None, key=None, user=None):
+        h = {"Content-Type": "application/json"}
+        if key:
+            h["Authorization"] = "Bearer " + key
+        if user:
+            h["X-User"] = user
+        req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None, headers=h)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read()), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read()), e.headers
+
+    def test_external_api_end_to_end(self):
+        apigw._hits.clear()
+        self.assertEqual(self.call("GET", "/v1/health")[1]["api"], "v1")
+        spec = self.call("GET", "/v1/openapi.json")[1]
+        self.assertIn("/v1/chat", spec["paths"])
+        ask = {"customer_id": "C001", "text": "幣倍卡機場貴賓室可以用幾次"}
+        self.assertEqual(self.call("POST", "/v1/chat", ask)[0], 401)
+        self.assertEqual(self.call("POST", "/v1/chat", ask, key="fp_deadbeef_nope")[0], 401)
+        # 金鑰：業務角色不能產生；數據團隊可以；只顯示一次，資料庫與稽核都沒有完整金鑰
+        self.assertEqual(self.call("POST", "/api/apiclients/app_backend/key", {}, user="u_pm")[0], 403)
+        code, r, _ = self.call("POST", "/api/apiclients/app_backend/key", {}, user="u_data")
+        key = r["key"]
+        self.assertTrue(code == 200 and key.startswith("fp_"))
+        dump = json.dumps(self.s.q("SELECT * FROM api_keys") + self.s.q("SELECT * FROM audit"), ensure_ascii=False)
+        self.assertNotIn(key, dump)
+        self.assertNotIn(key.split("_", 2)[2], dump)
+        st = next(i for i in self.call("GET", "/api/apiclients", user="u_data")[1]["items"] if i["id"] == "app_backend")
+        self.assertTrue(st["has_key"] and st["key_hint"].endswith("_…"))
+        # 對話：對外格式不含執行軌跡；帶 session_id 可以接續
+        code, r, _ = self.call("POST", "/v1/chat", ask, key=key)
+        self.assertEqual((code, r["answered"], r["handoff"]), (200, True, False))
+        self.assertIn("4 次", " ".join(m["text"] for m in r["messages"]))
+        self.assertIn("AI", r["disclosure"])
+        self.assertFalse({"trace", "spans", "meta", "customer_insight"} & set(r))
+        code, r1, _ = self.call("POST", "/v1/chat", {"customer_id": "C001", "text": "下週去東京，刷哪張卡最划算？額度夠嗎？"}, key=key)
+        code, r2, _ = self.call("POST", "/v1/chat", {"customer_id": "C001", "text": "大概 5 萬", "session_id": r1["session_id"]}, key=key)
+        self.assertIn("還差", json.dumps(r2["messages"], ensure_ascii=False))
+        # 權限邊界：通路、客戶、別人的對話
+        self.assertEqual(self.call("POST", "/v1/chat", dict(ask, channel="staff"), key=key)[1]["error"]["code"], "channel_not_allowed")
+        self.assertEqual(self.call("POST", "/v1/chat", dict(ask, customer_id="NOPE"), key=key)[1]["error"]["code"], "customer_not_found")
+        self.assertEqual(self.call("POST", "/v1/chat", {"customer_id": "C001", "text": " "}, key=key)[0], 400)
+        # 轉真人：交接內容帶整段對話；另一個用戶端（客服系統只開行員通路）拿不到客戶通路的對話
+        code, h, _ = self.call("POST", "/v1/chat", {"customer_id": "C003", "text": "這筆不是我刷的"}, key=key)
+        self.assertTrue(h["handoff"])
+        code, ctx, _ = self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=key)
+        self.assertEqual((code, ctx["customer_id"], ctx["transcript"][0]["customer"]), (200, "C003", "這筆不是我刷的"))
+        desk = self.call("POST", "/api/apiclients/cc_desk/key", {}, user="u_admin")[1]["key"]
+        self.assertEqual(self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=desk)[0], 404)
+        code, r, _ = self.call("POST", "/v1/chat", {"customer_id": "C002", "text": "有沒有適合網購的卡？"}, key=desk)
+        self.assertIn("segment", r["customer_insight"])  # 行員通路才有客戶重點
+        # 評價：按不滿意會進回覆審核
+        self.assertEqual(self.call("POST", "/v1/feedback", {"conversation_id": r1["conversation_id"], "value": "down"}, key=key)[0], 200)
+        self.assertEqual(self.s.q("SELECT review_status FROM conversations WHERE id=?", (r1["conversation_id"],))[0]["review_status"], "待審")
+        # 正式登入模式下，/v1 仍靠金鑰運作，/api 需要登入
+        accounts.set_mode(self.s, "accounts")
+        try:
+            self.assertEqual(self.call("POST", "/v1/chat", ask, key=key)[0], 200)
+            self.assertEqual(self.call("GET", "/api/bootstrap", user="u_data")[0], 401)
+        finally:
+            accounts.set_mode(self.s, "demo")
+        # 限流與配額
+        c = dict(self.s.snapshot()["api_clients"]["app_backend"], rate_per_min=2)
+        self.s.put("api_clients", "app_backend", c, "t")
+        apigw._hits.clear()
+        self.assertEqual([self.call("POST", "/v1/chat", ask, key=key)[0] for _ in range(3)], [200, 200, 429])
+        code, r, hdr = self.call("POST", "/v1/chat", ask, key=key)
+        self.assertEqual((r["error"]["code"], int(hdr["Retry-After"]) > 0), ("rate_limited", True))
+        self.s.put("api_clients", "app_backend", dict(c, rate_per_min=100, daily_quota=1), "t")
+        apigw._hits.clear()
+        self.assertEqual(self.call("POST", "/v1/chat", ask, key=key)[1]["error"]["code"], "quota_exceeded")
+        # 停用、重新產生、撤銷
+        self.s.put("api_clients", "app_backend", dict(c, rate_per_min=100, daily_quota=99999, enabled=False), "t")
+        self.assertEqual(self.call("POST", "/v1/chat", ask, key=key)[1]["error"]["code"], "client_disabled")
+        self.s.put("api_clients", "app_backend", dict(c, rate_per_min=100, daily_quota=99999, enabled=True), "t")
+        new = self.call("POST", "/api/apiclients/app_backend/key", {}, user="u_data")[1]["key"]
+        self.assertEqual((self.call("POST", "/v1/chat", ask, key=key)[0], self.call("POST", "/v1/chat", ask, key=new)[0]), (401, 200))
+        self.assertEqual(self.call("POST", "/api/apiclients/app_backend/revoke", {}, user="u_admin")[0], 200)
+        self.assertEqual(self.call("POST", "/v1/chat", ask, key=new)[0], 401)
+        acts = [a["action"] for a in self.s.q("SELECT action FROM audit")]
+        self.assertTrue({"產生 API 金鑰", "重新產生 API 金鑰", "撤銷 API 金鑰"} <= set(acts))
+
+    def test_api_clients_are_governed(self):
+        data, risk = governance.user_of(self.s, "u_data"), governance.user_of(self.s, "u_risk")
+        body = {"name": "網銀後端", "owner": "數位金融處", "channels": ["cust"], "rate_per_min": 30, "daily_quota": 1000, "enabled": True}
+        with self.assertRaises(governance.Forbidden):
+            governance.submit(self.s, governance.user_of(self.s, "u_pm"), "api_clients", "web_bank", body)
+        with self.assertRaises(governance.Invalid):
+            governance.submit(self.s, data, "api_clients", "web_bank", dict(body, channels=["nope"]))
+        with self.assertRaises(governance.Invalid):
+            governance.submit(self.s, data, "api_clients", "web_bank", dict(body, rate_per_min=0))
+        ch = governance.submit(self.s, data, "api_clients", "web_bank", body)
+        self.assertEqual((ch["risk"], ch["status"]), ("高", "待覆核"))
+        governance.decide(self.s, risk, ch["id"], True)
+        card = compliance.scenario(self.s.snapshot(), self.s.snapshot()["agents"]["credit_card"])
+        self.assertTrue(any("網銀後端" in o["name"] for o in card["outputs"]))  # 登錄卡的輸出去向跟著多一個
 
 
 if __name__ == "__main__":

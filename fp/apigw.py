@@ -1,0 +1,212 @@
+"""對外 API（/v1）：讓行內的 App 後端、客服系統、其他通路用程式呼叫平台。
+
+和管理畫面用的 /api 分開：
+  - /api 給「人」用，靠登入身分；/v1 給「系統」用，靠 API 金鑰，不吃 Cookie
+  - /v1 的回應格式是對外承諾，只給回覆內容與必要欄位，不給執行軌跡與內部欄位；要改格式就出 /v2
+
+誰能呼叫（API 用戶端）是設定庫的 api_clients 集合：名稱、負責單位、可用通路、每分鐘上限、每日配額。
+新增或調整屬高風險變更，要覆核；金鑰另外由管理員產生，只顯示一次，資料庫只存雜湊。
+"""
+import collections
+import hashlib
+import hmac
+import secrets
+import threading
+import time
+
+from .store import now
+
+DDL = """
+CREATE TABLE IF NOT EXISTS api_keys(client_id TEXT PRIMARY KEY, prefix TEXT, hash TEXT, created TEXT, created_by TEXT, last_used TEXT);
+CREATE TABLE IF NOT EXISTS api_usage(client_id TEXT, day TEXT, calls INTEGER DEFAULT 0, errors INTEGER DEFAULT 0, limited INTEGER DEFAULT 0, PRIMARY KEY(client_id, day));
+"""
+_hits, _lock = {}, threading.Lock()
+
+
+class ApiError(Exception):
+    def __init__(self, status, code, message, retry_after=None):
+        self.status, self.code, self.message, self.retry_after = status, code, message, retry_after
+
+    def body(self):
+        return {"error": {"code": self.code, "message": self.message}}
+
+
+def attach(store):
+    with store.lock:
+        store.db.executescript(DDL)
+        store.db.commit()
+
+
+def clients(cfg):
+    return cfg.get("api_clients") or {}
+
+
+# ---------------------------------------------------------------- 金鑰
+
+def issue(store, cfg, client_id, by):
+    """產生（或重新產生）金鑰。舊金鑰立刻失效。回傳完整金鑰，只有這一次看得到。"""
+    if client_id not in clients(cfg):
+        raise ApiError(404, "not_found", "沒有這個 API 用戶端")
+    prefix, secret = secrets.token_hex(4), secrets.token_urlsafe(30)
+    key = f"fp_{prefix}_{secret}"
+    store.x("DELETE FROM api_keys WHERE client_id=?", (client_id,))
+    store.x("INSERT INTO api_keys(client_id,prefix,hash,created,created_by,last_used) VALUES(?,?,?,?,?,'')",
+            (client_id, prefix, hashlib.sha256(key.encode()).hexdigest(), now(), by))
+    return key
+
+
+def revoke(store, client_id):
+    store.x("DELETE FROM api_keys WHERE client_id=?", (client_id,))
+
+
+def _bump(store, client_id, col):
+    day = now()[:10]
+    with store.lock:
+        if not store.db.execute("SELECT 1 FROM api_usage WHERE client_id=? AND day=?", (client_id, day)).fetchone():
+            store.db.execute("INSERT INTO api_usage(client_id,day) VALUES(?,?)", (client_id, day))
+        store.db.execute(f"UPDATE api_usage SET {col}={col}+1 WHERE client_id=? AND day=?", (client_id, day))
+        store.db.commit()
+
+
+def authenticate(store, cfg, header):
+    """驗金鑰、看用戶端是否啟用、檢查每分鐘上限與每日配額。通過回傳用戶端設定。"""
+    scheme, _, key = (header or "").partition(" ")
+    key = key.strip()
+    parts = key.split("_")
+    if scheme.lower() != "bearer" or len(parts) < 3 or parts[0] != "fp":
+        raise ApiError(401, "unauthorized", "需要 API 金鑰：Authorization: Bearer <金鑰>")
+    rows = store.q("SELECT * FROM api_keys WHERE prefix=?", (parts[1],))
+    if not rows or not hmac.compare_digest(rows[0]["hash"], hashlib.sha256(key.encode()).hexdigest()):
+        raise ApiError(401, "unauthorized", "API 金鑰不正確或已失效")
+    client = clients(cfg).get(rows[0]["client_id"])
+    if not client or not client.get("enabled", True):
+        raise ApiError(403, "client_disabled", "這個 API 用戶端已停用")
+    cid, t = client["id"], time.time()
+    with _lock:
+        q = _hits.setdefault(cid, collections.deque())
+        while q and t - q[0] >= 60:
+            q.popleft()
+        if len(q) >= int(client.get("rate_per_min", 60)):
+            wait = max(1, int(60 - (t - q[0])) + 1)
+            over = True
+        else:
+            q.append(t)
+            over = False
+    if over:
+        _bump(store, cid, "limited")
+        raise ApiError(429, "rate_limited", f"超過每分鐘 {client.get('rate_per_min', 60)} 次的上限", wait)
+    used = store.q("SELECT calls FROM api_usage WHERE client_id=? AND day=?", (cid, now()[:10]))
+    if used and used[0]["calls"] >= int(client.get("daily_quota", 10000)):
+        _bump(store, cid, "limited")
+        raise ApiError(429, "quota_exceeded", f"超過每日 {client.get('daily_quota', 10000)} 次的配額", 3600)
+    _bump(store, cid, "calls")
+    store.x("UPDATE api_keys SET last_used=? WHERE client_id=?", (now(), cid))
+    return client
+
+
+def failed(store, client):
+    if client:
+        _bump(store, client["id"], "errors")
+
+
+def status(store, cfg):
+    """管理畫面用：每個用戶端的金鑰狀態與用量（不含金鑰本身）。"""
+    keys = {r["client_id"]: r for r in store.q("SELECT client_id,prefix,created,created_by,last_used FROM api_keys")}
+    day = now()[:10]
+    today = {r["client_id"]: r for r in store.q("SELECT * FROM api_usage WHERE day=?", (day,))}
+    week = {r["client_id"]: r for r in store.q("SELECT client_id, SUM(calls) calls, SUM(errors) errors, SUM(limited) limited FROM api_usage WHERE day>=date(?, '-6 day') GROUP BY client_id", (day,))}
+    out = []
+    for c in clients(cfg).values():
+        k, t, w = keys.get(c["id"]), today.get(c["id"]) or {}, week.get(c["id"]) or {}
+        out.append({"id": c["id"], "has_key": bool(k), "key_hint": f"fp_{k['prefix']}_…" if k else "", "created": k["created"] if k else "", "created_by": k["created_by"] if k else "",
+                    "last_used": k["last_used"] if k else "", "today": t.get("calls", 0), "today_errors": t.get("errors", 0), "today_limited": t.get("limited", 0),
+                    "week": w.get("calls") or 0, "week_limited": w.get("limited") or 0})
+    return out
+
+
+# ---------------------------------------------------------------- 對外格式
+
+KINDS = {"p": "text", "greet": "greeting", "note": "note", "offer": "offer"}
+
+
+def public_reply(res, channel):
+    """把內部的回合結果轉成對外格式。內部的執行軌跡、成本、規則代號不外流。"""
+    rp, meta = res["reply"], res["meta"]
+    out = {"conversation_id": res["conv_id"], "session_id": res["session_id"], "answered": bool(meta.get("ok")), "handoff": bool(meta.get("handoff")),
+           "risk": meta.get("risk", ""), "format": "markdown",
+           "messages": [{"type": KINDS.get(b.get("kind"), "text"), "text": b.get("text", "")} for b in rp.get("blocks", []) if b.get("text")],
+           "actions": rp.get("actions", []), "sources": rp.get("sources", []), "agents": meta.get("agents", []),
+           "disclosure": channel.get("disclosure", "")}
+    p = rp.get("proactive")
+    if p:
+        out["recommendation"] = {"title": p.get("offer", ""), "text": p.get("text", ""), "call_to_action": p.get("cta", ""), "reason": p.get("why", "")}
+    if channel.get("show_insight") and rp.get("insight"):
+        i = rp["insight"]
+        out["customer_insight"] = {"segment": i.get("segment", ""), "personas": i.get("personas", []), "suggestions": [{"title": t.get("offer", ""), "reason": t.get("why", "")} for t in i.get("top", [])]}
+    return out
+
+
+def handoff_context(store, cfg, conv_id, client):
+    """轉真人時交給客服系統的內容：這段對話的來回、轉接原因、觸發的護欄。專員不用請客戶再說一次。"""
+    import json
+    rows = store.q("SELECT * FROM conversations WHERE id=?", (int(conv_id),))
+    if not rows or rows[0]["channel"] not in client.get("channels", []):
+        raise ApiError(404, "not_found", "找不到這則對話")
+    c = rows[0]
+    turns = store.q("SELECT id,at,text,reply,risk,handoff,guards FROM conversations WHERE session_id=? ORDER BY id", (c["session_id"],))
+
+    def said(reply):
+        try:
+            return " ".join(b.get("text", "") for b in json.loads(reply).get("blocks", []))
+        except (ValueError, AttributeError):
+            return str(reply or "")
+
+    def items(v):
+        try:
+            out = json.loads(v or "[]")
+            return out if isinstance(out, list) else [str(out)]
+        except ValueError:
+            return [x for x in str(v).replace("、", ",").split(",") if x.strip()]
+    skills = {s["id"]: s["name"] for s in cfg["skills"].values()}
+    return {"conversation_id": c["id"], "session_id": c["session_id"], "customer_id": c["customer_id"], "channel": c["channel"], "handoff": bool(c["handoff"]), "risk": c["risk"],
+            "topics": [skills.get(s, s) for s in items(c["skills"])], "guards": items(c["guards"]),
+            "transcript": [{"at": t["at"], "customer": t["text"], "assistant": said(t["reply"]), "handoff": bool(t["handoff"])} for t in turns]}
+
+
+def openapi(version, channels):
+    """OpenAPI 3 規格：交給行內的 API 管理平台或開發團隊。"""
+    err = {"description": "錯誤", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+    return {
+        "openapi": "3.0.3", "info": {"title": "FinPulse Agent Platform API", "version": "v1", "description": f"平台版本 {version}。以 API 金鑰驗證；每個用戶端有每分鐘上限與每日配額。PoC：只使用模擬資料。"},
+        "servers": [{"url": "/"}], "security": [{"bearer": []}],
+        "paths": {
+            "/v1/health": {"get": {"summary": "服務狀態（不需金鑰）", "security": [], "responses": {"200": {"description": "正常"}}}},
+            "/v1/chat": {"post": {"summary": "送出一則客戶訊息，取得回覆",
+                                  "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatRequest"}}}},
+                                  "responses": {"200": {"description": "回覆", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatResponse"}}}},
+                                                "400": err, "401": err, "403": err, "404": err, "429": err}}},
+            "/v1/feedback": {"post": {"summary": "回報客戶對某則回覆的評價",
+                                      "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["conversation_id", "value"], "properties": {
+                                          "conversation_id": {"type": "integer"}, "value": {"type": "string", "enum": ["up", "down"]}}}}}},
+                                      "responses": {"200": {"description": "已記錄"}, "401": err, "404": err}}},
+            "/v1/conversations/{id}/handoff": {"get": {"summary": "轉真人時取得交接內容（對話來回、轉接原因）", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+                                                       "responses": {"200": {"description": "交接內容"}, "401": err, "404": err}}},
+        },
+        "components": {
+            "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer", "description": "管理平台「對外 API」頁產生的金鑰"}},
+            "schemas": {
+                "ChatRequest": {"type": "object", "required": ["customer_id", "text"], "properties": {
+                    "customer_id": {"type": "string", "description": "呼叫端已驗證身分的客戶代號"}, "text": {"type": "string", "maxLength": 500},
+                    "channel": {"type": "string", "enum": channels, "description": "不填就用這個用戶端的第一個可用通路"},
+                    "session_id": {"type": "string", "description": "同一段對話請帶回上一次回應的 session_id，才能接續追問"}}},
+                "ChatResponse": {"type": "object", "properties": {
+                    "conversation_id": {"type": "integer"}, "session_id": {"type": "string"}, "answered": {"type": "boolean", "description": "false＝這題答不了，已給預設說明"},
+                    "handoff": {"type": "boolean", "description": "true＝請轉接真人；可再呼叫 /v1/conversations/{id}/handoff 取交接內容"}, "risk": {"type": "string", "enum": ["低", "中", "高"]},
+                    "format": {"type": "string", "description": "messages 內文字的格式，目前固定 markdown（只會出現 **粗體**）"},
+                    "messages": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["greeting", "text", "note", "offer"]}, "text": {"type": "string"}}}},
+                    "actions": {"type": "array", "items": {"type": "string"}, "description": "建議顯示的按鈕文字"}, "sources": {"type": "array", "items": {"type": "string"}},
+                    "agents": {"type": "array", "items": {"type": "string"}}, "disclosure": {"type": "string", "description": "這個通路的 AI 揭露文字，對話開場請顯示"},
+                    "recommendation": {"type": "object", "description": "有合適且客戶同意行銷時才會出現"}, "customer_insight": {"type": "object", "description": "只有行員通路才會出現"}}},
+                "Error": {"type": "object", "properties": {"error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}},
+            }},
+    }

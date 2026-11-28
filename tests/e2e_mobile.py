@@ -12,7 +12,7 @@ from playwright.async_api import async_playwright
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8092"
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
 PAGES = ["dash", "learn", "arch", "agents", "skills", "tools", "models", "sem", "graph", "kb", "products", "campaigns", "market", "c360", "personas", "reco",
-         "review", "replies", "guardrails", "roles", "comply", "audit", "evals", "logs"]
+         "review", "replies", "guardrails", "roles", "comply", "api", "audit", "evals", "logs"]
 
 
 async def main():

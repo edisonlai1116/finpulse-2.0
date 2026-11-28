@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, compliance, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, apigw, compliance, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -137,7 +137,9 @@ def decide(req, cid, action):
 
 @route("GET", "/api/changes/(\\d+)/impact")
 def impact(req, cid):
-    return evals.impact(STORE, int(cid))
+    out = evals.impact(STORE, int(cid))
+    out["risk_levels"] = compliance.level_change(STORE.snapshot(), governance.get_change(STORE, int(cid)))
+    return out
 
 
 def _audit_rows(q, limit):
@@ -188,6 +190,79 @@ def audit_export(req):
     w.writerow(["最後一筆指紋", ver["head"], "金鑰簽章", "是" if ver["signed"] else "否"])
     STORE.audit(req.user, "匯出稽核紀錄", f"{len(rows)} 筆", "條件：" + (json.dumps({k: v for k, v in req.query.items() if v}, ensure_ascii=False) if any(req.query.values()) else "全部"))
     return Raw(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"finpulse_audit_{now()[:10]}.csv")
+
+
+# ---------------------------------------------------------------- 對外 API（/v1）：靠 API 金鑰，不靠登入身分
+
+def _v1(h, method, path):
+    """回傳 (狀態碼, 內容, 額外標頭)。"""
+    cfg = STORE.snapshot()
+    if method == "GET" and path == "/v1/health":
+        return 200, {"ok": True, "version": __version__, "api": "v1"}, []
+    if method == "GET" and path == "/v1/openapi.json":
+        return 200, apigw.openapi(__version__, list(cfg["channels"])), []
+    client = None
+    try:
+        client = apigw.authenticate(STORE, cfg, h.headers.get("Authorization", ""))
+        b = h.body
+        if method == "POST" and path == "/v1/chat":
+            text = str(b.get("text") or "").strip()
+            if not text:
+                raise apigw.ApiError(400, "bad_request", "text 不可空白")
+            chan = b.get("channel") or (client.get("channels") or [""])[0]
+            if chan not in cfg["channels"] or chan not in client.get("channels", []):
+                raise apigw.ApiError(403, "channel_not_allowed", f"這個用戶端不能使用通路 {chan}")
+            try:
+                res = runtime.turn(STORE, str(b.get("customer_id") or ""), text[:500], channel=chan, session_id=b.get("session_id"), polish=True)
+            except KeyError:
+                raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
+            STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "api", json.dumps({"client": client["id"]}, ensure_ascii=False)))
+            if AUTOLEARN:
+                learn.maybe_run_async(STORE)
+            return 200, apigw.public_reply(res, cfg["channels"][chan]), []
+        if method == "POST" and path == "/v1/feedback":
+            if b.get("value") not in ("up", "down"):
+                raise apigw.ApiError(400, "bad_request", "value 必須是 up 或 down")
+            ctx = apigw.handoff_context(STORE, cfg, b.get("conversation_id") or 0, client)  # 順便確認這則對話屬於這個用戶端的通路
+            events(type("R", (), {"body": {"conv_id": ctx["conversation_id"], "type": "feedback", "data": {"value": b["value"], "client": client["id"]}}})())
+            return 200, {"ok": True}, []
+        m = re.match(r"^/v1/conversations/(\d+)/handoff$", path)
+        if method == "GET" and m:
+            return 200, apigw.handoff_context(STORE, cfg, m.group(1), client), []
+        raise apigw.ApiError(404, "not_found", "沒有這個 API")
+    except apigw.ApiError as e:
+        if e.status not in (401, 429):
+            apigw.failed(STORE, client)
+        return e.status, e.body(), ([("Retry-After", str(e.retry_after))] if e.retry_after else [])
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        apigw.failed(STORE, client)
+        return 500, {"error": {"code": "internal_error", "message": "伺服器內部錯誤"}}, []
+
+
+@route("GET", "/api/apiclients")
+def apiclients(req):
+    cfg = STORE.snapshot()
+    return {"items": apigw.status(STORE, cfg), "can_key": req.auth_mode == "demo" or req.user["role"] in ("admin", "data")}
+
+
+@route("POST", "/api/apiclients/([A-Za-z0-9_\\-]+)/(key|revoke)")
+def apiclients_act(req, cid, act):
+    if req.user["role"] not in ("admin", "data"):
+        raise governance.Forbidden(f"API 金鑰只有系統管理員或數據團隊能管理，{req.user['role_name']}沒有這個權限")
+    cfg = STORE.snapshot()
+    c = apigw.clients(cfg).get(cid)
+    if not c:
+        raise Http(404, "沒有這個 API 用戶端")
+    if act == "key":
+        had = bool(STORE.q("SELECT 1 FROM api_keys WHERE client_id=?", (cid,)))
+        key = apigw.issue(STORE, cfg, cid, req.user["name"])
+        STORE.audit(req.user, "重新產生 API 金鑰" if had else "產生 API 金鑰", cid, f"{c['name']}・fp_{key.split('_')[1]}_…" + ("・舊金鑰已失效" if had else ""))
+        return {"ok": True, "key": key}
+    apigw.revoke(STORE, cid)
+    STORE.audit(req.user, "撤銷 API 金鑰", cid, c["name"])
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- 合規對照
@@ -938,6 +1013,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         u = urlparse(self.path)
+        if u.path.startswith("/v1/"):  # 對外 API：不經過整站存取密碼與登入，改驗 API 金鑰
+            if GATE.locked:
+                return self._send(503, {"error": {"code": "locked", "message": "這個環境尚未設定存取密碼，暫不開放"}})
+            self.body, n = {}, int(self.headers.get("Content-Length") or 0)
+            if n > 64 * 1024:
+                return self._send(413, {"error": {"code": "too_large", "message": "內容太大"}})
+            if n:
+                try:
+                    self.body = json.loads(self.rfile.read(n) or b"{}")
+                    if not isinstance(self.body, dict):
+                        raise ValueError
+                except ValueError:
+                    return self._send(400, {"error": {"code": "bad_request", "message": "請求內容不是合法的 JSON 物件"}})
+            code, out, headers = _v1(self, method, u.path)
+            return self._send(code, out, headers=headers)
         if self._gate(method, u.path):
             return
         if method == "GET" and u.path in ("/download/package", "/download/installer"):  # 公司電腦版：通過存取密碼後才能下載
@@ -1014,12 +1104,13 @@ def make_store(path, reset=False):
     STORE = Store(path)
     population.attach(STORE)
     accounts.attach(STORE)
+    apigw.attach(STORE)
     VAULT = None if path == ":memory:" else os.environ.get("FP_VAULT", seed.VAULT)
     llm.CONN = llm.Connection(None if path == ":memory:" else os.path.join(os.path.dirname(path), "llm_connection.json"))
     if reset or STORE.is_empty():
         STORE.reset(seed.CONFIG)
     else:
-        added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
+        added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies", "api_clients"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
         if "security" not in STORE.snapshot().get("settings", {}):
             added += STORE.ensure({"settings": [d for d in seed.CONFIG["settings"] if d["id"] == "security"]}, ("settings",))
         if added:

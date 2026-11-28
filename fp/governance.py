@@ -86,6 +86,17 @@ def validate(cfg, coll, body):
             bad = accounts.check_policy(body)
             if bad:
                 raise Invalid(bad)
+        elif coll == "api_clients":
+            _need(body, "name", "owner", "channels")
+            for c in body["channels"]:
+                if c not in cfg["channels"]:
+                    raise Invalid(f"通路 {c} 不存在")
+            for k, lo, hi, label in (("rate_per_min", 1, 6000, "每分鐘上限"), ("daily_quota", 1, 10000000, "每日配額")):
+                v = body.get(k)
+                if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                    raise Invalid(f"「{label}」要是 {lo}～{hi} 的整數")
+            if not isinstance(body.get("enabled", True), bool):
+                raise Invalid("「啟用」只能是 是／否")
         elif coll == "channels":
             _need(body, "name", "audience")
             if body.get("external") and not str(body.get("disclosure", "")).strip():

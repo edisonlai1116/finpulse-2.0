@@ -85,6 +85,20 @@
 - 對話開場固定顯示 AI 揭露（各通路可設定，對客通路必填）；客戶說要找真人就轉接。
 - 正式登入後，示範用的功能（示範腳本、重置、產生模擬流量、調整示意客戶）會關閉。
 
+## 對外 API（給要串接的系統）
+
+管理平台「對外 API」頁。行內的 App 後端、客服系統用程式呼叫 Agent，走 `/v1`，和管理畫面的 `/api` 分開：`/v1` 只認 API 金鑰（`Authorization: Bearer …`），不吃登入 Cookie，也不經過整站存取密碼。
+
+- **用戶端**（誰能呼叫）是設定：名稱、負責單位、可用通路、每分鐘上限、每日配額。新增或調整是高風險變更單。金鑰另外產生，只顯示一次，資料庫只存雜湊；可重新產生（舊的立刻失效）與撤銷。
+- **端點**：`POST /v1/chat`、`POST /v1/feedback`、`GET /v1/conversations/{id}/handoff`（轉真人時的交接內容）、`GET /v1/health`、`GET /v1/openapi.json`（OpenAPI 3 規格）。
+- 回應只有回覆內容與必要欄位，不含執行軌跡、成本、內部規則代號。超過上限回 429 與 `Retry-After`。
+- 客戶身分由呼叫端負責驗證，平台只認呼叫端帶來的客戶代號。限流計數在單一主機的記憶體。
+
+```
+curl -X POST http://localhost:8080/v1/chat -H "Authorization: Bearer <金鑰>" -H "Content-Type: application/json" \
+  -d '{"customer_id":"C001","text":"幣倍卡機場貴賓室可以用幾次"}'
+```
+
 ## 評測：題庫、品質面向、模型裁判
 
 「管理平台 → 評測題庫」。

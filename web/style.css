@@ -262,3 +262,7 @@ a.lk{color:var(--gold);font-weight:900;cursor:pointer;white-space:nowrap}
 .cmpb{display:grid;grid-template-columns:repeat(4,1fr);gap:3px}.cmpb i{height:9px;border-radius:2px;background:var(--gray)}.cmpb i.on{background:var(--navy)}
 .cmpc .kgp td:first-child{white-space:nowrap}
 @media(max-width:820px){.cmpd{grid-template-columns:70px 70px 1fr}table.cmp td:nth-child(1){width:auto}.cmpc .kgp td:first-child{white-space:normal}}
+
+/* ---- 對外 API ---- */
+pre.apipre{font-family:Consolas,Menlo,"Courier New",monospace;font-size:12px;line-height:1.55;background:#0F1F3A;color:#E6ECF5;border-radius:6px;padding:10px 12px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-all}
+a.b{display:inline-flex;align-items:center;border-radius:5px;padding:5px 12px;font-weight:900;font-size:13px;white-space:nowrap;text-decoration:none;background:#fff;color:var(--navy);border:1px solid var(--line)}

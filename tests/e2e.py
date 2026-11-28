@@ -199,7 +199,7 @@ async def main():
         await pg.click("button:has-text('產生 60 則模擬流量')")
         await pg.wait_for_function("document.querySelector('.kpi b') && +document.querySelector('.kpi b').textContent >= 60", timeout=30000)
         await shot("dashboard")
-        for page in ["kb", "arch", "tools", "models", "products", "market", "personas", "guardrails", "roles", "comply", "audit", "evals", "logs"]:
+        for page in ["kb", "arch", "tools", "models", "products", "market", "personas", "guardrails", "roles", "comply", "audit", "evals", "logs", "api"]:
             await open_(page)
             assert await pg.locator("#main h1").count() == 1, page
             assert "note r" not in await pg.inner_html("#main"), f"{page} 顯示錯誤"
@@ -402,6 +402,7 @@ async def main():
         assert "| 正卡 | NT$3,000 |" in await pg.input_value("#f_text")
         await shot("kb_import")
         gw.shutdown()
+        gw.server_close()  # 連接埠也關掉：之後的對話連不上模型會立刻改用規則草稿，不會卡到逾時
 
         # 14 知識圖譜：點節點看屬性與關係、拖曳、縮放、隱藏一類節點
         await open_("graph")
@@ -449,6 +450,28 @@ async def main():
         assert "轉接客服專員" in await pg.inner_text("#ms")
         await pg.evaluate("A.view('back')")
         await settle()
+
+        # 14c 對外 API：產生金鑰（只顯示一次）→ 用金鑰試打 → 用量跟著增加
+        await pg.select_option("#user", "u_data")
+        await settle()
+        await open_("api")
+        await pg.evaluate("A.sel('api_clients','app_backend')")
+        await settle()
+        assert "尚未發金鑰" in await pg.inner_text("#main")
+        await pg.click("text=產生金鑰")
+        await pg.wait_for_selector("#apikey")
+        api_key = await pg.inner_text("#apikey")
+        assert api_key.startswith("fp_")
+        await pg.click("text=用這把金鑰試打一次")
+        await pg.wait_for_selector("#apiout")
+        out = await pg.inner_text("#apiout")
+        assert "HTTP 200" in out and '"messages"' in out and "4 次" in out and "trace" not in out, out[:300]
+        body = await pg.inner_text("#main")
+        assert "可呼叫" in body and "/v1/chat" in body
+        await shot("api")
+        await pg.evaluate("A.sel('api_clients','cc_desk')")
+        await settle()
+        assert api_key not in await pg.inner_text("#main"), "換一個用戶端後不應該還看得到金鑰"
 
         # 15 帳號與登入：切到帳號密碼 → 發臨時密碼 → 登出 → 錯誤密碼 → 臨時密碼登入被要求先改 → 稽核可驗證 → 切回示範模式
         n_err = len(errs)

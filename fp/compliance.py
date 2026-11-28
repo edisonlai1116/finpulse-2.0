@@ -78,6 +78,8 @@ def scenario(cfg, agent, active=None):
         "actions": {"read_only": not writes, "writes": writes,
                     "text": "全部是唯讀的查詢、計算與檢索；不能寫入、不能送出申請、不能交易" if not writes else "可寫入的工具：" + "、".join(writes)},
         "outputs": [{"name": c["name"], "audience": c.get("audience", ""), "status": c.get("status", ""), "external": c in external, "disclosure": c.get("disclosure", "")} for c in chans]
+                   + [{"name": f"API 用戶端：{c['name']}", "audience": f"{c.get('owner', '')}・每分鐘上限 {c.get('rate_per_min')}・每日 {c.get('daily_quota')}", "status": "", "external": False, "disclosure": ""}
+                      for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True) and set(c.get("channels", [])) & set(agent.get("channels", []))]
                    + [{"name": "對話紀錄與執行軌跡", "audience": "平台內，供審核與稽核", "status": "", "external": False, "disclosure": ""}]
                    + [{"name": f"回覆潤飾模型：{model}", "audience": "內容會送到行外的模型服務" if outside else "行內或地端" if active and active.get("source") != "rules" else "未使用模型，回覆由規則產生",
                        "status": "", "external": outside, "disclosure": ""}],
@@ -98,6 +100,26 @@ def scenario(cfg, agent, active=None):
 
 def scenarios(cfg, active=None):
     return [scenario(cfg, a, active) for a in cfg["agents"].values()]
+
+
+def level_change(cfg, change):
+    """這張變更單核准後，哪些場景的風險等級會變。重大變更要重新評估——直接算給核准的人看。"""
+    coll = change.get("coll")
+    if coll not in ("agents", "tools", "channels", "skills"):
+        return []
+    after = json.loads(json.dumps({k: cfg.get(k, {}) for k in ("agents", "tools", "channels", "skills", "settings", "api_clients")}))
+    if change.get("after") is None:
+        after[coll].pop(change["doc_id"], None)
+    else:
+        after[coll][change["doc_id"]] = change["after"]
+    old = {c["id"]: c for c in scenarios(cfg)}
+    out = []
+    for c in scenarios(after):
+        o = old.get(c["id"])
+        dims = [f"{d['name']} {od['level']}→{d['level']}" for d, od in zip(c["risk"]["dims"], o["risk"]["dims"]) if d["level"] != od["level"]] if o else []
+        if not o or o["risk"]["level"] != c["risk"]["level"] or dims:
+            out.append({"agent": c["name"], "before": o["risk"]["name"] if o else "（新場景）", "after": c["risk"]["name"], "up": not o or c["risk"]["level"] > o["risk"]["level"], "dims": dims})
+    return out
 
 
 # ---------------------------------------------------------------- 逐項舉證
@@ -138,6 +160,8 @@ def evidence(store, cfg, active=None):
         "tools": len(cfg["tools"]), "tools_readonly": len([t for t in cfg["tools"].values() if not action_level(t)]),
         "disclosure": [[c["name"], bool(c.get("disclosure"))] for c in chans],
         "model": active or {"source": "rules", "label": "規則草稿", "model": ""},
+        "api_clients": len([c for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True)]), "api_keys": _n(store, "SELECT COUNT(*) n FROM api_keys"),
+        "api_limited": _n(store, "SELECT COALESCE(SUM(limited),0) n FROM api_usage"),
         "auth_mode": accounts.mode(store), "policy": accounts.policy(cfg), "identities": len([a for a in cfg["agents"].values() if a.get("identity")]),
     }
 
@@ -201,12 +225,14 @@ def controls(e):
               f"待審回覆 {e['reviews_pending']} 則、已審 {e['reviews_done']} 則；上架中 {e['agents_live']}／{e['agents']} 個 Agent", "", "replies"),
         _item(B, "風險分級", "依資料敏感度、動作影響、能力邊界分級，就高不就低", "每個場景依三個面向自動算出 L1–L4，取最高的那一級", PART,
               "；".join(f"{n} {lv}" for n, lv, _ in e["levels"]), "各級的判定標準是平台自訂的對照，要換成行內核定的標準", "comply"),
-        _item(B, "風險分級", "納入生命週期管理，重大變更時重新評估", "工具、通路、情境一改，分級立即重算；這些變更本身要走變更單", PART, "Agent 的變更屬中風險，主管核准",
-              "核准畫面還沒有顯示「這張變更單會讓分級從幾級變幾級」", "review"),
+        _item(B, "風險分級", "納入生命週期管理，重大變更時重新評估", "工具、通路、情境一改，分級立即重算；核准前的「影響評估」會列出這張變更單讓哪個場景從幾級變幾級", OK,
+              "Agent、工具、通路的變更都要走變更單；Agent 屬中風險，主管核准", "", "review"),
         _item(B, "安全控管｜身分", "把代理 AI 當成有行動能力的非人類身分來管", "每個 Agent 有獨立身分，權限＝授權給它的工具與通路；人員另有帳號與角色", OK if e["identities"] == e["agents"] else PART,
               f"{e['identities']}／{e['agents']} 個 Agent 有獨立身分", "Agent 身分還沒有接行內的身分管理系統（憑證輪替、到期）", "agents"),
         _item(B, "安全控管｜設備與執行環境、網路", "限制執行環境與可連線的對象", "後端只用 Python 內建函式庫、可離線執行；對外連線只有「模型」頁設定的端點", TODO,
               f"目前模型：{e['model']['label']}", "網路區隔、主機強化、容器與金鑰管理屬於部署，要依行內環境設計"),
+        _item(B, "安全控管｜身分", "其他系統來呼叫時要驗證身分、限制用量", "對外 API 每個用戶端一把金鑰（只存雜湊，可重新產生與撤銷）、限定可用通路、每分鐘上限與每日配額；新增用戶端要覆核", OK,
+              f"啟用中的用戶端 {e['api_clients']} 個、已發金鑰 {e['api_keys']} 把；被限流擋下 {e['api_limited']} 次", "限流計數放在單一主機的記憶體；多台主機要改用共用的計數服務。正式環境建議再放到行內 API 管理平台後面（mTLS、IP 白名單）", "api"),
         _item(B, "安全控管｜應用與工作負載", "限制可呼叫的工具（最小權限）", "Agent 只能透過工具閘道取資料；沒授權的工具呼叫不到；上架前檢查情境需要的工具都已授權", OK,
               f"工具 {e['tools']} 個，全部登記來源與權限", "", "tools"),
         _item(B, "安全控管｜資料", "保護敏感資料", "輸入個資遮蔽、工具唯讀、輪廓只取級距、對客內容只引用有來源的已發布筆記", OK if e["pii"] else PART,

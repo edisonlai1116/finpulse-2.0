@@ -150,7 +150,7 @@ function genHtml(u) {
 }
 
 /* ============================== 後台：共用 ============================== */
-const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'],
+const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['營運', 'arch', '系統架構'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'], ['Agent', 'tools', '工具'], ['Agent', 'models', '模型'], ['Agent', 'api', '對外 API'],
   ['語意層', 'sem', '詞庫・本體・字典'], ['語意層', 'graph', '知識圖譜'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'],
   ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'], ['治理', 'roles', '帳號與權限'], ['治理', 'comply', '合規對照'], ['治理', 'audit', '稽核紀錄'],
@@ -844,6 +844,34 @@ const P = {
     return head('帳號與權限', '誰可以登入、誰可以改什麼、誰可以核准什麼。帳號異動與政策調整都走覆核，並留下稽核紀錄', tab === 'acc' ? `<span class="mut sm">變更風險 ${riskTag('高')}</span><button class="b g" onclick="A.sel('users','__new')">＋ 新增帳號</button>` : '') + top + seg + body;
   },
 
+  async api() {
+    await need('channels');
+    const st = Object.fromEntries((await api('GET', '/api/apiclients')).items.map(x => [x.id, x])), canKey = ['admin', 'data'].includes(me().role), key = S.tab.apiKey;
+    const origin = location.origin, sample = `curl -X POST ${origin}/v1/chat \\\n  -H "Authorization: Bearer <金鑰>" -H "Content-Type: application/json" \\\n  -d '{"customer_id":"C001","text":"幣倍卡機場貴賓室可以用幾次"}'`;
+    const list = await collPage({coll: 'api_clients', title: '', desc: '', del: true, wide: true, bare: true,
+      spec: [['name', '名稱', 'text'], ['owner', '負責單位', 'text'], ['channels', '可用通路', 'multi', () => D.channels.map(c => [c.id, c.name])], ['rate_per_min', '每分鐘上限', 'number', null, '超過回 429，並告知幾秒後再試'],
+        ['daily_quota', '每日配額', 'number'], ['enabled', '狀態', 'bool', '啟用（取消勾選＝立刻拒絕這個用戶端的所有呼叫）'], ['note', '用途說明', 'textarea', 2]],
+      blank: {name: '', owner: '', channels: ['staff'], rate_per_min: 60, daily_quota: 10000, enabled: true, note: ''},
+      cols: [['用戶端', c => `<b>${esc(c.name)}</b><div class="mut sm">${c.id}・${esc(c.owner || '')}</div>`], ['通路', c => (c.channels || []).map(x => esc(byId('channels', x)?.name || x)).join('、')],
+        ['狀態', c => c.enabled === false ? '<span class="tag bad">停用</span>' : (st[c.id] || {}).has_key ? '<span class="tag ok">可呼叫</span>' : '<span class="tag g">尚未發金鑰</span>'],
+        ['今日用量', c => { const u = st[c.id] || {}; return `${(u.today || 0).toLocaleString('en-US')}<span class="mut">／${(c.daily_quota || 0).toLocaleString('en-US')}</span>${u.today_limited ? ` <span class="tag bad">被擋 ${u.today_limited}</span>` : ''}`; }],
+        ['最近呼叫', c => (st[c.id] || {}).last_used ? `<span class="sm">${st[c.id].last_used.slice(5, 16)}</span>` : '<span class="mut">—</span>']],
+      note: '新增或調整用戶端屬高風險（多開一個可以用程式呼叫平台的入口）：數據團隊或系統管理員送出，風控法遵核准後生效。',
+      bottom: (items, doc) => { const u = st[doc.id]; if (!doc.id || !u) return ''; return `<div class="card dt"><div class="h2">${esc(doc.name)} 的金鑰<small>只顯示一次；平台只保存雜湊</small></div>
+        <table class="kgp"><tr><td>金鑰</td><td>${u.has_key ? `<code>${esc(u.key_hint)}</code>　${esc(u.created.slice(0, 16))} 由 ${esc(u.created_by)} 產生` : '<span class="mut">尚未產生</span>'}</td></tr>
+          <tr><td>近 7 天</td><td>${(u.week || 0).toLocaleString('en-US')} 次呼叫${u.week_limited ? `，其中 ${u.week_limited} 次因超過上限被擋` : ''}${u.today_errors ? `；今日錯誤 ${u.today_errors} 次` : ''}</td></tr></table>
+        ${key && key.id === doc.id ? `<div class="tmpw" id="apikey" style="font-size:15px">${esc(key.key)}</div><div class="note">請立刻複製到對方系統的密碼庫。離開這一頁就看不到了；遺失只能重新產生（舊的同時失效）。</div>
+          <div class="syn"><button class="b l" onclick="A.apiTry()">用這把金鑰試打一次</button></div>${S.tab.apiOut ? `<pre class="apipre" id="apiout">${esc(S.tab.apiOut)}</pre>` : ''}` : ''}
+        ${canKey ? `<div class="syn"><button class="b" onclick="A.apiKey('${doc.id}','key',${u.has_key})">${u.has_key ? '重新產生金鑰' : '產生金鑰'}</button><button class="b bad" onclick="A.apiKey('${doc.id}','revoke',true)"${u.has_key ? '' : ' disabled'}>撤銷金鑰</button></div>` : '<div class="note b">產生與撤銷金鑰需要系統管理員或數據團隊。</div>'}</div>`; }});
+    const ep = [['POST', '/v1/chat', '送出一則客戶訊息，取得回覆、是否轉真人、建議按鈕、來源'], ['POST', '/v1/feedback', '回報客戶按了滿意或不滿意；不滿意的會進回覆審核'],
+      ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因），專員不用請客戶再說一次'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
+    return head('對外 API', '讓行內的 App 後端、客服系統用程式呼叫 Agent。每個系統一把金鑰、限定通路、有流量上限；和管理畫面的登入分開', `<span class="mut sm">變更風險 ${riskTag('高')}</span><a class="b l" href="/v1/openapi.json" target="_blank" rel="noopener">OpenAPI 規格</a><button class="b g" onclick="A.sel('api_clients','__new')">＋ 新增用戶端</button>`)
+      + list + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">端點<small>版本 v1；格式有不相容的變動會出 v2</small></div></div><table>${ep.map(e => `<tr><td><span class="tag ${e[0] === 'GET' ? 'ok' : 'n'}">${e[0]}</span></td><td><code>${e[1]}</code></td><td class="sm">${e[2]}</td></tr>`).join('')}</table></div>
+        <div class="card dt"><div class="h2">呼叫範例</div><pre class="apipre">${esc(sample)}</pre>
+          <div class="note b">回應只有回覆內容與必要欄位，不含執行軌跡、成本與內部規則代號。同一段對話請帶回 <code>session_id</code> 才能接續追問。客戶身分由呼叫端負責驗證，平台只認呼叫端帶來的客戶代號。</div>
+          <div class="note">PoC 的限制：限流計數在單一主機的記憶體；正式環境建議放在行內 API 管理平台後面，再加 mTLS 或來源 IP 白名單。</div></div></div>`;
+  },
+
   async comply() {
     const d = await api('GET', '/api/compliance'), tab = S.tab.cmp || 'ai', cls = {'已具備': 'ok', '部分具備': 'g', '導入時補齊': 'bad', '機構層級': 'n'};
     const kpis = `<div class="grid" style="grid-template-columns:repeat(4,1fr)">${Object.entries(d.tally).map(([k, v]) => `<div class="card kpi"><b>${v}</b><span><span class="tag ${cls[k]}">${k}</span></span><i>${esc(d.status_note[k])}</i></div>`).join('')}</div>`;
@@ -969,12 +997,17 @@ const A = {
     const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get('Content-Disposition') || '').replace(/.*filename="([^"]+)".*/, '$1') || 'audit.csv'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('✓ 已匯出；這次匯出也記在稽核紀錄'); await renderBack(); }); },
   async cmpReport() { await guard(async () => { const r = await fetch('/api/compliance/report', {headers: {'X-User': S.uid, 'X-FP-Request': '1'}}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '下載失敗');
     const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get('Content-Disposition') || '').replace(/.*filename="([^"]+)".*/, '$1') || 'report.html'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('✓ 已下載；用瀏覽器開啟後可列印或另存 PDF'); }); },
+  async apiKey(id, act, had) { await guard(async () => { if (act === 'revoke' ? !confirm('撤銷後，對方系統立刻無法呼叫。確定嗎？') : had && !confirm('重新產生後，舊金鑰立刻失效，對方系統要換上新的才能繼續呼叫。確定嗎？')) return;
+    const r = await api('POST', `/api/apiclients/${id}/${act}`, {}); S.tab.apiKey = act === 'key' ? {id, key: r.key} : null; S.tab.apiOut = ''; toast(act === 'key' ? '✓ 金鑰已產生，請立刻複製' : '已撤銷', act === 'key' ? '' : 'w'); await renderBack(); }); },
+  async apiTry() { await guard(async () => { const k = S.tab.apiKey, c = byId('api_clients', k.id), staff = (c.channels || [])[0] === 'staff';
+    const r = await fetch('/v1/chat', {method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + k.key}, body: JSON.stringify({customer_id: 'C001', text: staff ? '有沒有更適合我的卡？' : '幣倍卡機場貴賓室可以用幾次'})});
+    S.tab.apiOut = 'HTTP ' + r.status + '\n' + JSON.stringify(await r.json(), null, 2); await renderBack(); }); },
   async auditVerify() { await guard(async () => { S.tab.audV = await api('GET', '/api/audit/verify'); S.tab.audV.at = new Date().toLocaleTimeString('zh-TW', {hour12: false}); toast(S.tab.audV.ok ? '✓ 稽核紀錄完整，沒有被改動' : '✗ 稽核紀錄不完整', S.tab.audV.ok ? '' : 'r'); await renderBack(); }); },
   cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; if (/^S?\d{1,7}$/.test(id)) id = 'S' + id.replace('S', '').padStart(7, '0');  // 「42」「S42」都當成 S0000042
     const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
     render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S0000001 到 S' + String(S.boot.population).padStart(7, '0') + '）', 'r'); await render(); }); },
   chan(c) { S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
-  sel(k, v) { S.sel[k] = v; delete S.draft[k]; if (k === 'notes') { delete S.tab.kbimport; S.tab.kbnew = ''; }  // 換一篇或按「新增」就不再帶入上次匯入的草稿
+  sel(k, v) { S.sel[k] = v; delete S.draft[k]; if (k === 'api_clients') { S.tab.apiKey = null; S.tab.apiOut = ''; } if (k === 'notes') { delete S.tab.kbimport; S.tab.kbnew = ''; }  // 換一篇或按「新增」就不再帶入上次匯入的草稿
     guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
   tabs(k, v) { S.tab[k] = v; guard(renderBack); },
   kgAsk(q) { S.view = 'front'; guard(async () => { await render(); await send(q); }); },
@@ -1083,7 +1116,7 @@ const A = {
   async decide(id, act) { await guard(async () => { const c = await api('POST', `/api/changes/${id}/${act}`, {}); toast(act === 'approve' ? '✓ 已核准並生效：' + c.title : '已退回：' + c.title, act === 'approve' ? '' : 'w'); $('drawer').classList.remove('on'); S.boot = await api('GET', '/api/bootstrap'); await renderBack(); }); },
   async impact(id) { await guard(async () => { drawer(closeBtn('影響評估') + '<div class="mut">正在把這張變更單套在設定副本上，重跑評測題庫…</div>'); const r = await api('GET', `/api/changes/${id}/impact`);
     drawer(closeBtn('影響評估｜變更單 #' + id) + `<div class="grid" style="grid-template-columns:1fr 1fr 1fr"><div class="card kpi"><b>${r.before_passed}／${r.total}</b><span>變更前通過</span></div><div class="card kpi"><b>${r.after_passed}／${r.total}</b><span>變更後通過</span></div><div class="card kpi"><b style="color:${r.regressions ? 'var(--bad)' : 'var(--ok)'}">${r.regressions}</b><span>原本通過、變更後不通過</span></div></div>
-      ${r.gate && !r.gate.ok ? `<div class="note r">變更後的通過率 ${Math.round(r.gate.rate * 100)}% 低於發布門檻 ${Math.round(r.gate.min * 100)}%。建議先退回修正，或確認題庫的預期答案是否需要更新。</div>` : ''}<div class="note ${r.changed.length ? '' : 'b'}">${r.changed.length ? `有 ${r.changed.length} 題的答案會改變。請確認這是預期的結果；若是，核准後記得更新題庫的預期答案。` : '題庫裡沒有題目的答案受影響。'}</div>
+      ${r.gate && !r.gate.ok ? `<div class="note r">變更後的通過率 ${Math.round(r.gate.rate * 100)}% 低於發布門檻 ${Math.round(r.gate.min * 100)}%。建議先退回修正，或確認題庫的預期答案是否需要更新。</div>` : ''}${(r.risk_levels || []).map(x => `<div class="note ${x.up ? 'r' : 'b'}" id="lvchg">風險分級：<b>${esc(x.agent)}</b> ${esc(x.before)} → <b>${esc(x.after)}</b>${x.dims.length ? '（' + esc(x.dims.join('、')) + '）' : ''}。${x.up ? '等級升高，請確認覆核、監控與停用機制是否足夠。' : ''}</div>`).join('')}<div class="note ${r.changed.length ? '' : 'b'}">${r.changed.length ? `有 ${r.changed.length} 題的答案會改變。請確認這是預期的結果；若是，核准後記得更新題庫的預期答案。` : '題庫裡沒有題目的答案受影響。'}</div>
       ${r.changed.map(c => `<div class="g"><b>${esc(c.question)}　${c.before_ok ? '<span class="tag ok">前：通過</span>' : '<span class="tag bad">前：未通過</span>'} → ${c.after_ok ? '<span class="tag ok">後：通過</span>' : '<span class="tag bad">後：未通過</span>'}</b><div class="mut sm">變更前</div><div class="diff">${esc(c.before)}</div><div class="mut sm">變更後</div><div class="diff" style="background:var(--goldbg)">${esc(c.after)}</div>${c.why ? `<div class="sm" style="color:var(--bad)">${esc(c.why)}</div>` : ''}</div>`).join('')}
       <div class="mut sm">評估只在副本上執行，沒有動到正式設定。</div>`); }); },
   async versions(coll, id) { await guard(async () => { const vs = (await api('GET', `/api/versions/${coll}/${id}`)).versions;
