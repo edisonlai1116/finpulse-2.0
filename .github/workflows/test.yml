@@ -4,10 +4,15 @@ on:
   pull_request:
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python: ["3.8", "3.12"]   # 公司電腦最低 3.7（GitHub 已不提供），用 3.8 代表舊版、3.12 代表新版
+        include:
+          - os: ubuntu-22.04   # 舊版 Python（公司電腦最低 3.7，GitHub 只剩 3.8 以上可裝）
+            python: "3.8"
+          - os: ubuntu-latest
+            python: "3.12"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
