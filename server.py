@@ -278,7 +278,22 @@ def _v1(h, method, path):
             STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "api", json.dumps({"client": client["id"]}, ensure_ascii=False)))
             if AUTOLEARN:
                 learn.maybe_run_async(STORE)
+            rollout.maybe_guard(STORE)
             return 200, apigw.public_reply(res, cfg["channels"][chan]), []
+        if method == "GET" and path == "/v1/recommendation":  # App 首頁要顯示的推薦（已套用分批上線的分組）
+            q = h.query
+            try:
+                top = runtime.home(STORE, str(q.get("customer_id") or ""), "cust")["top"]
+            except KeyError:
+                raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
+            return 200, {"recommendation": apigw.public_reco(top)}, []
+        if method == "POST" and path == "/v1/events":  # App 回報推薦被看到或被點擊（分批上線比較兩組用）
+            kind = {"impression": "shown", "click": "click"}.get(b.get("type"))
+            cid, oid = str(b.get("customer_id") or ""), str(b.get("offer_id") or "")
+            if not kind or not cid or oid not in cfg.get("offers", {}):
+                raise apigw.ApiError(400, "bad_request", "需要 customer_id、offer_id，type 為 impression 或 click")
+            n = rollout.log(STORE, cfg, cid, "offers", oid, kind)
+            return 200, {"ok": True, "recorded": n}, []
         if method == "POST" and path == "/v1/feedback":
             if b.get("value") not in ("up", "down"):
                 raise apigw.ApiError(400, "bad_request", "value 必須是 up 或 down")
@@ -482,6 +497,7 @@ def chat(req):
     res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True, seen_offers=seen)
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
+    rollout.maybe_guard(STORE)  # 灰度中的新版讓服務明顯變差 → 自動退回
     if req.user.get("front_only"):  # 試用同仁只拿回覆，不給執行軌跡與內部欄位
         res = {k: v for k, v in res.items() if k not in ("trace", "spans")}
     return res
@@ -490,12 +506,22 @@ def chat(req):
 @route("GET", "/api/home")
 def home(req):
     chan = req.query.get("channel", "cust")
-    return runtime.home(STORE, req.query["customer"], chan, log=chan == "cust")  # 客戶 App 首頁打開才算一次曝光（行員助理看到的不算）
+    fo = bool(req.user.get("front_only"))
+    # 分批上線的曝光：只算試用同仁在客戶 App 看到的；後台同仁預覽不算（正式環境由 App 經 /v1/events 回報）
+    res = runtime.home(STORE, req.query["customer"], chan, log=fo and chan == "cust")
+    if fo:  # 試用同仁只拿要顯示的內容，不給推薦原因、分數、分組與客戶特徵
+        top = res.get("top")
+        res = {"top": {k: top[k] for k in ("offer", "offer_id", "text", "cta", "rule", "type") if k in top} if top else None}
+    return res
 
 
 @route("POST", "/api/events")
 def events(req):
     b = req.body
+    if b.get("type") == "feedback" and getattr(req, "user", None) is not None:  # 畫面送來的評價：要帶這段對話的 session_id，不能對別人的對話按 👎
+        own = STORE.q("SELECT session_id FROM conversations WHERE id=?", (b.get("conv_id"),)) if b.get("conv_id") else []
+        if not own or own[0]["session_id"] != b.get("session_id"):
+            raise Http(403, "只能評價自己這段對話的回覆")
     STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), b.get("conv_id"), b["type"], json.dumps(b.get("data") or {}, ensure_ascii=False)))
     d = b.get("data") or {}
     if b["type"] == "cta_click" and d.get("offer"):  # 推薦被點了：有灰度在跑的話，記在客戶分到的那一組
@@ -1077,13 +1103,14 @@ def rollouts_list(req):
 @route("POST", "/api/rollouts/([A-Za-z0-9_\\-]+)/simulate")
 def rollouts_simulate(req, rid):
     """示範：模擬一批會看到這則內容的客戶來訪，讓灰度的比較有數字可看。兩組點擊機率相同，資料標為模擬。"""
-    demo_only("模擬灰度流量")
+    demo_only("模擬分批上線流量")
     cfg = STORE.snapshot()
     r = (cfg.get("rollouts") or {}).get(rid)
     if not r or r.get("status") != "灰度中":
-        raise Http(400, "只有灰度中的項目可以模擬流量")
-    out = rollout.simulate(STORE, cfg, r, n=max(50, min(5000, int(req.body.get("n", 3000)))))
-    STORE.audit(req.user, "模擬灰度流量", r["name"], f"{out['visitors']} 位客戶來訪、{out['chats']} 則對話")
+        raise Http(400, "只有試用中的項目可以模擬流量")
+    out = rollout.simulate(STORE, cfg, r, n=max(50, min(5000, int(req.body.get("n", 3000)))), lift=max(-5.0, min(10.0, float(req.body.get("lift", 0)))))
+    STORE.audit(req.user, "模擬分批上線流量", r["name"] + (f"（假設新版點擊機率高 {out['lift']} 個百分點）" if out["lift"] else ""), f"{out['visitors']} 位客戶來訪、{out['chats']} 則對話")
+    out["stopped"] = rollout.guard(STORE)
     return out
 
 
@@ -1298,6 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
             if GATE.locked:
                 return self._send(503, {"error": {"code": "locked", "message": "這個環境尚未設定存取密碼，暫不開放"}})
             self.body, n = {}, int(self.headers.get("Content-Length") or 0)
+            self.query = {k: v[0] for k, v in parse_qs(u.query).items()}
             if n > 64 * 1024:
                 return self._send(413, {"error": {"code": "too_large", "message": "內容太大"}})
             if n:

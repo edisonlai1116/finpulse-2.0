@@ -1,29 +1,43 @@
-"""灰度發布與 A/B：新版本先給一部分客戶，看數字再決定全量或退回。
+"""分批上線（灰度發布）與 A/B：新文案先給一部分客戶試用，看數字再決定全面上線或改回原版。
 
-數百萬客戶不能一次全換。每一項灰度是設定庫 rollouts 集合裡的一份文件，和其他設定一樣走變更單：
-  {id, name, coll: "offers"|"nudges", target: "O6", patch: {"copy": {...}}, percent: 10, status: "灰度中"|"已全量"|"已退回", note}
+數百萬客戶不能一次全換。每一項是設定庫 rollouts 集合裡的一份文件，和其他設定一樣走變更單：
+  {id, name, coll: "offers"|"nudges", target: "O6", patch: {"copy": {"簡潔": "..."}}, percent: 10, status: "灰度中"|"已全量"|"已退回", note}
+  （status 是資料值；畫面上顯示成「試用中／已全面上線／已改回原版」）
 
-  - 分組：依「灰度代號＋客戶編號」雜湊，同一位客戶永遠看到同一版；比例調高時，原本在新版的人不會被換回原版。
+  - 分組：依「代號＋客戶編號」雜湊，同一位客戶永遠看到同一版；比例只能往上調，往上調只會把人加進新版。
   - 執行期 apply(cfg, cid)：把這位客戶該看到的新版疊在設定副本上，只複製被改到的那個集合，其他集合原樣共用（不影響檢索快取）。
-  - 全量：核准後把新版內容寫回原本的設定（同一張變更單，見 governance._apply）；退回：低風險、立即生效。
-  - 比較：看過這則內容的客戶數、點擊的客戶數、點擊率；這段期間的對話回答率、轉真人率、👎、線上一次解決率。
-    每組人數不到門檻（settings/poc 的 ab）不下結論；用兩組比例檢定（95% 信賴）才說「有差」；含模擬流量一律標示。
+    patch 裡的字典欄位（例如 copy 的各種語氣）逐項覆蓋：只改「親切」版，「簡潔」版仍是目前核准的那一版。
+  - 試用期間鎖住：目標設定的對客文字與這項的新版內容都不能改（要改就先結束、另開一項），全面上線時不會蓋掉別人的修正。
+  - 紀錄：ab_log 記「看到」與「點擊」，組別以客戶「第一次看到時」的組別為準，點擊沿用；沒看到過的點擊不算。
+    對話只算「看過這則內容之後」的（ab_conv），沒看過的人不會稀釋比較。兩組都出現過的客戶不計入。
+  - 比較：點擊率用兩組比例檢定（95%）並給信賴區間；服務指標（轉真人、不滿意、答不出來）用單邊檢定，
+    三項一起看要做多重比較校正，還要差到「最小有意義差距」（settings/poc.ab.min_harm_pp）才算變差。
+  - 自動防護：新版讓服務明顯變差就自動改回原版。會反覆檢查，所以門檻更嚴（z ≥ 3.5、每組至少 100 則對話），並留稽核。
+  - 全面上線：核准後把新版內容寫回原本的設定（同一張變更單，見 governance._apply）；改回原版：低風險、立即生效。
 
-正式環境：分組規則不變（雜湊在 App 閘道或平台都可以算），曝光與點擊改由 App 埋點送進來。
+正式環境：分組規則不變（雜湊在 App 閘道或平台都可以算），看到與點擊由 App 經 /v1/events 送進來。
 """
 import hashlib
+import json
 import math
+import sys
+import threading
 
 from .store import now
 
 STATUSES = ("灰度中", "已全量", "已退回")
-TARGETS = {  # 可以灰度的設定種類 → 可以換的欄位（只換對客文字，條件與規則不在灰度範圍內）
+SHOW = {"灰度中": "試用中", "已全量": "已全面上線", "已退回": "已改回原版"}
+TARGETS = {  # 可以分批上線的設定種類 → 可以換的欄位（只換對客文字，條件與規則不在範圍內）
     "offers": {"name": "推薦文案", "fields": ("copy", "cta")},
     "nudges": {"name": "主動提醒文案", "fields": ("copy", "ask", "cta")},
 }
 ARMS = {"B": "新版", "A": "原版"}
-DEFAULT_AB = {"min_per_arm": 100, "conv_min_per_arm": 30}
-Z95 = 1.96
+DEFAULT_AB = {"min_per_arm": 100, "conv_min_per_arm": 30, "min_harm_pp": 3, "auto_stop": True}
+GUARD_USER = {"id": "system", "name": "分批上線自動防護", "role": "data", "role_name": "系統", "approve": [], "review": False, "admin": False, "readonly": False, "front_only": False}
+Z95 = 1.96      # 雙邊 95%
+Z_SAFE = 2.13   # 單邊 95%，三項服務指標一起看（0.05／3）
+Z_STOP = 3.5    # 自動改回：會反覆檢查，門檻更嚴（tools/ab_guard_check.py 驗證：兩版相同時 2 萬則對話內誤觸發約 3%）
+STOP_MIN_CONV = 100  # 自動改回至少每組要有這麼多則對話（太早看最容易誤判）
 
 
 def active(cfg):
@@ -31,18 +45,37 @@ def active(cfg):
 
 
 def arm(r, cid):
-    """B＝新版。雜湊落在 0–9999，小於比例×100 的進新版：比例只會把更多人「加進」新版，不會把人換回去。"""
+    """B＝新版。雜湊落在 0–9999，小於比例×100 的進新版：比例只會把更多人「加進」新版。"""
     h = int(hashlib.sha256(f"{r['id']}|{cid}".encode("utf-8")).hexdigest()[:8], 16) % 10000
     return "B" if h < float(r.get("percent", 0)) * 100 else "A"
 
 
+def _merge(cur, patch):
+    out = dict(cur)
+    for k, v in (patch or {}).items():
+        out[k] = dict(cur.get(k) or {}, **v) if isinstance(v, dict) and isinstance(cur.get(k), dict) else v
+    return out
+
+
 def merged(cfg, r):
     cur = (cfg.get(r["coll"]) or {}).get(r["target"])
-    return None if cur is None else dict(cur, **(r.get("patch") or {}))
+    return None if cur is None else _merge(cur, r.get("patch"))
+
+
+def changed(cfg, r):
+    """新版實際改了哪些地方：[(欄位, 語氣或空字串, 原版, 新版)]。"""
+    cur = (cfg.get(r["coll"]) or {}).get(r["target"]) or {}
+    out = []
+    for k, v in (r.get("patch") or {}).items():
+        if isinstance(v, dict) and isinstance(cur.get(k), dict):
+            out += [(k, t, cur[k].get(t), x) for t, x in v.items() if cur[k].get(t) != x]
+        elif cur.get(k) != v:
+            out.append((k, "", cur.get(k), v))
+    return out
 
 
 def apply(cfg, cid):
-    """回傳 (這位客戶看到的設定, {灰度代號: 'A' 或 'B'})。沒有進行中的灰度就原樣回傳。"""
+    """回傳 (這位客戶看到的設定, {代號: 'A' 或 'B'})。沒有進行中的就原樣回傳。"""
     act = active(cfg)
     if not act:
         return cfg, {}
@@ -63,16 +96,37 @@ def apply(cfg, cid):
 
 
 def tag(arms):
-    """存在對話紀錄的分組標記，前後加逗號方便查詢：,G1:B,G2:A,"""
+    """存在對話紀錄的分組標記（給人看、除錯用；統計用 ab_conv）：,G1:B,G2:A,"""
     return ("," + ",".join(f"{k}:{v}" for k, v in sorted(arms.items())) + ",") if arms else ""
 
 
+def _first_arm(store, rid, cid):
+    """這位客戶第一次看到時分在哪一組；看過兩組（比例調整過）或沒看過回 None。"""
+    r = store.q("SELECT MIN(arm) a, MAX(arm) b FROM ab_log WHERE exp=? AND customer_id=? AND kind='shown'", (rid, cid))
+    return r[0]["a"] if r and r[0]["a"] and r[0]["a"] == r[0]["b"] else None
+
+
 def log(store, cfg, cid, coll, target, kind, conv_id=None, simulated=False):
-    """某則內容被看到（shown）或被點擊（click）：只記有灰度在跑的那幾則。"""
+    """某則內容被看到（shown）或被點擊（click）。只記有分批上線在跑的那幾則；點擊一定要先看過，組別沿用看到時的。"""
+    n = 0
     for r in active(cfg):
-        if r["coll"] == coll and r["target"] == target:
-            store.x("INSERT INTO ab_log(at,exp,arm,customer_id,kind,conv_id,simulated) VALUES(?,?,?,?,?,?,?)",
-                    (now(), r["id"], arm(r, cid), cid, kind, conv_id, int(bool(simulated))))
+        if r["coll"] != coll or r["target"] != target:
+            continue
+        a = arm(r, cid) if kind == "shown" else _first_arm(store, r["id"], cid)
+        if a is None:
+            continue
+        store.x("INSERT INTO ab_log(at,exp,arm,customer_id,kind,conv_id,simulated) VALUES(?,?,?,?,?,?,?)",
+                (now(), r["id"], a, cid, kind, conv_id, int(bool(simulated))))
+        n += 1
+    return n
+
+
+def tag_conv(store, cfg, cid, conv_id):
+    """這則對話算進哪幾項的比較：只算客戶「已經看過那則內容」之後的對話。"""
+    for r in active(cfg):
+        a = _first_arm(store, r["id"], cid)
+        if a:
+            store.x("INSERT INTO ab_conv(conv_id,exp,arm) VALUES(?,?,?)", (conv_id, r["id"], a))
 
 
 def offer_id(cfg, name_or_id):
@@ -80,6 +134,16 @@ def offer_id(cfg, name_or_id):
     if name_or_id in offers:
         return name_or_id
     return next((o["id"] for o in offers.values() if o.get("name") == name_or_id), None)
+
+
+def locked(cfg, coll, doc_id, body):
+    """目標設定的對客文字在試用期間不能改（governance.validate 呼叫）。回傳錯誤訊息或 None。"""
+    cur = (cfg.get(coll) or {}).get(doc_id)
+    for r in active(cfg):
+        if r["coll"] == coll and r["target"] == doc_id and cur is not None:
+            if [k for k in TARGETS[coll]["fields"] if (body or {}).get(k) != cur.get(k)]:
+                return f"「{r['name']}」正在分批上線，這則的文案先不能改；請先全面上線或改回原版，再修改"
+    return None
 
 
 # ---------------------------------------------------------------- 驗證（governance.validate 呼叫）
@@ -90,29 +154,45 @@ def check(cfg, body):
         if body.get(k) in (None, "", {}, []):
             return f"缺少必要欄位「{k}」"
     if body["coll"] not in TARGETS:
-        return "目前只能灰度：" + "、".join(t["name"] for t in TARGETS.values())
+        return "目前只能分批上線：" + "、".join(t["name"] for t in TARGETS.values())
     if body["target"] not in (cfg.get(body["coll"]) or {}):
-        return f"找不到要灰度的對象 {body['target']}"
+        return f"找不到要試用的對象 {body['target']}"
     if body["status"] not in STATUSES:
         return "狀態只能是：" + "、".join(STATUSES)
     old = (cfg.get("rollouts") or {}).get(body["id"])
     if old and old.get("status") != "灰度中":
-        return f"這項灰度已經{old.get('status')}，不能再改；要再試新文案請另開一項"
+        return f"這項{SHOW.get(old.get('status'), old.get('status'))}，不能再改；要再試新文案請另開一項"
+    if old is None and body["status"] != "灰度中":
+        return "新的一項要從「試用中」開始"
     p = body.get("percent")
     if isinstance(p, bool) or not isinstance(p, (int, float)) or not 1 <= p <= 99:
-        return "新版比例要是 1～99 的數字（要給所有人請用「全量」）"
+        return "新版比例要是 1～99 的數字（要給所有人請用「全面上線」）"
+    if old:
+        if p < old.get("percent", 0):
+            return "比例只能往上調：往下調會讓已經看到新版的客戶換回原版。要停止請按「改回原版」"
+        if body["patch"] != old.get("patch") or body["coll"] != old["coll"] or body["target"] != old["target"]:
+            return "試用中不能改新版內容或對象（兩組的數字會混在一起）；請改回原版後另開一項"
+    if body.get("stopped") is not None and not isinstance(body["stopped"], str):
+        return "自動改回原因格式不對"
     if not isinstance(body["patch"], dict):
         return "新版內容格式不對"
     extra = [k for k in body["patch"] if k not in TARGETS[body["coll"]]["fields"]]
     if extra:
-        return "灰度只能換對客文字，不能改：" + "、".join(extra)
+        return "分批上線只能換對客文字，不能改：" + "、".join(extra)
+    cur = cfg[body["coll"]][body["target"]]
+    for k, v in body["patch"].items():
+        if isinstance(v, dict):
+            if not isinstance(cur.get(k), dict):
+                return f"「{k}」格式不對"
+            bad = [t for t in v if t not in cur[k]]
+            if bad:
+                return "沒有這種語氣：" + "、".join(bad)
     if body["status"] == "灰度中":
         dup = [r["name"] for r in active(cfg) if r["id"] != body["id"] and r["coll"] == body["coll"] and r["target"] == body["target"]]
         if dup:
-            return f"同一則內容已經有灰度在進行（{dup[0]}），先全量或退回再開新的"
-    cur = cfg[body["coll"]][body["target"]]
-    if all(cur.get(k) == v for k, v in body["patch"].items()):
-        return "新版內容和目前的一樣"
+            return f"同一則內容已經在分批上線（{dup[0]}），先全面上線或改回原版再開新的"
+        if not changed(cfg, body):
+            return "新版內容和目前的一樣"
     return None
 
 
@@ -122,7 +202,10 @@ def _z(x1, n1, x2, n2):
     """兩組比例檢定的 z 值（新版 − 原版）。"""
     if not n1 or not n2:
         return 0.0
+    x1, x2 = min(x1, n1), min(x2, n2)
     p = (x1 + x2) / (n1 + n2)
+    if not 0 < p < 1:
+        return 0.0
     se = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
     return 0.0 if se == 0 else (x1 / n1 - x2 / n2) / se
 
@@ -136,64 +219,137 @@ def ab_settings(cfg):
     return {k: doc.get(k, v) for k, v in DEFAULT_AB.items()}
 
 
+def _counts(store, rid):
+    """依客戶第一次看到時的組別：看過幾位、點過幾位、其中模擬幾位；兩組都看過的另計（不比較）。"""
+    rows = store.q("""SELECT f.a arm, f.a = f.b same, COUNT(*) shown, SUM(f.sim) sim,
+                        SUM(CASE WHEN EXISTS(SELECT 1 FROM ab_log c WHERE c.exp=? AND c.customer_id=f.customer_id AND c.kind='click' AND c.arm=f.a) THEN 1 ELSE 0 END) clicked
+                      FROM (SELECT customer_id, MIN(arm) a, MAX(arm) b, MAX(simulated) sim FROM ab_log WHERE exp=? AND kind='shown' GROUP BY customer_id) f
+                      GROUP BY f.a, f.a = f.b""", (rid, rid))
+    out, mixed = {"A": {"shown": 0, "clicked": 0, "sim": 0}, "B": {"shown": 0, "clicked": 0, "sim": 0}}, 0
+    for r in rows:
+        if not r["same"]:
+            mixed += r["shown"]
+        elif r["arm"] in out:
+            out[r["arm"]] = {"shown": r["shown"], "clicked": r["clicked"] or 0, "sim": r["sim"] or 0}
+    return out, mixed
+
+
 def stats(store, cfg, r):
     st = ab_settings(cfg)
-    arms = {a: {"arm": a, "name": ARMS[a], "shown": 0, "clicked": 0, "conv": 0, "ok": 0, "handoff": 0, "down": 0, "sessions": 0, "resolved": 0, "sim": 0} for a in ("B", "A")}
-    for row in store.q("SELECT arm, kind, COUNT(DISTINCT customer_id) n, SUM(simulated) sim FROM ab_log WHERE exp=? GROUP BY arm, kind", (r["id"],)):
-        if row["arm"] in arms:
-            arms[row["arm"]]["shown" if row["kind"] == "shown" else "clicked"] = row["n"]
-            arms[row["arm"]]["sim"] += row["sim"] or 0
+    cnt, mixed = _counts(store, r["id"])
+    arms = {a: dict(cnt[a], arm=a, name=ARMS[a], conv=0, ok=0, handoff=0, down=0, sessions=0, resolved=0) for a in ("B", "A")}
+    conv = store.q("SELECT x.arm, c.id, c.session_id, c.ok, c.handoff, c.simulated FROM ab_conv x JOIN conversations c ON c.id = x.conv_id WHERE x.exp=?", (r["id"],))
+    down = set()
+    for e in store.q("SELECT e.conv_id, e.data FROM events e JOIN ab_conv x ON x.conv_id = e.conv_id WHERE x.exp=? AND e.type='feedback'", (r["id"],)):
+        try:
+            if (json.loads(e["data"] or "{}") or {}).get("value") == "down":
+                down.add(e["conv_id"])
+        except (ValueError, AttributeError):
+            pass
+    sess = {}
+    for c in conv:
+        d = arms.get(c["arm"])
+        if d is None:
+            continue
+        d["conv"] += 1
+        d["ok"] += c["ok"]
+        d["handoff"] += c["handoff"]
+        d["down"] += c["id"] in down
+        d["sim"] += c["simulated"]
+        key = (c["arm"], c["session_id"])
+        sess[key] = sess.get(key, True) and bool(c["ok"]) and not c["handoff"] and c["id"] not in down
     for a, d in arms.items():
-        conv = store.q("SELECT id, session_id, ok, handoff, simulated FROM conversations WHERE ab LIKE ?", (f"%,{r['id']}:{a},%",))
-        ids = [c["id"] for c in conv]
-        down = set()
-        for i in range(0, len(ids), 500):  # 分批查，避免一次帶太多參數
-            part = ids[i:i + 500]
-            down |= {e["conv_id"] for e in store.q(f"SELECT conv_id FROM events WHERE type='feedback' AND data LIKE '%down%' AND conv_id IN ({','.join('?' * len(part))})", part)}
-        sess = {}
-        for c in conv:
-            s = sess.setdefault(c["session_id"], True)
-            sess[c["session_id"]] = s and bool(c["ok"]) and not c["handoff"] and c["id"] not in down
-        d.update(conv=len(conv), ok=sum(c["ok"] for c in conv), handoff=sum(c["handoff"] for c in conv), down=len(down),
-                 sessions=len(sess), resolved=sum(sess.values()), sim=d["sim"] + sum(c["simulated"] for c in conv))
+        d["sessions"] = sum(1 for k in sess if k[0] == a)
+        d["resolved"] = sum(1 for k, v in sess.items() if k[0] == a and v)
         d.update(ctr=_pct(d["clicked"], d["shown"]), answer_rate=_pct(d["ok"], d["conv"]), handoff_rate=_pct(d["handoff"], d["conv"]),
                  down_rate=_pct(d["down"], d["conv"]), fcr=_pct(d["resolved"], d["sessions"]))
     b, a = arms["B"], arms["A"]
-    # 效果：點擊率
+    # 效果：點擊率（雙邊 95%），附信賴區間與「以目前人數測得出的最小差距」
     if min(b["shown"], a["shown"]) < st["min_per_arm"]:
         effect = {"state": "樣本不足", "text": f"每組至少 {st['min_per_arm']:,} 位客戶看過才比較（目前新版 {b['shown']:,} 位、原版 {a['shown']:,} 位）"}
     else:
-        z = _z(b["clicked"], b["shown"], a["clicked"], a["shown"])
-        diff = round((b["clicked"] / b["shown"] - a["clicked"] / a["shown"]) * 100, 1)
+        p1, p2 = b["clicked"] / b["shown"], a["clicked"] / a["shown"]
+        z, diff = _z(b["clicked"], b["shown"], a["clicked"], a["shown"]), (p1 - p2) * 100
+        se = math.sqrt(p1 * (1 - p1) / b["shown"] + p2 * (1 - p2) / a["shown"]) * 100
+        lo, hi = round(diff - Z95 * se, 1), round(diff + Z95 * se, 1)
+        pp = (b["clicked"] + a["clicked"]) / (b["shown"] + a["shown"])
+        mde = round(2.8 * math.sqrt(max(pp * (1 - pp), 1e-9) * (1 / b["shown"] + 1 / a["shown"])) * 100, 1)  # 80% 檢定力
+        side = lambda v: f"{'低' if v < 0 else '高'} {abs(v)}"
+        rng = f"新版點擊率比原版{side(lo)} 到{side(hi)} 個百分點之間（95% 信賴區間）"
         if abs(z) >= Z95:
-            effect = {"state": "新版較好" if z > 0 else "新版較差", "z": round(z, 2), "diff": diff,
-                      "text": f"新版點擊率{'高' if z > 0 else '低'} {abs(diff)} 個百分點，差異在統計上站得住（95% 信賴）"}
+            effect = {"state": "新版較好" if z > 0 else "新版較差", "z": round(z, 2), "diff": round(diff, 1), "ci": [lo, hi], "mde": mde,
+                      "text": f"新版點擊率{'高' if z > 0 else '低'} {abs(round(diff, 1))} 個百分點，差異在統計上站得住；{rng}"}
         else:
-            effect = {"state": "差異不明顯", "z": round(z, 2), "diff": diff, "text": f"相差 {diff:+} 個百分點，可能只是隨機波動，還不能說哪一版比較好"}
-    # 安全：新版有沒有讓服務變差（單邊檢定，變差才算）
+            effect = {"state": "還分不出來", "z": round(z, 2), "diff": round(diff, 1), "ci": [lo, hi], "mde": mde,
+                      "text": f"目前相差 {round(diff, 1):+} 個百分點，可能只是隨機波動：{rng}。以現在的人數，要差到約 {mde} 個百分點才測得出來"}
+    # 服務：新版有沒有讓服務變差（單邊、三項校正，而且要差到最小有意義差距）
     safety = []
-    for k, name, worse in (("handoff", "轉真人率", 1), ("down", "👎 比例", 1), ("ok", "回答率", -1)):
+    for k, name, sign in (("handoff", "轉真人率", 1), ("down", "不滿意比例", 1), ("ok", "回答率", -1)):
         if min(b["conv"], a["conv"]) < st["conv_min_per_arm"]:
-            safety.append({"name": name, "state": "樣本不足", "text": f"每組至少 {st['conv_min_per_arm']} 則對話才判斷"})
+            safety.append({"name": name, "state": "樣本不足", "text": f"每組至少 {st['conv_min_per_arm']} 則對話才判斷（目前新版 {b['conv']}、原版 {a['conv']}）"})
             continue
-        z = _z(b[k], b["conv"], a[k], a["conv"]) * worse
-        bad = z >= 1.645
-        safety.append({"name": name, "state": "變差" if bad else "沒有變差", "text": f"新版 {_pct(b[k], b['conv'])}%、原版 {_pct(a[k], a['conv'])}%"})
+        z = _z(b[k], b["conv"], a[k], a["conv"]) * sign
+        gap = (b[k] / b["conv"] - a[k] / a["conv"]) * 100 * sign
+        bad = z >= Z_SAFE and gap >= st["min_harm_pp"]
+        safety.append({"name": name, "state": "變差" if bad else "沒有變差", "z": round(z, 2), "gap": round(gap, 1), "stop": bool(bad and z >= Z_STOP and min(b["conv"], a["conv"]) >= max(STOP_MIN_CONV, st["conv_min_per_arm"])),
+                       "text": f"新版 {_pct(b[k], b['conv'])}%、原版 {_pct(a[k], a['conv'])}%"})
     worse = [s["name"] for s in safety if s["state"] == "變差"]
     enough = effect["state"] != "樣本不足" and all(s["state"] != "樣本不足" for s in safety)
     if worse:
-        advice = {"level": "bad", "text": f"建議退回：新版的{'、'.join(worse)}明顯變差"}
+        advice = {"level": "bad", "text": f"建議改回原版：新版的{'、'.join(worse)}明顯變差"}
     elif not enough:
         advice = {"level": "wait", "text": "繼續觀察：樣本還不夠，先不下結論"}
     elif effect["state"] == "新版較好":
-        advice = {"level": "ok", "text": "新版較好、服務沒有變差：可以擴大比例或全量"}
+        advice = {"level": "ok", "text": "新版較好、服務沒有變差：可以擴大比例或全面上線"}
     elif effect["state"] == "新版較差":
-        advice = {"level": "bad", "text": "建議退回：新版點擊率較低"}
+        advice = {"level": "bad", "text": "建議改回原版：新版點擊率較低"}
     else:
-        advice = {"level": "ok", "text": "兩版效果差不多、服務沒有變差：可依品牌與合規考量決定是否全量"}
+        advice = {"level": "wait", "text": "服務沒有變差，但還分不出哪一版較好：可以擴大比例累積樣本；要全面上線請依品牌與合規考量判斷"}
     sim = b["sim"] + a["sim"]
-    return {"arms": [b, a], "effect": effect, "safety": safety, "advice": advice, "settings": st, "simulated": sim,
-            "caveat": "含模擬流量：模擬時兩組的點擊機率設成一樣，只用來驗證分流與統計方法，不能當成文案成效。" if sim else ""}
+    return {"arms": [b, a], "effect": effect, "safety": safety, "advice": advice, "settings": st, "simulated": sim, "mixed": mixed,
+            "caveat": "含模擬流量：看到、點擊與對話是模擬產生的（示範時可能另外假設新版點擊機率較高），只用來驗證分流與統計方法，不能當成文案成效。" if sim else ""}
+
+
+def guard(store, cfg=None):
+    """自動防護：試用中的新版讓服務明顯變差（轉真人、不滿意、答不出來）就直接改回原版。
+    只看服務指標：點擊率較低只「建議改回」，由人決定。改回走一般的變更單（低風險、立即生效），稽核寫明觸發的數字。"""
+    from . import governance
+    cfg = cfg or store.snapshot()
+    if not ab_settings(cfg)["auto_stop"]:
+        return []
+    done = []
+    for r in active(cfg):
+        st = stats(store, cfg, r)
+        hit = [x for x in st["safety"] if x.get("stop")]
+        if not hit:
+            continue
+        why = "新版的" + "、".join(x["name"] for x in hit) + "明顯變差（" + "；".join(f"{x['name']} {x['text']}" for x in hit) + "）"
+        ch = governance.submit(store, GUARD_USER, "rollouts", r["id"], dict(r, status="已退回", stopped=why), note="自動防護：" + why)
+        store.audit(GUARD_USER, "分批上線自動改回原版", r["name"], why)
+        done.append({"id": r["id"], "name": r["name"], "why": why, "change": ch["id"]})
+        cfg = store.snapshot()
+    return done
+
+
+_TICK = {"n": 0, "running": False}
+
+
+def maybe_guard(store, every=20):
+    """每累積幾則對話，在背景檢查一次（不讓客戶等統計）。"""
+    _TICK["n"] += 1
+    if _TICK["n"] % every or _TICK["running"] or not active(store.snapshot()):
+        return False
+
+    def run():
+        try:
+            guard(store)
+        except Exception as e:  # 防護失敗不影響對話；記下來，下次再檢查
+            sys.stderr.write(f"分批上線自動防護失敗：{e}\n")
+        finally:
+            _TICK["running"] = False
+    _TICK["running"] = True
+    threading.Thread(target=run, daemon=True).start()
+    return True
 
 
 def overview(store, cfg):
@@ -202,17 +358,33 @@ def overview(store, cfg):
     for r in rows:
         tgt = (cfg.get(r["coll"]) or {}).get(r["target"]) or {}
         pend = store.q("SELECT id, title FROM changes WHERE coll='rollouts' AND doc_id=? AND status='待覆核' ORDER BY id DESC LIMIT 1", (r["id"],))
-        out.append({"doc": r, "target_name": tgt.get("name", r["target"]), "kind_name": TARGETS.get(r["coll"], {}).get("name", r["coll"]),
-                    "current": {k: tgt.get(k) for k in (r.get("patch") or {})}, "stats": stats(store, cfg, r), "pending": pend[0] if pend else None})
-    new = store.q("SELECT id, title, after FROM changes WHERE coll='rollouts' AND op='create' AND status='待覆核' ORDER BY id DESC")  # 送出但還沒核准的新灰度
-    return {"items": out, "waiting": [{"id": c["id"], "title": c["title"]} for c in new], "targets": {k: v["name"] for k, v in TARGETS.items()}, "settings": ab_settings(cfg)}
+        try:
+            st = stats(store, cfg, r)
+        except Exception as e:  # 一項算不出來不要拖垮整頁（仍然可以改回原版）
+            st = {"error": f"這一項的數字暫時算不出來：{e}"}
+        if r.get("status") == "灰度中":
+            diff = [{"field": f, "tone": t, "old": o, "new": n} for f, t, o, n in changed(cfg, r)]
+        else:  # 已結束：原版已經不是現在的設定，只列新版內容（原版在版本紀錄）
+            diff = [{"field": k, "tone": t, "old": None, "new": x} for k, v in (r.get("patch") or {}).items() for t, x in (v.items() if isinstance(v, dict) else [("", v)])]
+        out.append({"doc": r, "status_name": SHOW.get(r.get("status"), r.get("status")), "target_name": tgt.get("name", r["target"]),
+                    "kind_name": TARGETS.get(r["coll"], {}).get("name", r["coll"]), "changed": diff, "stats": st, "pending": pend[0] if pend else None})
+    waiting = []
+    for c in store.q("SELECT id, title, after FROM changes WHERE coll='rollouts' AND op='create' AND status='待覆核' ORDER BY id DESC"):  # 送出但還沒核准的
+        a = json.loads(c["after"] or "{}") or {}
+        waiting.append({"id": c["id"], "title": c["title"], "target": f"{a.get('coll')}/{a.get('target')}"})
+    return {"items": out, "waiting": waiting, "targets": {k: v["name"] for k, v in TARGETS.items()}, "settings": ab_settings(cfg), "next_id": next_id(store, cfg)}
+
+
+def next_id(store, cfg):
+    ids = list(cfg.get("rollouts") or {}) + [str(c["doc_id"]) for c in store.q("SELECT doc_id FROM changes WHERE coll='rollouts'")]
+    return "G" + str(max([int(k[1:]) for k in ids if k[1:].isdigit()] + [0]) + 1)
 
 
 # ---------------------------------------------------------------- 示範用：模擬客戶來訪
 
-def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, chats_per_arm=40):
+def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chats_per_arm=40):
     """模擬 n 位「會看到這則內容」的客戶來訪：看到 → 有些人點 → 每組再挑幾位接著問問題（看服務有沒有變差）。
-    兩組點擊機率相同；每組挑一樣多人發問，只是為了兩組都有足夠的對話可比，比較的是「比例」，不受人數影響。"""
+    lift 是示範用的假設（新版點擊機率多幾個百分點），預設 0：兩組相同。每組挑一樣多人發問，比較的是「比例」，不受人數影響。"""
     import random
     import time
 
@@ -237,10 +409,10 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, chats_per_arm=40):
         picked = list(dict.fromkeys(population.cid_of(rnd.randint(1, population.N)) for _ in range(n)))  # 主動提醒：模擬「事件已發生、提醒已送出」
     rows, by_arm = [], {"A": [], "B": []}
     for cid in picked:
-        a = arm(r, cid)
+        a = arm(r, cid)  # 和實際記錄一樣用現在的比例分組；比例調過而換組的客戶，統計時會被排除
         by_arm[a].append(cid)
         rows.append((now(), r["id"], a, cid, "shown", None, 1))
-        if rnd.random() < click_rate:
+        if rnd.random() < click_rate + (lift / 100 if a == "B" else 0):
             rows.append((now(), r["id"], a, cid, "click", None, 1))
     with store.lock:
         store.db.executemany("INSERT INTO ab_log(at,exp,arm,customer_id,kind,conv_id,simulated) VALUES(?,?,?,?,?,?,?)", rows)
@@ -252,4 +424,4 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, chats_per_arm=40):
             chats += 1
             if rnd.random() < 0.2:
                 store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "feedback", '{"value": "' + ("up" if res["meta"]["ok"] else "down") + '"}'))
-    return {"visitors": len(picked), "new": len(by_arm["B"]), "old": len(by_arm["A"]), "chats": chats}
+    return {"visitors": len(picked), "new": len(by_arm["B"]), "old": len(by_arm["A"]), "chats": chats, "lift": lift}

@@ -88,7 +88,7 @@ class RolloutTest(unittest.TestCase):
         self.assertEqual((b["name"], a["name"]), ("新版", "原版"))
         self.assertEqual(b["shown"], sim["new"])
         self.assertTrue(st["caveat"])  # 模擬流量一定標示，不能當成果
-        self.assertIn(st["effect"]["state"], ("差異不明顯", "新版較好", "新版較差"))
+        self.assertIn(st["effect"]["state"], ("還分不出來", "新版較好", "新版較差"))
         self.assertTrue(all(x["state"] in ("沒有變差", "變差") for x in st["safety"]))
         # 全量：一張變更單，核准後原本的文案換成新版，舊的留在版本紀錄
         ch = governance.submit(self.s, self.pm, "rollouts", "G1", dict(r, status="已全量"))
@@ -100,9 +100,41 @@ class RolloutTest(unittest.TestCase):
         self.assertEqual(cfg["rollouts"]["G1"]["status"], "已全量")
         self.assertFalse(rollout.active(cfg))
         self.assertEqual(len(self.s.versions("offers", "O6")), 2)
-        self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action='灰度全量'"))
+        self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action='分批上線全面上線'"))
+        self.assertIn("送出時的數字", ch["detail"])  # 主管核准時看得到當下的比較
         with self.assertRaises(governance.Invalid):  # 結束的灰度不能再改
             governance.submit(self.s, self.pm, "rollouts", "G1", dict(cfg["rollouts"]["G1"], status="灰度中", percent=20))
+
+    def test_locks_while_running(self):
+        r = self.start()
+        with self.assertRaises(governance.Invalid):  # 比例只能往上調
+            governance.submit(self.s, self.pm, "rollouts", "G1", dict(r, percent=5))
+        with self.assertRaises(governance.Invalid):  # 試用中不能改新版內容（兩組數字會混在一起）
+            governance.submit(self.s, self.pm, "rollouts", "G1", dict(r, patch={"copy": {"簡潔": "本期帳單 {bill}，要不要試算分期？（需經審核）"}}))
+        o6 = dict(self.s.snapshot()["offers"]["O6"])
+        with self.assertRaises(governance.Invalid):  # 目標文案鎖住，避免全面上線時蓋掉別人的修正
+            governance.submit(self.s, self.pm, "offers", "O6", dict(o6, copy=dict(o6["copy"], 親切="{name}，本期帳單 {bill}（需經審核）。")))
+        ok = governance.submit(self.s, self.pm, "offers", "O6", dict(o6, type="服務方案"))  # 文案以外的欄位照常可以改
+        self.assertEqual(ok["status"], "待覆核")
+        ch = governance.submit(self.s, self.pm, "rollouts", "G1", dict(r, percent=25))
+        self.assertIn("10% → 25%", ch["detail"])
+
+    def test_only_changed_tone_and_clicks_need_impression(self):
+        old = self.s.snapshot()["offers"]["O6"]["copy"]
+        ch = governance.submit(self.s, self.pm, "rollouts", "G1", doc(patch={"copy": {"親切": NEW["親切"]}}))
+        governance.decide(self.s, self.mgr, ch["id"], True)
+        cfg = self.s.snapshot()
+        r = cfg["rollouts"]["G1"]
+        b = next(population.cid_of(n) for n in range(1, 5000) if rollout.arm(r, population.cid_of(n)) == "B")
+        mine = rollout.apply(cfg, b)[0]["offers"]["O6"]["copy"]
+        self.assertEqual((mine["簡潔"], mine["親切"]), (old["簡潔"], NEW["親切"]))  # 沒改的語氣照原版
+        self.assertEqual(rollout.log(self.s, cfg, b, "offers", "O6", "click"), 0)  # 沒看過的點擊不算
+        self.assertEqual(rollout.log(self.s, cfg, b, "offers", "O6", "shown"), 1)
+        for _ in range(5):
+            rollout.log(self.s, cfg, b, "offers", "O6", "click")
+        cnt, mixed = rollout._counts(self.s, "G1")
+        self.assertEqual((cnt["B"]["shown"], cnt["B"]["clicked"], mixed), (1, 1, 0))  # 依客戶算，重複點擊只算一次
+        self.assertEqual(rollout._z(150, 2, 0, 50), rollout._z(2, 2, 0, 50))  # 點擊數不會超過看過的人數
 
     def test_rollback_is_immediate(self):
         r = self.start()
@@ -115,6 +147,30 @@ class RolloutTest(unittest.TestCase):
         ch = governance.submit(self.s, self.pm, "rollouts", "G3", doc(name="再試一次"))
         self.assertEqual(ch["risk"], "中")  # 開新的仍要覆核
 
+    def test_auto_stop_when_new_version_hurts_service(self):
+        r = self.start()
+        with self.s.lock:  # 新版 100 則全部轉真人、原版 100 則都沒有 → 新版明顯變差（自動改回要每組至少 100 則）
+            for i in range(200):
+                cur = self.s.db.execute("INSERT INTO conversations(session_id,at,channel,customer_id,text,reply,agents,skills,ok,risk,handoff,latency_ms,tokens,cost,guards,review_reason,review_status,simulated)"
+                                        " VALUES(?,'2026-11-30 10:00:00','cust',?,'q','{}','','',1,'低',?,0,0,0,'[]','','',1)", ("s%d" % i, "S%07d" % i, 1 if i < 100 else 0))
+                self.s.db.execute("INSERT INTO ab_conv(conv_id,exp,arm) VALUES(?,?,?)", (cur.lastrowid, "G1", "B" if i < 100 else "A"))
+            self.s.db.commit()
+        st = rollout.stats(self.s, self.s.snapshot(), r)
+        self.assertEqual(st["advice"]["level"], "bad")
+        out = rollout.guard(self.s)
+        self.assertEqual([x["id"] for x in out], ["G1"])
+        doc = self.s.snapshot()["rollouts"]["G1"]
+        self.assertEqual(doc["status"], "已退回")
+        self.assertIn("轉真人率", doc["stopped"])
+        ch = governance.get_change(self.s, out[0]["change"])
+        self.assertEqual((ch["status"], ch["by_name"]), ("已生效", "分批上線自動防護"))
+        self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action='分批上線自動改回原版' AND detail LIKE '%轉真人率%'"))
+        self.assertEqual(rollout.guard(self.s), [])  # 退回後不再重複處理
+        poc = dict(self.s.snapshot()["settings"]["poc"])
+        poc["ab"] = dict(poc["ab"], auto_stop="yes")
+        with self.assertRaises(governance.Invalid):
+            governance.submit(self.s, governance.user_of(self.s, "u_data"), "settings", "poc", poc)
+
     def test_report_has_first_contact_resolution(self):
         for i in range(3):
             runtime.turn(self.s, "C001", "這期卡費多少？", session_id="s1")
@@ -124,6 +180,42 @@ class RolloutTest(unittest.TestCase):
         self.assertEqual((d["values"]["fcr"], d["sessions"], c["state"]), (50.0, 2, "樣本不足"))
         self.assertIn("星展", c["why"])
         self.assertIsNone(report.check_targets({"targets": {k: 1 for k, *_ in report.TARGETS if k != "fcr"}}))  # 舊設定沒有這一項也能存
+
+
+class RolloutV1Test(unittest.TestCase):
+    """正式 App 走對外 API：取推薦、回報看到與點擊。"""
+
+    def test_v1_recommendation_and_events(self):
+        s = server.make_store(":memory:", reset=True)
+        from fp import apigw
+        key = apigw.issue(s, s.snapshot(), "app_backend", "測試")
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        pm, mgr = governance.user_of(s, "u_pm"), governance.user_of(s, "u_mgr")
+        governance.decide(s, mgr, governance.submit(s, pm, "rollouts", "G1", doc())["id"], True)
+
+        def v1(method, path, body=None):
+            req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+        try:
+            cid = next(population.cid_of(n) for n in range(1, 4000) if (runtime.home(s, population.cid_of(n))["top"] or {}).get("offer_id") == "O6")
+            code, o = v1("GET", f"/v1/recommendation?customer_id={cid}")
+            self.assertEqual((code, o["recommendation"]["offer_id"]), (200, "O6"))
+            self.assertEqual(v1("POST", "/v1/events", {"customer_id": cid, "offer_id": "O6", "type": "click"})[1]["recorded"], 0)
+            self.assertEqual(v1("POST", "/v1/events", {"customer_id": cid, "offer_id": "O6", "type": "impression"})[1]["recorded"], 1)
+            self.assertEqual(v1("POST", "/v1/events", {"customer_id": cid, "offer_id": "O6", "type": "click"})[1]["recorded"], 1)
+            self.assertEqual(v1("POST", "/v1/events", {"customer_id": cid, "offer_id": "O6", "type": "view"})[0], 400)
+            spec = v1("GET", "/v1/openapi.json")[1]
+            self.assertIn("/v1/events", spec["paths"])
+            self.assertIn("offer_id", spec["components"]["schemas"]["Recommendation"]["properties"])
+        finally:
+            srv.shutdown()
 
 
 class RolloutApiTest(unittest.TestCase):
@@ -167,7 +259,14 @@ class RolloutApiTest(unittest.TestCase):
                 break
         before = server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE kind='click'")[0]["n"]
         self.call("POST", "/api/events", {"conv_id": None, "type": "cta_click", "data": {"cta": "試算分期", "offer": "帳單分期試算", "customer": cid}}, user="u_test")
+        self.assertEqual(server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE kind='click'")[0]["n"], before)  # 沒看過就點：不算
+        code, h = self.call("GET", f"/api/home?customer={cid}&channel=cust", user="u_test")  # 試用同仁看到首頁：算一次曝光，回應不帶內部欄位
+        self.assertEqual(set(h), {"top"})
+        self.assertFalse({"why", "score", "rollout", "rule_id"} & set(h["top"]))
+        self.call("POST", "/api/events", {"conv_id": None, "type": "cta_click", "data": {"cta": "試算分期", "offer": "帳單分期試算", "customer": cid}}, user="u_test")
         self.assertEqual(server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE kind='click'")[0]["n"], before + 1)
+        self.call("GET", f"/api/home?customer={cid}&channel=cust")  # 後台同仁預覽：不算曝光
+        self.assertEqual(server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE customer_id=? AND kind='shown'", (cid,))[0]["n"], 1)
 
 
 if __name__ == "__main__":

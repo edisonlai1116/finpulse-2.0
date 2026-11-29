@@ -73,6 +73,13 @@ def _need(body, *keys):
             raise Invalid(f"缺少必要欄位「{k}」")
 
 
+def _not_in_rollout(cfg, coll, body):
+    from . import rollout as _ro
+    bad = _ro.locked(cfg, coll, body["id"], body)
+    if bad:
+        raise Invalid(bad)
+
+
 def validate(cfg, coll, body):
     if not isinstance(body, dict) or not body.get("id"):
         raise Invalid("文件必須有 id")
@@ -148,6 +155,7 @@ def validate(cfg, coll, body):
             expr.validate(body["when"])
         elif coll == "offers":
             _need(body, "name", "cta", "copy")
+            _not_in_rollout(cfg, coll, body)
             for text in body["copy"].values():
                 expr.validate_template(text)
             bad = reco.copy_issues(cfg, body)
@@ -222,10 +230,12 @@ def validate(cfg, coll, body):
             bad = _ro.check(cfg, body)
             if bad:
                 raise Invalid(bad)
-            validate(cfg, body["coll"], _ro.merged(cfg, body))  # 新版內容要過原本那種設定的檢查（禁用詞、樣板寫法）
+            others = dict(cfg, rollouts={k: v for k, v in (cfg.get("rollouts") or {}).items() if k != body["id"]})
+            validate(others, body["coll"], _ro.merged(cfg, body))  # 新版內容要過原本那種設定的檢查（禁用詞、樣板寫法）
         elif coll == "nudges":
             from . import proactive as _pa, reco as _rc  # 函式內匯入要換名字，否則會遮住模組層級的 reco
             _need(body, "name", "event", "copy")
+            _not_in_rollout(cfg, coll, body)
             if body["event"] not in _pa.EVENTS:
                 raise Invalid("事件種類只能是：" + "、".join(_pa.EVENTS.values()))
             funcs = _rc.RULE_FUNCS
@@ -249,28 +259,37 @@ def _short(v):
     return s if len(s) <= 46 else s[:44] + "…"
 
 
-def _describe_rollout(cfg, before, after):
+def _describe_rollout(cfg, before, after, store=None):
     from . import rollout as _ro
     r = after or before
     tgt = (cfg.get(r["coll"]) or {}).get(r["target"]) or {}
     what = f"{_ro.TARGETS.get(r['coll'], {}).get('name', r['coll'])}「{tgt.get('name', r['target'])}」"
     if after is None:
-        return f"刪除灰度發布「{r['name']}」", what
+        return f"刪除分批上線「{r['name']}」", what
     if before is None:
-        new = "；".join(f"{k}：{_short(v)}" for k, v in (after.get("patch") or {}).items())
-        return f"新增灰度發布「{after['name']}」", f"{what}的新版先給 {after['percent']}% 客戶（依客戶編號固定分組）；新版 {new}"
+        new = "；".join(f"{t or f}：{_short(n)}" for f, t, o, n in _ro.changed(cfg, after))
+        return f"分批上線「{after['name']}」", f"{what}的新版先給 {after['percent']}% 客戶試用（依客戶編號固定分組）；新版 {new}"
     if before.get("status") != after.get("status"):
-        act = {"已全量": "全量", "已退回": "退回"}.get(after["status"], after["status"])
+        act = {"已全量": "全面上線", "已退回": "改回原版"}.get(after["status"], after["status"])
         why = {"已全量": "新版內容套用給所有客戶；原本的內容留在版本紀錄，可以復原", "已退回": "所有客戶回到原版，立即生效"}.get(after["status"], "")
-        return f"灰度「{after['name']}」{act}", f"{what}：{why}"
+        if after["status"] == "已全量":
+            try:  # 主管核准時要看得到當下的數字
+                st = _ro.stats(store, cfg, before) if store is not None else None
+            except Exception:
+                st = None
+            if st:
+                b, a = st["arms"]
+                why += f"。送出時的數字：看過 新版 {b['shown']:,}／原版 {a['shown']:,} 位，點擊率 {b['ctr']}%／{a['ctr']}%；效果「{st['effect']['state']}」；{st['advice']['text']}" + ("（含模擬流量）" if st["simulated"] else "")
+        return f"分批上線「{after['name']}」{act}", f"{what}：{why}"
     if before.get("percent") != after.get("percent"):
-        return f"灰度「{after['name']}」調整比例", f"{what}：新版 {before.get('percent')}% → {after['percent']}%（原本在新版的客戶不會換回原版）"
+        return f"分批上線「{after['name']}」擴大比例", f"{what}：新版 {before.get('percent')}% → {after['percent']}%（原本在新版的客戶不會換回原版）"
     return None
 
 
-def describe(cfg, coll, before, after):
+
+def describe(cfg, coll, before, after, store=None):
     if coll == "rollouts":
-        d = _describe_rollout(cfg, before, after)
+        d = _describe_rollout(cfg, before, after, store)
         if d:
             return d
     pname = cfg["policies"][coll]["name"]
@@ -292,6 +311,11 @@ def describe(cfg, coll, before, after):
 
 
 def submit(store, user, coll, doc_id, body, op="update", note=""):
+    with store.lock:  # 驗證到寫入整段不讓別的變更插進來（例如全面上線核准與改回原版同時發生）
+        return _submit(store, user, coll, doc_id, body, op, note)
+
+
+def _submit(store, user, coll, doc_id, body, op, note):
     cfg = store.snapshot()
     pol = policy(cfg, coll)
     if user["role"] not in editors_of(pol, coll, doc_id):
@@ -313,7 +337,7 @@ def submit(store, user, coll, doc_id, body, op="update", note=""):
         if before == after:
             raise Invalid("內容沒有變更")
     risk = risk_of(cfg, coll, before, after)
-    title, detail = describe(cfg, coll, before, after)
+    title, detail = describe(cfg, coll, before, after, store)
     status = "已生效" if risk == "低" else "待覆核"
     cid = store.x("INSERT INTO changes(coll,doc_id,op,before,after,risk,title,detail,by,at,status,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                   (coll, doc_id, "delete" if after is None else ("create" if before is None else "update"),
@@ -328,11 +352,11 @@ def submit(store, user, coll, doc_id, body, op="update", note=""):
 
 def _apply(store, user, coll, doc_id, after, note):
     if coll == "rollouts" and after and after.get("status") == "已全量" and (store.snapshot().get("rollouts", {}).get(doc_id) or {}).get("status") != "已全量":
-        from . import rollout as _ro  # 全量：同一張變更單把新版內容寫回原本的設定，之後所有客戶都看到新版
+        from . import rollout as _ro  # 全面上線：同一張變更單把新版內容寫回原本的設定，之後所有客戶都看到新版
         doc = _ro.merged(store.snapshot(), after)
         if doc is not None:
             store.put(after["coll"], after["target"], doc, user["name"], f"灰度「{after['name']}」全量（{note}）")
-            store.audit(user, "灰度全量", f"{_ro.TARGETS[after['coll']]['name']}「{doc.get('name', after['target'])}」", f"新版內容套用給所有客戶：{after['name']}")
+            store.audit(user, "分批上線全面上線", f"{_ro.TARGETS[after['coll']]['name']}「{doc.get('name', after['target'])}」", f"新版內容套用給所有客戶：{after['name']}")
     if after is None:
         store.delete(coll, doc_id)
     else:
@@ -349,7 +373,7 @@ def get_change(store, cid):
 def _load(store, r):
     r["before"], r["after"] = json.loads(r["before"]), json.loads(r["after"])
     users = store.snapshot()["users"]
-    r["by_name"] = users.get(r["by"], {}).get("name", r["by"])
+    r["by_name"] = users.get(r["by"], {}).get("name", "分批上線自動防護" if r["by"] == "system" else r["by"])
     r["decided_by_name"] = users.get(r["decided_by"] or "", {}).get("name", r["decided_by"] or "")
     return r
 
@@ -359,6 +383,11 @@ def list_changes(store):
 
 
 def decide(store, user, cid, approve, note=""):
+    with store.lock:
+        return _decide(store, user, cid, approve, note)
+
+
+def _decide(store, user, cid, approve, note):
     ch = get_change(store, cid)
     if ch["status"] != "待覆核":
         raise Invalid("這張變更單已經處理過了")

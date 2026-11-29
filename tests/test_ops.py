@@ -30,7 +30,8 @@ class ReportTest(unittest.TestCase):
         by = {c["id"]: c for c in d["checks"]}
         self.assertEqual((d["n"], d["simulated"]), (63, 60))
         self.assertIn("模擬流量", d["caveat"])
-        self.assertIn(by["answer_rate"]["state"], ("達標", "未達標"))
+        self.assertEqual(by["answer_rate"]["state"], "僅示範")  # 含模擬流量：達到門檻也不算成果
+        self.assertIn(report.build(self.s, self.s.snapshot(), "real")["checks"][0]["state"], ("樣本不足",))
         self.assertEqual(by["eval_pass"]["state"], "達標")
         self.assertEqual(sum(r["n"] for r in d["by_channel"]), 63)
         self.assertEqual(report.build(self.s, self.s.snapshot(), "real")["n"], 3)

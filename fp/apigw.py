@@ -129,6 +129,13 @@ def status(store, cfg):
 KINDS = {"p": "text", "greet": "greeting", "note": "note", "offer": "offer"}
 
 
+def public_reco(p):
+    """對外的推薦格式。offer_id 讓 App 回報看到與點擊（/v1/events）。"""
+    if not p:
+        return None
+    return {"title": p.get("offer", ""), "text": p.get("text", ""), "call_to_action": p.get("cta", ""), "reason": p.get("why", ""), "offer_id": p.get("offer_id", "")}
+
+
 def public_reply(res, channel):
     """把內部的回合結果轉成對外格式。內部的執行軌跡、成本、規則代號不外流。"""
     rp, meta = res["reply"], res["meta"]
@@ -139,7 +146,7 @@ def public_reply(res, channel):
            "disclosure": channel.get("disclosure", "")}
     p = rp.get("proactive")
     if p:
-        out["recommendation"] = {"title": p.get("offer", ""), "text": p.get("text", ""), "call_to_action": p.get("cta", ""), "reason": p.get("why", "")}
+        out["recommendation"] = public_reco(p)
     if channel.get("show_insight") and rp.get("insight"):
         i = rp["insight"]
         out["customer_insight"] = {"segment": i.get("segment", ""), "personas": i.get("personas", []), "suggestions": [{"title": t.get("offer", ""), "reason": t.get("why", "")} for t in i.get("top", [])]}
@@ -189,6 +196,14 @@ def openapi(version, channels):
                                       "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["conversation_id", "value"], "properties": {
                                           "conversation_id": {"type": "integer"}, "value": {"type": "string", "enum": ["up", "down"]}}}}}},
                                       "responses": {"200": {"description": "已記錄"}, "401": err, "404": err}}},
+            "/v1/recommendation": {"get": {"summary": "App 首頁要顯示的個人化推薦（已套用分批上線的分組；沒有合適或客戶未同意行銷時為 null）",
+                                           "parameters": [{"name": "customer_id", "in": "query", "required": True, "schema": {"type": "string"}}],
+                                           "responses": {"200": {"description": "推薦", "content": {"application/json": {"schema": {"type": "object", "properties": {
+                                               "recommendation": {"$ref": "#/components/schemas/Recommendation"}}}}}}, "401": err, "404": err}}},
+            "/v1/events": {"post": {"summary": "回報推薦被看到（impression）或被點擊（click）；分批上線用來比較新舊兩版。同一位客戶重複回報只算一次",
+                                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["customer_id", "offer_id", "type"], "properties": {
+                                        "customer_id": {"type": "string"}, "offer_id": {"type": "string", "description": "推薦裡的 offer_id"}, "type": {"type": "string", "enum": ["impression", "click"]}}}}}},
+                                    "responses": {"200": {"description": "已記錄（recorded＝記進幾項比較；沒有在試用中的推薦是 0）"}, "400": err, "401": err}}},
             "/v1/conversations/{id}/handoff": {"get": {"summary": "轉真人時取得交接內容（對話來回、轉接原因）", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
                                                        "responses": {"200": {"description": "交接內容"}, "401": err, "404": err}}},
         },
@@ -206,7 +221,10 @@ def openapi(version, channels):
                     "messages": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["greeting", "text", "note", "offer"]}, "text": {"type": "string"}}}},
                     "actions": {"type": "array", "items": {"type": "string"}, "description": "建議顯示的按鈕文字"}, "sources": {"type": "array", "items": {"type": "string"}},
                     "agents": {"type": "array", "items": {"type": "string"}}, "disclosure": {"type": "string", "description": "這個通路的 AI 揭露文字，對話開場請顯示"},
-                    "recommendation": {"type": "object", "description": "有合適且客戶同意行銷時才會出現"}, "customer_insight": {"type": "object", "description": "只有行員通路才會出現"}}},
+                    "recommendation": {"$ref": "#/components/schemas/Recommendation"}, "customer_insight": {"type": "object", "description": "只有行員通路才會出現"}}},
+                "Recommendation": {"type": "object", "description": "有合適且客戶同意行銷時才會出現", "properties": {
+                    "title": {"type": "string"}, "text": {"type": "string"}, "call_to_action": {"type": "string"}, "reason": {"type": "string"},
+                    "offer_id": {"type": "string", "description": "回報看到與點擊時帶回（/v1/events）"}}},
                 "Error": {"type": "object", "properties": {"error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}},
             }},
     }

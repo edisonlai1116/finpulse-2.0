@@ -436,6 +436,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "reco_shown", json.dumps({"offer": proactive["offer"], "rule": proactive["rule"]}, ensure_ascii=False)))
             if arms:
                 ab_rollout.log(store, cfg, cid, "offers", proactive["offer_id"], "shown", conv_id, simulated)
+        if arms:  # 看過試用中那則內容的客戶，這則對話算進比較（服務有沒有變差）
+            ab_rollout.tag_conv(store, cfg, cid, conv_id)
         if kb_gap is not None and not simulated:
             near = f"《{kb_gap['title']}》〈{kb_gap['heading']}〉" if kb_gap else ""
             if store.q("SELECT 1 FROM kb_gaps WHERE question=?", (safe_text,)):

@@ -36,7 +36,10 @@ CREATE TABLE IF NOT EXISTS nudges_sent(id INTEGER PRIMARY KEY AUTOINCREMENT, at 
 CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, action TEXT, tool TEXT, shown TEXT, channel TEXT, conv_id INTEGER, by TEXT, result TEXT);
 CREATE TABLE IF NOT EXISTS redteam_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, report TEXT);
 CREATE TABLE IF NOT EXISTS ab_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, exp TEXT, arm TEXT, customer_id TEXT, kind TEXT, conv_id INTEGER, simulated INTEGER DEFAULT 0);
-CREATE INDEX IF NOT EXISTS ab_log_exp ON ab_log(exp, arm, kind);
+CREATE INDEX IF NOT EXISTS ab_log_cust ON ab_log(exp, customer_id, kind);
+CREATE TABLE IF NOT EXISTS ab_conv(conv_id INTEGER, exp TEXT, arm TEXT);
+CREATE INDEX IF NOT EXISTS ab_conv_exp ON ab_conv(exp, conv_id);
+CREATE INDEX IF NOT EXISTS events_conv ON events(conv_id, type);
 CREATE TABLE IF NOT EXISTS evalruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, rows TEXT);
 """
 
@@ -84,7 +87,7 @@ class Store:
     def reset(self, config, wipe=True):
         """載入初始設定。wipe=True 會清掉所有營運資料（對話、變更、稽核）。"""
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "redteam_runs", "ab_log"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "redteam_runs", "ab_log", "ab_conv"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

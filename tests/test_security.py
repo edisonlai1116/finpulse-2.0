@@ -363,7 +363,8 @@ class FrontOnlyTest(LoginApiTest):
         self.assertEqual(code, 200)
         self.assertIn("18,450", json.dumps(r["reply"], ensure_ascii=False))
         self.assertFalse({"trace", "spans"} & set(r))  # 不給執行軌跡
-        self.assertEqual(self.call(t, "POST", "/api/events", {"conv_id": r["conv_id"], "type": "feedback", "data": {"value": "up"}}, user="u_test")[0], 200)
+        self.assertEqual(self.call(t, "POST", "/api/events", {"conv_id": r["conv_id"], "session_id": r["session_id"], "type": "feedback", "data": {"value": "up"}}, user="u_test")[0], 200)
+        self.assertEqual(self.call(t, "POST", "/api/events", {"conv_id": r["conv_id"], "type": "feedback", "data": {"value": "down"}}, user="u_test")[0], 403)  # 不是自己這段對話：不能按 👎
         self.assertEqual(self.call(t, "GET", "/api/home?customer=C001&channel=staff", user="u_test")[0], 200)
         for method, path in (("GET", "/api/cfg/agents"), ("GET", "/api/audit"), ("GET", "/api/conversations"), ("GET", "/api/accounts"), ("GET", "/api/package/export"),
                              ("PUT", "/api/cfg/campaigns/K1"), ("POST", "/api/simulate"), ("POST", "/api/reset"), ("GET", "/api/compliance")):

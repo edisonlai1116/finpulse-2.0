@@ -14,7 +14,8 @@ TARGETS = [  # 代號、名稱、方向、預設門檻、單位
     ("answer_rate", "回答率", ">=", 80, "%"), ("handoff_rate", "轉真人率", "<=", 20, "%"), ("satisfaction", "滿意度（按讚占比）", ">=", 80, "%"),
     ("fcr", "線上一次解決率", ">=", 80, "%"), ("eval_pass", "題庫通過率", ">=", 85, "%"), ("p95_latency_ms", "回覆時間（95% 的對話在這之內）", "<=", 5000, "毫秒"), ("review_backlog", "待審回覆", "<=", 30, "則"),
 ]
-# 線上一次解決率：一段對話（同一個工作階段）裡每一則都答得出來、沒有轉真人、沒有被按 👎，就算在線上一次解決。
+# 線上一次解決率（自訂定義）：一段對話（同一個工作階段）裡每一則都答得出來、沒有轉真人、沒有被按 👎，就算在線上一次解決。
+# 量不到「客戶之後有沒有再打電話」，所以偏樂觀；正式上線後應改接客服系統，以「N 天內沒有就同一件事再聯絡」為準。
 # 同業參考：星展台灣 i 客服導入生成式 AI 後約八成需求線上解決（星展銀行新聞稿 2026/9/22）。
 FCR_PEER = {"value": 80, "text": "同業參考：星展台灣 i 客服約八成需求線上解決", "source": "https://www.dbs.com/newsroom/20260922_TW_DBS_digibot_customer_experience"}
 SCOPES = {"all": "全部對話", "real": "只看實際對話", "sim": "只看模擬流量"}
@@ -26,6 +27,16 @@ def targets(cfg):
 
 
 def check_targets(doc):
+    ab = doc.get("ab")  # 灰度發布的判定門檻（見 fp/rollout.py）
+    if ab is not None:
+        if not isinstance(ab, dict):
+            return "灰度設定格式不對"
+        for k, lo, hi, label in (("min_per_arm", 10, 1000000, "每組至少幾位客戶"), ("conv_min_per_arm", 5, 100000, "每組至少幾則對話"), ("min_harm_pp", 0, 100, "至少差幾個百分點才算變差")):
+            v = ab.get(k)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi):
+                return f"「{label}」要是 {lo}～{hi} 的整數"
+        if "auto_stop" in ab and not isinstance(ab["auto_stop"], bool):
+            return "「新版變差自動退回」只能是 是／否"
     t = doc.get("targets")
     if not isinstance(t, dict):
         return "缺少 targets"
@@ -96,10 +107,12 @@ def build(store, cfg, scope="all"):
             state, why = "樣本不足", f"只有 {n} 則對話，至少 {MIN_SAMPLE} 則才判定"
         elif k == "satisfaction" and up + down < 10:
             state, why = "樣本不足", f"只有 {up + down} 筆評價，至少 10 筆才判定"
+        elif k != "eval_pass" and real_n < n:  # 含模擬流量：數字只示範「算得出來」，達到門檻也不算成果
+            state, why = "僅示範", "含模擬流量，" + ("數字達到門檻也不算成果" if (v >= goal if op == ">=" else v <= goal) else "數字未達門檻") + "；改看「只看實際對話」"
         else:
             state, why = ("達標" if (v >= goal if op == ">=" else v <= goal) else "未達標"), ""
         if k == "fcr":
-            why = "；".join(filter(None, [why, f"{n_sess} 段對話；{FCR_PEER['text']}"]))
+            why = "；".join(filter(None, [why, f"{n_sess} 段對話；{FCR_PEER['text']}（定義不同，僅供參考）"]))
         checks.append({"id": k, "name": name, "op": "不低於" if op == ">=" else "不高於", "goal": goal, "unit": unit, "value": v, "state": state, "why": why})
     api = store.q("SELECT client_id, SUM(calls) calls, SUM(errors) errors, SUM(limited) limited FROM api_usage GROUP BY client_id")
     names = {c["id"]: c["name"] for c in (cfg.get("api_clients") or {}).values()}
@@ -154,7 +167,7 @@ def to_csv(d):
 
 def to_html(d, version, who):
     q = lambda s: html.escape(str(s if s is not None else ""))
-    cls = {"達標": "ok", "未達標": "td", "樣本不足": "pt", "尚無資料": "og"}
+    cls = {"達標": "ok", "未達標": "td", "樣本不足": "pt", "尚無資料": "og", "僅示範": "pt"}
     u = d["usage"]
     mx = max([r["n"] for r in d["by_day"]] or [1])
     return f"""<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>成效報告｜FinPulse Agent Platform</title><style>
