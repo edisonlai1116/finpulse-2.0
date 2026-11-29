@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, compliance, diagnose, live, proactive, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, compliance, diagnose, live, proactive, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -792,6 +792,24 @@ def arch(req):
             "config": {k: len(v) for k, v in cfg.items()},
             "population": population.stats()["total"],
             "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")}}
+
+
+@route("GET", "/api/capacity")
+def capacity_get(req):
+    """容量評估：最近一次實測、依假設推算到正式規模、搬到多台機器前要知道的事。"""
+    last = capacity.LAST.get("curve")
+    assume = {k: v for k, v in req.query.items() if k in capacity.ASSUME and v not in ("", None)}
+    return {"last": last, "estimate": capacity.estimate(last["best"], assume) if last else None, "assume": dict(capacity.ASSUME, **{k: float(v) for k, v in assume.items()}),
+            "names": capacity.ASSUME_NAMES, "state": capacity.statefulness(), "cores": os.cpu_count()}
+
+
+@route("POST", "/api/capacity/run")
+def capacity_run(req):
+    if req.user["role"] not in ("data", "admin", "manager"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能執行容量實測")
+    c = capacity.curve(STORE.snapshot(), seconds=float(req.body.get("seconds", 4)) if str(req.body.get("seconds", "")).replace(".", "").isdigit() else 4.0)
+    STORE.audit(req.user, "執行容量實測", f"最高每秒 {c['best']['rps']} 則", "；".join(f"{r['users']} 人：{r['rps']} 則／秒、P95 {r['p95_ms']} ms" for r in c["rows"]))
+    return {"last": c}
 
 
 # ---------------------------------------------------------------- 關聯圖

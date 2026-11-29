@@ -707,8 +707,18 @@ const P = {
     const box = (title, lines, cls) => `<div class="abox ${cls || ''}"><b>${title}</b>${lines.map(l => `<span>${l}</span>`).join('')}</div>`;
     const row = (name, where, owner, pii, now, prod) => `<tr><td><b>${name}</b></td><td class="sm">${where}</td><td class="sm">${owner}</td><td>${pii}</td><td class="sm mut">${now}</td><td class="sm">${prod}</td></tr>`;
     const yes = '<span class="tag bad">含個資</span>', no = '<span class="tag ok">無</span>', may = '<span class="tag g">可能</span>';
+    const cp = await api('GET', '/api/capacity' + (S.tab.capq || '')), cl = cp.last, ce = cp.estimate;
+    const capCard = `<div class="card dt" id="capcard"><div class="h2">容量評估：數百萬客戶撐得住嗎<small>實測這台機器，再依假設推算；假設可以改</small><span class="r"><button class="b${cl ? ' l' : ''}" onclick="A.capRun()">${cl ? '重新實測' : '執行實測（約 15 秒）'}</button></span></div>
+      ${cl ? `<div class="grid" style="grid-template-columns:1fr 1.25fr;gap:14px"><div><table class="kgp"><tr><th>同時使用</th><th>每秒處理</th><th>P50</th><th>P95</th><th>P99</th><th>錯誤</th></tr>${cl.rows.map(r => `<tr${r === cl.best || r.users === cl.best.users ? ' class="hl"' : ''}><td>${r.users} 人</td><td><b>${r.rps}</b> 則</td><td>${r.p50_ms} ms</td><td>${r.p95_ms} ms</td><td>${r.p99_ms} ms</td><td>${r.error_rate}%</td></tr>`).join('')}</table>
+          <div class="mut sm" style="margin-top:4px">${esc(cl.at)} 實測・單一程序・這台機器 ${cp.cores} 核心・${esc(cl.best.customers)}。測的是 Agent 引擎（聽懂、路由、工具、推薦、護欄、寫紀錄），不含網路與模型的時間；模型延遲在右邊以參數計入。正式環境用多個程序或多台機器水平擴充。</div></div>
+        <div><table class="kgp">${ce.steps.map(x => `<tr><td><b>${esc(x.what)}</b><div class="mut sm">${esc(x.how)}</div></td><td>${esc(x.result)}</td></tr>`).join('')}</table><div class="note ${ce.procs <= 4 ? 'b' : ''}" style="margin-top:6px">${esc(ce.note)}</div></div></div>
+      <details class="sgd"><summary>改推算的假設（示意值）</summary><div class="grid" style="grid-template-columns:repeat(3,1fr);gap:6px 14px">${Object.entries(cp.names).map(([k, n]) => `<div class="fr" style="grid-template-columns:1fr 110px"><label>${n}</label><div><input type="number" step="any" id="cap_${k}" value="${cp.assume[k]}"></div></div>`).join('')}</div><div class="syn"><button class="b l s" onclick="A.capAssume()">重新推算</button></div></details>`
+      : '<div class="mut">還沒實測過。按右上角「執行實測」：用一份獨立的記憶體資料庫跑，不會影響營運紀錄。</div>'}
+      <div class="h2" style="margin-top:10px">搬到多台機器之前<small>哪些東西還綁在單一程序、正式環境換成什麼</small></div>
+      <table class="kgp"><tr><th>項目</th><th>現在</th><th>正式環境</th><th>狀態</th></tr>${cp.state.map(r => `<tr><td><b>${esc(r.what)}</b></td><td class="sm">${esc(r.now)}</td><td class="sm">${esc(r.prod)}</td><td><span class="tag ${r.ready === 'PoC 專用' ? 'g' : 'ok'}">${esc(r.ready)}</span></td></tr>`).join('')}</table>
+      <div class="mut sm" style="margin-top:6px">IT 可以對任一環境自己重跑 HTTP 壓測：<span class="mono">python tools/loadtest.py https://主機/ --key 對外API金鑰 --users 20 --seconds 60</span></div></div>`;
     return head('系統架構', '前台、中台、後台怎麼分工，一則問題怎麼流動，每一種資料放在哪裡。上半部是這套 PoC 目前實際的狀態，下半部是搬進行內的建議')
-      + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
+      + capCard + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
         <div class="lanes">
           <div class="lane"><i>前台</i>${box('① 通路', ['客戶 App／網銀（規劃）', '行員助理（先上線）', '只負責收問題、顯示回覆與按鈕'])}${box('⑨ 回覆', ['文字＋導向既有功能的按鈕', '主動提醒（經核准的文案）', '👍👎 回饋 → 回覆審核'])}</div>
           <div class="lane mid"><i>中台｜Agent Platform</i>
@@ -1269,6 +1279,8 @@ const A = {
   async actDo(mi, yes) { const m = S.msgs[mi]; if (!m || m.c.state !== 'ask') return;
     if (!yes) { m.c.state = 'no'; renderFront(); return; }
     await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true}); m.c.state = 'done'; m.c.done = r.done; await loadFront(); renderFront(); }); },
+  async capRun() { await guard(async () => { toast('實測中，大約 15 秒…', 'w'); await api('POST', '/api/capacity/run', {}); toast('✓ 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
+  async capAssume() { const q = [...document.querySelectorAll('[id^=cap_]')].map(i => i.id.slice(4) + '=' + encodeURIComponent(i.value)).join('&'); S.tab.capq = '?' + q; await guard(renderBack); },
   async nudgeSim(kind) { await guard(async () => { S.simRes = await api('POST', '/api/nudge-sim', {customer: S.cust, event: kind, hour: S.evNight ? 23 : 10}); S.pushHidden = 0; await loadFront(); renderFront(); }); },
   async nudgeReset() { await guard(async () => { const r = await api('POST', '/api/nudge-reset', {customer: S.cust}); S.simRes = null; toast(`✓ 已清除 ${r.cleared} 則示範提醒紀錄`); await loadFront(); renderFront(); }); },
   async nudgeOpen(id) { await guard(async () => { const n = (S.inbox || []).find(x => x.id === id), r = await api('POST', `/api/nudges/${id}/open`, {customer: S.cust});

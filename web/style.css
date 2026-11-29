@@ -381,3 +381,5 @@ table.lvtb{width:100%;border-collapse:collapse;font-size:13px}.lvtb td{padding:6
 /* 代客戶辦理：先確認、同意才執行 */
 div.m.a.cs{border:1.5px solid var(--navy);background:#F3F6FB}div.m.a.cs .lb{background:var(--navy)}div.m.a.cs.done{border-color:var(--ok);background:var(--okbg)}div.m.a.cs.done .lb{background:var(--ok)}.m.cs.no{opacity:.7}
 .m .cta.l{background:#fff;color:var(--navy);border:1px solid var(--line)}
+
+table.kgp tr.hl td{background:var(--goldbg)}
