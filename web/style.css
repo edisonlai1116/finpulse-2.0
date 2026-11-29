@@ -377,3 +377,7 @@ table.lvtb{width:100%;border-collapse:collapse;font-size:13px}.lvtb td{padding:6
 .evck{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11px;margin:-2px 0 2px 4px}.evck .ok{color:var(--ok)}.evck .x{color:var(--bad);font-weight:900}
 .nl.un{border-left:4px solid var(--gold)}.nl p{margin:4px 0 6px;font-size:13.5px}
 @media(prefers-reduced-motion:reduce){.push{animation:none}}
+
+/* 代客戶辦理：先確認、同意才執行 */
+div.m.a.cs{border:1.5px solid var(--navy);background:#F3F6FB}div.m.a.cs .lb{background:var(--navy)}div.m.a.cs.done{border-color:var(--ok);background:var(--okbg)}div.m.a.cs.done .lb{background:var(--ok)}.m.cs.no{opacity:.7}
+.m .cta.l{background:#fff;color:var(--navy);border:1px solid var(--line)}

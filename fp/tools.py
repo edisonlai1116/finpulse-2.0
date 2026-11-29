@@ -148,9 +148,20 @@ def list_campaigns(ctx):
         if ctx.region and k.get("region") not in (ctx.region, "OV"):
             continue
         registered = (not k["need_register"]) or k["id"] in reg
+        progress, write_action = "", ""
+        if k.get("checks") and not registered:  # 任務拆成幾項逐一檢查，沒完成而且可以代辦的，帶出「幫我辦」按鈕（要客戶當下同意）
+            env = {"c": ctx.bank.customer(ctx.cid), "f": {"aum": sum(ctx.bank.customer(ctx.cid).get("assets", {}).values()), "tier": ctx.bank.customer(ctx.cid).get("tier", "")}}
+            marks = []
+            for ck in k["checks"]:
+                done = bool(expr.evaluate(ck["when"], env))
+                marks.append(("✓ " if done else "✗ ") + ck["name"])
+                if not done and ck.get("action") and not write_action:
+                    write_action = ck["action"]
+            progress = "　".join(marks)
+            ctx.access("帳務 T24", f"{k['name']}任務進度", "；".join(marks))
         items.append({"name": k["name"], "card": k["card"], "rate": k["rate"], "end_md": expr.fmt_md(k["end"]),
                       "need_register": k["need_register"], "registered": registered, "todo": k.get("todo") or "登錄",
-                      "cap": k.get("cap", 0), "task": k.get("task", "")})
+                      "cap": k.get("cap", 0), "task": k.get("task", ""), "progress": progress, "write_action": write_action})
     ctx.access("活動資料庫", "進行中活動", "、".join(i["name"] for i in items) or "無適用活動")
     for i in items:
         if i["need_register"]:

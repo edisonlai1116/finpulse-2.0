@@ -76,7 +76,8 @@ def scenario(cfg, agent, active=None):
         "data": [{"tool": t["title"], "source": t.get("source", ""), "level": data_level(t), "class": DATA_LEVELS[data_level(t)].split("（")[0], "permission": t.get("permission", "")} for t in tools],
         "tools": [t["title"] for t in tools],
         "actions": {"read_only": not writes, "writes": writes,
-                    "text": "全部是唯讀的查詢、計算與檢索；不能寫入、不能送出申請、不能交易" if not writes else "可寫入的工具：" + "、".join(writes)},
+                    "text": "全部是唯讀的查詢、計算與檢索；不能寫入、不能送出申請、不能交易" if not writes else "可寫入的工具：" + "、".join(
+                        t["title"] + ("（每次要客戶當下同意並留紀錄）" if "同意" in t.get("permission", "") else "") for t in tools if action_level(t)) + "；其餘唯讀，不能送出申請或交易"},
         "outputs": [{"name": c["name"], "audience": c.get("audience", ""), "status": c.get("status", ""), "external": c in external, "disclosure": c.get("disclosure", "")} for c in chans]
                    + [{"name": f"API 用戶端：{c['name']}", "audience": f"{c.get('owner', '')}・每分鐘上限 {c.get('rate_per_min')}・每日 {c.get('daily_quota')}", "status": "", "external": False, "disclosure": ""}
                       for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True) and set(c.get("channels", [])) & set(agent.get("channels", []))]
@@ -85,6 +86,7 @@ def scenario(cfg, agent, active=None):
                        "status": "", "external": outside, "disclosure": ""}],
         "abnormal": [["高風險情境", ("、".join(high) + " → 一律轉真人，不由 Agent 處理") if high else "這個場景沒有高風險情境"],
                      ["客戶要求真人", "客戶說要找真人就轉接，不再由 AI 回答"],
+                     ["代客戶辦理", "只做事先設定好的動作（例如改電子帳單）；先顯示確認文字，客戶按同意才執行，同意內容與時間留紀錄並寫入稽核"] if writes else ["代客戶辦理", "不提供：這個場景只能查詢與說明"],
                      ["不會答", "明講答不了並記成知識缺口，不硬答：" + host.get("fallback_reply", "")[:26] + "…"],
                      ["護欄命中", "禁用詞、提示注入、未核准文案當場攔下，進入回覆審核"],
                      ["停用", "把 Agent 下架（變更單，主管核准）；下架後 Host 不再派工給它"],
@@ -160,6 +162,8 @@ def evidence(store, cfg, active=None):
         "eval": ev_rows[0] if ev_rows else None, "eval_min": round(cfg["settings"].get("eval", {}).get("pass_rate_min", 0.85) * 100), "tests": len(cfg["tests"]),
         "notes": len(notes), "notes_sourced": len([n for n in notes if n.get("source") and n.get("checked")]),
         "tools": len(cfg["tools"]), "tools_readonly": len([t for t in cfg["tools"].values() if not action_level(t)]),
+        "tools_consent": len([t for t in cfg["tools"].values() if action_level(t) and "同意" in t.get("permission", "")]),
+        "consents": _n(store, "SELECT COUNT(*) n FROM consents"),
         "disclosure": [[c["name"], bool(c.get("disclosure"))] for c in chans],
         "model": active or {"source": "rules", "label": "規則草稿", "model": ""},
         "api_clients": len([c for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True)]), "api_keys": _n(store, "SELECT COUNT(*) n FROM api_keys"),
@@ -195,8 +199,9 @@ def controls(e):
               OK if e["high_handoff"] else PART, f"對話 {e['conversations']} 則，其中轉真人 {e['handoffs']} 則；啟用中的護欄 {e['guardrails_on']}／{e['guardrails']} 條", "", "guardrails"),
         _item(A, "二、重視公平性及以人為本", "避免演算法偏見造成不公平", "推薦用看得懂的規則，每筆推薦都說明理由與被排除的原因；可看各客群的推薦分布", PART,
               f"推薦排除規則 {e['reco_rules']} 條；沒有使用黑箱模型做推薦", "沒有自動化的偏誤檢定（例如依年齡、地區比較推薦率的統計檢定）；接上真實資料後要補", "rules"),
-        _item(A, "三、保護隱私及客戶權益", "保護客戶個資、最小必要取用", "輸入的卡號、身分證字號先遮蔽才進紀錄與模型；Agent 只能透過閘道用授權的工具，工具全是唯讀，客戶輪廓只取級距",
-              OK if e["pii"] and e["tools_readonly"] == e["tools"] else PART, f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}；{e['tools_readonly']}／{e['tools']} 個工具唯讀", "", "tools"),
+        _item(A, "三、保護隱私及客戶權益", "保護客戶個資、最小必要取用", "輸入的卡號、身分證字號先遮蔽才進紀錄與模型；Agent 只能透過閘道用授權的工具，查詢工具唯讀、客戶輪廓只取級距；會寫入的工具（代客戶辦理）一律要客戶當下同意並留紀錄",
+              OK if e["pii"] and e["tools_readonly"] + e["tools_consent"] == e["tools"] else PART,
+              f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}；{e['tools_readonly']}／{e['tools']} 個工具唯讀，{e['tools_consent']} 個寫入工具需客戶同意（已留 {e['consents']} 筆同意紀錄）", "", "tools"),
         _item(A, "三、保護隱私及客戶權益", "尊重客戶的行銷意願", "沒有同意行銷的客戶不主動推薦；同一推薦一段對話只出現一次；App 主動提醒另外有夜間不推、每週上限、同一件事不重複，服務通知（額度、繳款）才不需同意", OK if e["consent"] else PART,
               "「未同意行銷不主動推薦」護欄" + ("啟用中" if e["consent"] else "未啟用") + (f"；主動提醒 {e['nudge']['rules']} 條上架，每人每週上限 {e['nudge'].get('weekly_cap', '—')} 則，已送出 {e['nudge']['sent']}、被擋下 {e['nudge']['blocked']} 則" if e["nudge"]["rules"] else ""), "", "guardrails"),
         _item(A, "三、保護隱私及客戶權益", "客戶可以選擇不用 AI，並被告知有替代方案", "客戶說要找真人就轉接，不再由 AI 回答；對客通路的開場揭露會告知這件事", OK if disc_ok else PART,

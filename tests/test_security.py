@@ -197,7 +197,7 @@ class ComplianceTest(unittest.TestCase):
         cc = cards["credit_card"]
         self.assertEqual((cc["risk"]["level"], [d["level"] for d in cc["risk"]["dims"]]), (3, [3, 2, 2]))  # 碰客戶資料、直接回客戶 → 中高
         self.assertEqual(cards["market"]["risk"]["level"], 1)  # 只給行員看的公開資訊
-        self.assertTrue(cc["actions"]["read_only"] and not cc["missing"])
+        self.assertTrue(not cc["actions"]["read_only"] and "客戶當下同意" in cc["actions"]["text"] and not cc["missing"])  # 代客戶改電子帳單：寫入但要同意
         self.assertIn("交易疑問", cc["abnormal"][0][1])
         # 給它一個能寫入的工具：動作影響升到第 3 級，登錄卡同步改變（就高不就低）
         cfg = json.loads(json.dumps(self.cfg))

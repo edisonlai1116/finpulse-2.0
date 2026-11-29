@@ -105,6 +105,7 @@ function renderFront() {
   const msgs = S.msgs.map((m, mi) => {
     if (m.u) return `<div class="m u">${esc(m.u)}</div>`;
     if (m.n) return `<div class="m a pr"><span class="lb">App 主動提醒</span><p>${esc(m.n.text)}</p></div>`;
+    if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'ask' ? `<div class="ac"><button class="cta" onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
     const r = m.a, rp = r.reply;
     let h = `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => `<button class="cta" data-a="${esc(a)}" onclick="A.cta(${r.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>` : ''}
@@ -496,10 +497,11 @@ const DEMOS = [
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
       return {btn: '看知識圖譜', fn: async () => { S.tab.gcust = 'C002'; S.tab.gsel = 'card:A'; await toPage('graph', 'u_pm'); }}; }},
-  {t: '客戶還沒開口，App 先帶他辦', d: '林先生剛刷了長榮航空的機票。不用等他來問，App 主動提醒他出國前完成幣倍卡的海外加碼任務；點開就帶著脈絡進對話。', done: '左邊「模擬事件」列出每條主動提醒規則的判斷：送出的那則通過了行銷同意、夜間不推、同一件事不重複、每週上限等檢查。再按一次「刷了機票」，會因為 7 天內提醒過而被擋下；「疑似異常交易」屬高風險，一律不由主動提醒處理。後台在「推薦與文案 → 主動提醒」。',
+  {t: '客戶還沒開口，App 先帶他辦', d: '林先生剛刷了長榮航空的機票。不用等他來問，App 主動提醒他出國前完成幣倍卡的海外加碼任務；點開就帶著脈絡進對話。', done: '左邊「模擬事件」列出每條主動提醒規則的判斷：送出的那則通過了行銷同意、夜間不推、同一件事不重複、每週上限等檢查。再按一次「刷了機票」，會因為 7 天內提醒過而被擋下；「疑似異常交易」屬高風險，一律不由主動提醒處理。點開後，任務還差「電子帳單」：App 先顯示確認文字，客戶按「同意，幫我辦」才會執行，同意內容與時間留紀錄（稽核紀錄可查）。後台在「推薦與文案 → 主動提醒」。',
     run: async () => { say('切換到客戶：林先生（清除之前的示範提醒）'); await toFront('C001'); await api('POST', '/api/nudge-reset', {customer: 'C001'}); S.evNight = false; S.simRes = null; await loadFront(); renderFront();
       say('事件：林先生剛刷了長榮航空機票 NT$32,000'); await wait(900); await A.nudgeSim('travel_booking'); await wait(1600);
-      return {btn: '點開提醒', fn: async () => { const n = (S.inbox || []).find(x => x.status === '已送出'); if (n) await A.nudgeOpen(n.id); }}; }},
+      return {btn: '點開提醒', fn: async () => { const n = (S.inbox || []).find(x => x.status === '已送出'); if (n) await A.nudgeOpen(n.id); await wait(1500);
+        const last = [...S.msgs].reverse().find(m => m.a); if (last && last.a.reply.actions.includes('幫我改成電子帳單')) { say('林先生還差「電子帳單」這一項：App 可以代他辦，但要先問過他'); await A.actAsk(last.a.conv_id, '幫我改成電子帳單'); } }}; }},
 ];
 const P = {
   async learn() {
@@ -1221,7 +1223,7 @@ const A = {
   kgHide(t) { const h = S.tab.ghide || (S.tab.ghide = {}); h[t] = !h[t]; guard(renderBack); },
   kgReset() { KG.key = null; guard(renderBack); },
   try(q) { S.view = 'front'; guard(async () => { await render(); if (q) send(q); }); },
-  cta(conv, a, offer) { api('POST', '/api/events', {conv_id: conv, type: 'cta_click', data: {cta: a, offer: offer || null}}).catch(() => {}); toast('示意：導向既有的「' + a.replace(/^(查看|前往|了解|申請|設定|看)/, '') + '」頁面，不在對話內直接交易', 'w'); },
+  cta(conv, a, offer) { if ((S.boot.write_actions || []).includes(a)) return A.actAsk(conv, a); api('POST', '/api/events', {conv_id: conv, type: 'cta_click', data: {cta: a, offer: offer || null}}).catch(() => {}); toast('示意：導向既有的「' + a.replace(/^(查看|前往|了解|申請|設定|看)/, '') + '」頁面，不在對話內直接交易', 'w'); },
   fb(mi, v) { const m = S.msgs[mi]; m.fb = v; api('POST', '/api/events', {conv_id: m.a.conv_id, type: 'feedback', data: {value: v}}).catch(() => {}); renderFront(); toast(v === 'up' ? '已記錄：有幫助' : '已記錄：沒幫助，這則對話會進入回覆審核', v === 'up' ? '' : 'w'); },
   async save(coll, id) { await guard(async () => { const isNew = !id; if (isNew) { id = $('f_id').value.trim() || (coll === 'notes' ? 'n-' + Date.now().toString(36) : ''); if (!id) throw new Error('請填代號'); }
     const base = isNew ? SPECS['_blank_' + coll] : byId(coll, id), body = collect(SPECS['_' + coll], base); await saveDoc(coll, id, body); }); },
@@ -1263,6 +1265,10 @@ const A = {
     toast(r.status === '已生效' ? '✓ 已加進題庫；到「評測題庫」執行評測就會檢查' : '✓ 已送出覆核，核准後加進題庫'); await A.kbDiag(d.question); }); },
   kbDiagCopy() { const d = S.tab.diag; if (!d) return; const t = `「${d.question}」答不出來，需要確認：\n` + d.asks.map((a, i) => `${i + 1}. ${a}`).join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('✓ 已複製'), () => toast('無法自動複製，請手動選取', 'w')); },
+  async actAsk(conv, a) { await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: a, channel: S.chan}); S.msgs.push({c: Object.assign(r, {conv, state: 'ask'})}); renderFront(); }); },
+  async actDo(mi, yes) { const m = S.msgs[mi]; if (!m || m.c.state !== 'ask') return;
+    if (!yes) { m.c.state = 'no'; renderFront(); return; }
+    await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true}); m.c.state = 'done'; m.c.done = r.done; await loadFront(); renderFront(); }); },
   async nudgeSim(kind) { await guard(async () => { S.simRes = await api('POST', '/api/nudge-sim', {customer: S.cust, event: kind, hour: S.evNight ? 23 : 10}); S.pushHidden = 0; await loadFront(); renderFront(); }); },
   async nudgeReset() { await guard(async () => { const r = await api('POST', '/api/nudge-reset', {customer: S.cust}); S.simRes = null; toast(`✓ 已清除 ${r.cleared} 則示範提醒紀錄`); await loadFront(); renderFront(); }); },
   async nudgeOpen(id) { await guard(async () => { const n = (S.inbox || []).find(x => x.id === id), r = await api('POST', `/api/nudges/${id}/open`, {customer: S.cust});

@@ -111,6 +111,29 @@ class ProactiveApiTest(unittest.TestCase):
         live = self.call("GET", "/api/live")[1]["kpi"]
         self.assertEqual((live["nudge_sent"], live["nudge_open"]), (1, 1))
 
+    def test_act_needs_consent_and_leaves_a_record(self):
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "日本加碼要登錄嗎？", "channel": "cust"})
+        self.assertIn("幫我改成電子帳單", t["reply"]["actions"])
+        self.assertIn("✗ 電子或行動帳單", t["reply"]["blocks"][1]["text"])
+        code, p = self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單"}, user="u_test")
+        self.assertEqual(code, 200)
+        self.assertIn("幣倍卡", p["confirm"])  # 只回確認文字，還沒執行
+        self.assertFalse(server.STORE.snapshot()["mock_customers"]["C001"]["ebill"])
+        code, r = self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "confirm": True, "conv_id": t["conv_id"]}, user="u_test")
+        self.assertEqual(code, 200)
+        self.assertIn("已經改成電子帳單", r["done"])
+        self.assertTrue(server.STORE.snapshot()["mock_customers"]["C001"]["ebill"])
+        rec = server.STORE.q("SELECT * FROM consents WHERE customer_id='C001'")
+        self.assertEqual((len(rec), rec[0]["result"], rec[0]["conv_id"]), (1, "完成", t["conv_id"]))
+        self.assertIn("幣倍卡", rec[0]["shown"])
+        self.assertTrue(server.STORE.q("SELECT 1 FROM audit WHERE action='代客戶辦理'"))
+        code, t2 = self.call("POST", "/api/chat", {"customer": "C001", "text": "日本加碼要登錄嗎？", "channel": "cust"})
+        self.assertIn("✓ 電子或行動帳單", t2["reply"]["blocks"][1]["text"])
+        self.assertNotIn("幫我改成電子帳單", t2["reply"]["actions"])
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "confirm": True})[0], 400)  # 已經改過
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "S0000001", "action": "幫我改成電子帳單", "confirm": True})[0], 400)
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C002", "action": "幫我轉帳", "confirm": True})[0], 400)
+
 
 if __name__ == "__main__":
     unittest.main()

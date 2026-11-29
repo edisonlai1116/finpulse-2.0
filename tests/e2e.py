@@ -220,6 +220,22 @@ async def main():
             assert await pg.locator("#main h1").count() == 1, page
             assert "note r" not in await pg.inner_html("#main"), f"{page} 顯示錯誤"
             await shot(page)
+        # 主動提醒 → 點開 → 代客戶辦理（先確認、同意才執行）
+        await pg.evaluate("S.cust='C001';S.chan='cust';S.msgs=[];S.sid=null;A.view('front')")
+        await settle()
+        await pg.click("button:has-text('刷了機票')")
+        await settle()
+        await pg.click(".push .cta")
+        await pg.wait_for_function("!S.busy")
+        await settle()
+        await pg.click("#ms button:has-text('幫我改成電子帳單')")
+        await settle()
+        await pg.click("#ms button:has-text('同意，幫我辦')")
+        await settle()
+        assert "已經改成電子帳單" in await pg.inner_text("#ms")
+        await shot("proactive_consent")
+        await pg.evaluate("A.view('back')")
+        await settle()
         await open_("kb")  # 答不出來 → 怎麼補 → 加進題庫
         await pg.evaluate("A.kbDiag('有道路救援嗎')")
         await pg.wait_for_selector("#dg_x")

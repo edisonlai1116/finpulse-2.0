@@ -29,6 +29,8 @@ SETTINGS = [
     {"id": "model_routes", "routes": {"意圖判斷": "S", "語意比對": "E", "回覆生成": "L", "合規檢核": "G", "備援": "H"}, "temperature": 0.2, "max_tokens": 400},
     {"id": "governance", "review_sample_rate": 0.1, "four_eyes": True},
     # PoC 驗收門檻（示意值，請依 PoC 計畫調整）：成效報告用它判定達標與否
+    {"id": "actions", "items": {"幫我改成電子帳單": {"tool": "set_ebill", "confirm": "要幫您把{card}的帳單改成電子帳單嗎？改了之後不再寄紙本帳單，每期帳單會寄到您的 Email 與 App。",
+                                                     "done": "好了，{card}的帳單已經改成電子帳單，下一期開始生效。", "undo": "之後想改回紙本，可以在 App「帳單設定」隨時調整。"}}},
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
     {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30}},
     # 登入與密碼政策（帳號密碼模式才用得到）；改這份屬高風險，只有系統管理員能送、風控法遵核准
@@ -54,7 +56,7 @@ CHANNELS = [
 
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"
 
-BANK_TOOLS = ["get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status",
+BANK_TOOLS = ["set_ebill", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status",
               "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge"]
 
 AGENTS = [
@@ -135,7 +137,9 @@ SKILLS = [
      "reply": [
          {"when": "k.n == 0", "text": "您持有的卡目前沒有進行中的適用活動。"},
          {"each": "i in k.items", "text": "{i.card|card}「**{i.name}**」最高 {i.rate}%，到 {i.end_md}，{'不需登錄。' if not i.need_register else ('您已' + i.todo + '。' if i.registered else '需要先' + i.todo + '，您**尚未完成**。')}"},
-         {"each": "i in k.items", "when": "i.need_register and not i.registered and i.task", "kind": "note", "text": "任務內容：{i.task}。"},
+         {"each": "i in k.items", "when": "i.need_register and not i.registered and i.progress", "text": "您的任務進度：{i.progress}。"},
+         {"each": "i in k.items", "when": "i.need_register and not i.registered and i.task and not i.progress", "kind": "note", "text": "任務內容：{i.task}。"},
+         {"each": "i in k.items", "when": "i.write_action", "action": "{i.write_action}"},
          {"when": "k.any_unregistered", "action": "查看活動入口"}]},
     {"id": "install", "name": "帳單分期", "risk": "中", "order": 8, "triggers": ["INSTALL"],
      "examples": ["這期可以分 6 期嗎？"], "rule": "先試算每期金額，揭露年化費率，再導向申請", "action_note": "試算＋導向申請",
@@ -226,6 +230,7 @@ TOOLS = [
     {"id": "compare_overseas", "title": "比較海外回饋", "source": "商品資料庫＋活動資料庫", "kind": "計算", "permission": "唯讀"},
     {"id": "installment_quote", "title": "分期試算", "source": "帳務 T24＋商品資料庫", "kind": "計算", "permission": "唯讀"},
     {"id": "fee_status", "title": "查年費進度", "source": "商品資料庫＋帳務 T24", "kind": "查詢", "permission": "唯讀"},
+    {"id": "set_ebill", "title": "改為電子帳單（代客戶辦理）", "source": "帳務系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 2},
     {"id": "benefit_status", "title": "查權益次數", "source": "商品資料庫＋權益系統", "kind": "查詢", "permission": "唯讀"},
     {"id": "customer_profile", "title": "查客戶輪廓", "source": "客戶 360", "kind": "查詢", "permission": "唯讀・只取級距"},
     {"id": "recommend_card", "title": "辦卡推薦", "source": "客戶 360＋推薦規則", "kind": "計算", "permission": "唯讀"},
@@ -343,6 +348,9 @@ PRODUCTS = [
 CAMPAIGNS = [
     {"id": "K1", "name": "幣倍卡精選通路加碼", "card": "B", "region": "OV", "rate": 6, "bonus": 4, "need_register": True, "todo": "完成指定任務",
      "task": "設定臺外幣帳戶自動扣繳與電子帳單，且往來資產月均達 NT$10 萬或為大戶／大戶Plus 等級", "start": "2026-07-01", "end": "2026-12-31", "cap": 800,
+     "checks": [{"name": "帳戶自動扣繳幣倍卡帳款", "when": "c.bill.autopay"},
+                {"name": "電子或行動帳單", "when": "c.ebill", "action": "幫我改成電子帳單"},
+                {"name": "往來資產 NT$10 萬以上或大戶／大戶Plus", "when": "f.aum >= 100000 or f.tier in ['大戶', '大戶Plus']"}],
      "exclusions": "依官網公告", "status": "已發布", "note": "camp-dual-select", "source": SRC},
     {"id": "K2", "name": "DAWAY GO LINE Pay 加碼", "card": "C", "region": "", "rate": 2, "bonus": 1.5, "need_register": False, "start": "2026-07-01", "end": "2026-12-31", "cap": 300,
      "exclusions": "需升級 DAWAY GO 等級；回饋為 LINE POINTS", "status": "已發布", "note": "card-daway", "source": SRC},
@@ -579,7 +587,7 @@ for _t in TESTS:
 CUSTOMERS = [
     {"id": "C001", "name": "林先生", "age": 38, "tone": "簡潔", "consent": True, "rm": "", "years": 9, "salary": True, "fx_account": True, "tier": "大戶", "channel_pref": "App 推播", "interests": ["旅遊", "3C"],
      "assets": {"台幣存款": 1200000, "基金": 600000}, "cards": [{"id": "B", "limit": 150000, "used": 118000}, {"id": "A", "limit": 80000, "used": 20000}], "registered": [],
-     "bill": {"card": "B", "amount": 18450, "min": 1845, "due": "2026-12-23", "autopay": False}, "reward": {"month": 312, "cap": 400}, "points": {"balance": 12800, "expiring": 2000},
+     "bill": {"card": "B", "amount": 18450, "min": 1845, "due": "2026-12-23", "autopay": False}, "ebill": False, "reward": {"month": 312, "cap": 400}, "points": {"balance": 12800, "expiring": 2000},
      "fee_progress": {"done": 9, "need": 12}, "benefits": {"pickup": 0, "lounge": 4},
      "samples": ["下週去東京，刷哪張卡最划算？額度夠嗎？", "大概 5 萬", "上個月外送花多少？", "上個月熊貓花多少", "日本加碼要登錄嗎", "這期卡費多少？", "可以換日圓嗎"],
      "tx": [T("2026-05-03", "ビックカメラ", "海外消費", 18000, "B", "JP"), T("2026-05-04", "東京飯店", "海外消費", 22000, "B", "JP"), T("2026-05-05", "藥妝店", "海外消費", 10000, "B", "JP"),
@@ -589,7 +597,7 @@ CUSTOMERS = [
             T("2026-11-18", "星宇航空", "旅遊", 16800, "B"), T("2026-11-20", "Agoda 東京住宿", "旅遊", 12400, "B"), T("2026-11-22", "全聯", "超市", 1900, "A")]},
     {"id": "C002", "name": "陳小姐", "age": 27, "tone": "親切", "consent": True, "rm": "", "years": 3, "salary": True, "fx_account": False, "tier": "大大", "channel_pref": "App 推播", "interests": ["網購", "美食"],
      "assets": {"台幣存款": 250000}, "cards": [{"id": "A", "limit": 60000, "used": 41000}], "registered": [],
-     "bill": {"card": "A", "amount": 28900, "min": 2890, "due": "2026-12-20", "autopay": True}, "reward": {"month": 0, "cap": 0}, "points": {"balance": 3400, "expiring": 0},
+     "bill": {"card": "A", "amount": 28900, "min": 2890, "due": "2026-12-20", "autopay": True}, "ebill": True, "reward": {"month": 0, "cap": 0}, "points": {"balance": 3400, "expiring": 0},
      "fee_progress": {"done": 12, "need": 12}, "benefits": {"pickup": 2, "lounge": 0},
      "samples": ["有沒有適合網購的卡？", "這期可以分 6 期嗎？利息多少？", "這個月回饋多少？", "上個月網購花多少？", "額度還剩多少？可以調高嗎？", "點數可以換什麼？"],
      "tx": [T("2026-10-03", "蝦皮", "網購", 4200, "A"), T("2026-10-07", "momo", "網購", 3600, "A"), T("2026-10-14", "蝦皮", "網購", 2100, "A"), T("2026-10-16", "Uber Eats", "外送", 1800, "A"),
@@ -598,7 +606,7 @@ CUSTOMERS = [
             T("2026-11-19", "健身房", "運動", 1688, "A")]},
     {"id": "C003", "name": "王先生", "age": 55, "tone": "親切", "consent": True, "rm": "張專員", "years": 18, "salary": False, "fx_account": True, "tier": "大戶Plus", "channel_pref": "理專／電話", "interests": ["高爾夫", "精品", "旅遊"],
      "assets": {"台幣存款": 8000000, "基金": 14000000, "債券・保險": 10000000}, "cards": [{"id": "A", "limit": 300000, "used": 62000}], "registered": [],
-     "bill": {"card": "A", "amount": 195200, "min": 19520, "due": "2026-12-18", "autopay": True}, "reward": {"month": 1000, "cap": 1000}, "points": {"balance": 86000, "expiring": 5000},
+     "bill": {"card": "A", "amount": 195200, "min": 19520, "due": "2026-12-18", "autopay": True}, "ebill": True, "reward": {"month": 1000, "cap": 1000}, "points": {"balance": 86000, "expiring": 5000},
      "fee_progress": {"done": 12, "need": 12}, "benefits": {"pickup": 0, "lounge": 0},
      "samples": ["年費可以減免嗎？", "機場貴賓室怎麼用？", "這筆不是我刷的", "卡片掉了怎麼辦？", "有沒有更適合我的卡？", "下個月去首爾刷哪張卡"],
      "tx": [T("2026-10-04", "高爾夫球場", "休閒", 18000, "A"), T("2026-10-09", "米其林餐廳", "餐飲", 12600, "A"), T("2026-10-18", "歐洲精品店", "海外消費", 86000, "A", "EU"),

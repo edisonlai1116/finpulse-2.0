@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, apigw, compliance, diagnose, live, proactive, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, compliance, diagnose, live, proactive, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -33,7 +33,7 @@ ROUTES = []
 BOOT = os.urandom(3).hex()
 QUIET = ("/api/population", "/api/live")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
-FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
 
 def route(method, pattern):
@@ -76,7 +76,7 @@ def bootstrap(req):
         customers.append({"id": c["id"], "name": c["name"], "age": c["age"], "samples": c["samples"], "segment": f["segment"], "personas": f["personas"]})
     front = req.user.get("front_only")
     return {"user": req.user, "users": [req.user] if front and req.auth_mode != "demo" else [governance.user_of(STORE, u) for u in cfg["users"]], "policies": [] if front else list(cfg["policies"].values()),
-            "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers,
+            "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers, "write_actions": list(actions.catalog(cfg)),
             "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"],
             "auth": {"mode": req.auth_mode, "mode_name": accounts.MODES[req.auth_mode], "pinned": bool(accounts.pinned()), "must_change": req.must_change}}
 
@@ -977,6 +977,20 @@ def nudges_open(req, nid):
         raise Http(404, "找不到這則提醒")
     STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), None, "nudge_open", json.dumps({"nudge": r["id"], "rule": r["rule_id"]}, ensure_ascii=False)))
     return {"nudge": {k: r[k] for k in ("id", "rule_id", "text", "ask", "cta", "status")}}
+
+
+@route("POST", "/api/act")
+def act(req):
+    """代客戶辦理（寫入類）。confirm=false 時只回確認文字；客戶按同意後再送 confirm=true 才執行。"""
+    b = req.body
+    cfg = STORE.snapshot()
+    try:
+        if not b.get("confirm"):
+            return actions.preview(cfg, str(b.get("customer", "")), str(b.get("action", "")))
+        return actions.perform(STORE, cfg, req.user, str(b.get("customer", "")), str(b.get("action", "")), channel=b.get("channel", "cust"),
+                               conv_id=b.get("conv_id"), consent=True)
+    except actions.ActionError as e:
+        raise Http(400, str(e))
 
 
 @route("POST", "/api/nudge-sim")
