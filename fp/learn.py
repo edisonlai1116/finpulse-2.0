@@ -19,7 +19,7 @@ import json
 import threading
 import time
 
-from . import evals, governance, knowledge, llm, runtime
+from . import diagnose, evals, governance, knowledge, llm, runtime
 from .store import now
 
 AI = {"id": "ai", "name": "AI 學習", "role": "system", "role_name": "系統"}
@@ -450,16 +450,22 @@ def _run(store, by, use_model):
                 out["model_errors"] += 1
                 out["model_error"] = str(e)[:160]
         qs = [x["question"] for x in c]
+        try:  # 拆成六個環節，告訴 PM 要補哪裡、要請業務確認什麼（因人而異的問題只寫筆記答不出來）
+            dg = diagnose.diagnose(cfg, rep)
+            dg = {"kind": dg["kind"], "topic": dg["topic"], "summary": dg["summary"], "asks": dg["asks"],
+                  "steps": [{k: x[k] for k in ("what", "where", "page", "who", "state", "state_name", "have", "todo")} for x in dg["steps"] if x["state"] in ("need", "check")]}
+        except Exception:
+            dg = None
         text = (f"# {title}\n\n> 這篇是 AI 依客戶實際的問法建立的草稿。**內容要由業務補上**，填好來源與查核日期、送出覆核後才會被引用。\n\n"
                 "## 客戶實際的問法\n\n" + "\n".join(f"- {x['question']}（{x['count']} 次）" for x in c[:12]) +
                 (f"\n\n## 目前最接近的內容\n\n{related}" if related else "") + "\n\n## 回答\n\n（待補）\n")
         draft = {"title": title, "type": "常見問題", "aliases": [], "tags": ["AI 草稿"], "status": "草稿", "audience": "對客", "owner": "", "source": "", "source_level": "", "checked": "",
                  "valid_from": "", "valid_to": "", "text": text}
         _upsert(store, existing, "note", key, f"知識缺口：「{title}」有 {len(c)} 種問法、共 {total} 次，知識庫沒有答案", {"draft": draft, "questions": qs},
-                {"count": total, "sample": rep, "questions": [{"q": x["question"], "n": x["count"]} for x in c[:6]], "related": related, "reason": "相近的問法已合併成一件",
+                {"count": total, "sample": rep, "questions": [{"q": x["question"], "n": x["count"]} for x in c[:6]], "related": related, "reason": "相近的問法已合併成一件", "diagnosis": dg,
                  "trail": [_t("外", "接收事件", "客戶問了知識庫沒有答案的問題"), _t("外", "整理背景", f"相近的問法併成一件：{len(c)} 種問法、共 {total} 次" + (f"；最接近的內容是「{related}」" if related else "")),
                            _t("外", "派工", f"背景足夠（門檻 {st['min_count']} 次），交給內迴圈"), _t("內", "重現", "現在再查一次知識庫：仍然沒有答案"),
-                           _t("內", "實作", "把問法整理成一篇草稿；答案留白，AI 不寫知識內容"), _t("內", "回報", "知識內容不能由 AI 自己驗證：交給業務補上內容並走覆核")]},
+                           _t("內", "診斷", dg["summary"] if dg else "拆解要補的環節失敗，只整理問法"), _t("內", "實作", "把問法整理成一篇草稿；答案留白，AI 不寫知識內容"), _t("內", "回報", "知識內容不能由 AI 自己驗證：交給業務補上內容並走覆核")]},
                 total * 1.2, "中", source, PENDING)
         out["new"] += 0 if ex else 1
 

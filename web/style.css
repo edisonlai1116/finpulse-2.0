@@ -359,3 +359,9 @@ table.lvtb{width:100%;border-collapse:collapse;font-size:13px}.lvtb td{padding:6
   .lvk{grid-template-columns:repeat(3,1fr)}.lvk .lvkc:nth-child(n+4){grid-column:span 1}.lvkc i{display:none}
   .lvcur{position:static;transform:none;width:auto;margin-bottom:6px}#lvSvg{margin-top:0}.lvtb td.lvnt,.lvtb td.lvag{display:none}.lvtb td{word-break:break-all}}
 @media(max-width:560px){#lvSvg{display:none}}
+
+/* 答不出來：要補哪裡 */
+.dgl{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.dgi{background:#fff;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;padding:7px 10px;display:flex;flex-direction:column;gap:2px}
+.dgi.need{border-left-color:var(--bad)}.dgi.check{border-left-color:var(--gold)}.dgi.ok{border-left-color:var(--ok)}.dgi.skip{opacity:.55}
+.dgh{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.dgh b{color:var(--navy)}.dgh .b{margin-left:auto}

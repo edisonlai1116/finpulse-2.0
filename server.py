@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, apigw, compliance, live, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, apigw, compliance, diagnose, live, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -693,6 +693,14 @@ def kb_get(req):
             "types": knowledge.TYPES, "levels": knowledge.LEVELS,
             "stats": {"total": len(notes), "usable": sum(1 for n in notes.values() if knowledge.usable(n, today, "staff")),
                       "official": sum(1 for n in notes.values() if n.get("source_level") == "官網")}}
+
+
+@route("GET", "/api/kb/diagnose")
+def kb_diagnose(req):
+    q = (req.query.get("q") or "").strip()[:200]
+    if not q:
+        raise Http(400, "請提供問題")
+    return diagnose.diagnose(STORE.snapshot(), q)
 
 
 @route("POST", "/api/kb/sync")

@@ -463,7 +463,7 @@ async def main():
         await pg.click(".inp button")
         await pg.wait_for_function("!S.busy")
         await settle()
-        assert "轉接客服專員" in await pg.inner_text("#ms")
+        assert "轉接客服專員" in await pg.inner_text("#ms"), (await pg.inner_text("#ms"))[-600:]
         await pg.evaluate("A.view('back')")
         await settle()
 

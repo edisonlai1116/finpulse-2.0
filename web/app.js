@@ -453,9 +453,9 @@ async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); 
 const DEMOS = [
   {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '看「執行軌跡」：它先聽懂「東京＝日本」「划算＝回饋」，再查這位客戶的卡與活動，最後才回答。',
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 2200); await askQ('大概 5 萬'); }},
-  {t: '答得準，答不出來就說不知道', d: '陳小姐問幣倍卡貴賓室（附來源），再問房貸利率（知識庫沒有，不硬答）。', done: '第一題附了來源與查核日；第二題知識庫沒有，平台不給數字，並把問題記成「知識缺口」。',
+  {t: '答得準，答不出來就說不知道', d: '陳小姐問幣倍卡貴賓室（附來源），再問房貸利率（知識庫沒有，不硬答）。', done: '第一題附了來源與查核日；第二題知識庫沒有，平台不給數字，並把問題記成「知識缺口」。在知識庫按「怎麼補」，平台會拆成六個環節，說明要補哪裡、要請業務確認什麼。',
     run: async () => { say('切換到客戶：陳小姐（她沒有幣倍卡）'); await toFront('C002'); await askQ('幣倍卡機場貴賓室可以用幾次', 2200); await askQ('房貸利率現在多少');
-      return {btn: '到知識庫看知識缺口', fn: () => toPage('kb', 'u_pm')}; }},
+      return {btn: '到知識庫看要怎麼補', fn: async () => { await toPage('kb', 'u_pm'); await A.kbDiag('房貸利率現在多少'); }}; }},
   {t: '業務自己維護知識', d: '以陳專員進知識庫，用「試問」看這個問法會引用哪一段。', done: '「試問」顯示會引用哪篇筆記的哪一段。改筆記、按「寫一篇」或「匯入文件」都要送出覆核才生效。',
     run: async () => { say('切換身分：陳專員（信用卡部 PM）→ 知識庫'); await toPage('kb', 'u_pm'); $('kbq').value = '幣倍卡機場貴賓室可以用幾次'; say('試問：「幣倍卡機場貴賓室可以用幾次」'); await A.kbTry(); $('kbq').scrollIntoView({block: 'center'}); }},
   {t: '後台一改，答案跟著變（含覆核）', d: '陳專員把幣倍卡加碼活動的截止日改成 12/5 → 黃經理看影響評估 → 核准 → 回前台再問東京。', done: '活動提前結束後，同一句話的答案換成另一張卡。示範完可在「覆核與版本 → 版本紀錄」復原。',
@@ -504,7 +504,8 @@ const P = {
         body = `<div class="sgv"><b>依據</b>出現 ${e.count} 次，例：「${esc(e.sample)}」${e.reason ? `；${esc(e.reason)}` : ''}</div>${proof(e)}`;
         btn = p.concept ? `<button class="b ok" onclick="A.learnDecide(${s.id},'accept')">採用</button>` : `<select class="f" id="lc_${s.id}" style="width:auto;max-width:200px"><option value="">選擇概念…</option>${o.concepts.map(c => `<option value="${c.id}">${esc(c.name)}（${esc(c.kind)}）</option>`).join('')}</select><button class="b ok" onclick="A.learnDecide(${s.id},'accept',$('lc_${s.id}').value)">歸入</button>`;
       } else if (s.kind === 'note') {
-        body = `<div class="sgv"><b>客戶的問法</b>${e.questions.map(q => `「${esc(q.q)}」${q.n > 1 ? '×' + q.n : ''}`).join('、')}</div>${e.related ? `<div class="sgv"><b>最接近</b>${esc(e.related)}（不足以回答）</div>` : ''}<div class="sgv mut">AI 只整理問法、不寫答案。採用後建立一篇草稿，內容由業務補上並經覆核才會被引用。</div>`;
+        const dg = e.diagnosis;
+        body = (dg ? `<div class="sgv dgs"><b>要補哪裡</b><span class="tag ${dg.kind === '因人而異' ? 'g' : 'b'}">${esc(dg.kind)}</span> ${esc(dg.summary)}${dg.steps.length ? `<div class="syn" style="margin-top:4px">${dg.steps.map(x => `<span class="tag ${x.state === 'need' ? 'bad' : 'g'}" title="${esc(x.todo)}">${x.state_name}：${esc(x.where)}</span>`).join('')}<button class="b l s" data-q="${esc(e.sample)}" onclick="A.kbDiag(this.dataset.q)">看完整做法 ›</button></div>` : ''}</div>` : '') + `<div class="sgv"><b>客戶的問法</b>${e.questions.map(q => `「${esc(q.q)}」${q.n > 1 ? '×' + q.n : ''}`).join('、')}</div>${e.related ? `<div class="sgv"><b>最接近</b>${esc(e.related)}（不足以回答）</div>` : ''}<div class="sgv mut">AI 只整理問法、不寫答案。採用後建立一篇草稿，內容由業務補上並經覆核才會被引用。</div>`;
         btn = `<button class="b ok" onclick="A.learnDecide(${s.id},'accept')">建立草稿，我來補</button>`;
       } else {
         body = `<div class="sgv"><b>被按 👎 的對話</b></div>${e.questions.map(q => `<div class="sgv">問：${esc(q.q)}<br><span class="mut">答：${esc(q.a)}</span></div>`).join('')}`;
@@ -662,7 +663,7 @@ const P = {
     const v = K.vault, pend = v ? v.new.length + v.changed.length : 0;
     const top = () => `<div class="grid" style="grid-template-columns:1.25fr 1fr 1fr">
       <div class="card dt" style="${K.gaps.length ? 'border-color:var(--gold)' : ''}"><div class="h2">知識缺口<small>客戶問了、但知識庫答不出來的問題</small></div>
-        ${K.gaps.map((g, n) => `<div class="fr" style="grid-template-columns:1fr auto"><span><b>${esc(g.question)}</b><div class="mut sm">${esc(g.customer)}・${g.count} 次${g.nearest ? '・最接近 ' + esc(g.nearest) : ''}</div></span><span class="kv2"><button class="b g s" data-q="${esc(g.question)}" onclick="A.kbNew(this.dataset.q)">寫一篇</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'已補充')">已補充</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'忽略')">忽略</button></span></div>`).join('') || '<div class="mut sm">目前沒有缺口。到「對話體驗」問一個知識庫沒有的問題（例如「房貸利率現在多少」），它會出現在這裡。</div>'}</div>
+        ${K.gaps.map((g, n) => `<div class="fr" style="grid-template-columns:1fr auto"><span><b>${esc(g.question)}</b><div class="mut sm">${esc(g.customer)}・${g.count} 次${g.nearest ? '・最接近 ' + esc(g.nearest) : ''}</div></span><span class="kv2"><button class="b g s" data-q="${esc(g.question)}" onclick="A.kbDiag(this.dataset.q)">怎麼補</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbNew(this.dataset.q)">寫一篇</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'已補充')">已補充</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'忽略')">忽略</button></span></div>`).join('') || '<div class="mut sm">目前沒有缺口。到「對話體驗」問一個知識庫沒有的問題（例如「房貸利率現在多少」），它會出現在這裡。</div>'}</div>
       <div class="card dt"><div class="h2">需要處理的筆記<small>${K.health.length} 篇</small></div><div style="max-height:150px;overflow:auto">${K.health.map(h => `<div class="kv2 sm" style="cursor:pointer" onclick="A.sel('notes','${h.id}')"><b class="navy">${esc(h.title)}</b>${h.issues.map(i => `<span class="tag ${i.level === 'bad' ? 'bad' : i.level === 'info' ? '' : 'g'}">${esc(i.text)}</span>`).join('')}</div>`).join('') || '<div class="mut sm">全部正常</div>'}</div>
         <div class="mut sm">共 ${K.stats.total} 篇，${K.stats.usable} 篇目前可被引用，${K.stats.official} 篇來源為官網。</div></div>
       <div class="card dt"><div class="h2">Obsidian 資料夾</div>${v ? `<div class="mono sm" style="word-break:break-all">${esc(v.path)}</div>
@@ -1220,6 +1221,15 @@ const A = {
     $('kbr').innerHTML = r.found ? `<div class="stp hi"><div class="sh"><i>✓</i>會引用《${esc(r.top.title)}》〈${esc(r.top.heading)}〉<span class="md">${esc(r.top.level)}・${r.via === 'vector' ? '只靠語意相似 ' + r.vscore + '（對話時要模型確認才會用）' : r.via === 'both' ? '關鍵字與語意都指向這段' : '相符度 ' + r.top.score}</span></div><div class="sb" style="white-space:pre-line">${esc(r.top.answer)}</div></div>${r.also.length ? `<div class="mut sm">其他相關：${r.also.map(a => '《' + esc(a.title) + '》〈' + esc(a.heading) + '〉').join('、')}</div>` : ''}`
       : `<div class="note r">知識庫沒有夠相關的內容，Agent 會回答「沒有把握」並記成知識缺口。${r.nearest ? '最接近的是《' + esc(r.nearest.title) + '》〈' + esc(r.nearest.heading) + '〉，但涵蓋不足。' : ''}可以補一篇筆記，或在相關筆記加上別名、小標。</div>`;
     if (r.vector) $('kbr').innerHTML += `<div class="mut sm">語意檢索最接近：${r.vector.hits.map(h => '《' + esc(h.title) + '》〈' + esc(h.heading) + '〉 ' + h.score).join('、')}（門檻 ${r.vector.min}）</div>`; }); },
+  async kbDiag(q) { await guard(async () => { const d = await api('GET', '/api/kb/diagnose?q=' + encodeURIComponent(q)); S.tab.diag = d;
+    const tag = {ok: 'ok', need: 'bad', check: 'g', skip: ''};
+    drawer(closeBtn('答不出來：要補哪裡') + `<div class="card dt"><div class="kv2"><b class="navy">「${esc(d.question)}」</b><span class="tag ${d.kind === '因人而異' ? 'g' : 'b'}">${esc(d.kind)}</span><span class="mut sm">主題：${esc(d.topic)}</span></div><div style="margin-top:6px">${esc(d.summary)}</div></div>
+      <div class="dgl">${d.steps.map((x, i) => `<div class="dgi ${x.state}"><div class="dgh"><span class="tag ${tag[x.state]}">${x.state_name}</span><b>${i + 1}. ${esc(x.what)}</b><span class="mut sm">${esc(x.where)}・${esc(x.who)}</span>${x.state === 'need' || x.state === 'check' ? `<button class="b l s" onclick="A.open('${x.page}')">前往 ›</button>` : ''}</div><div class="sm"><span class="mut">現在：</span>${esc(x.have)}</div>${x.todo ? `<div class="sm"><span class="mut">建議：</span>${esc(x.todo)}</div>` : ''}</div>`).join('')}</div>
+      ${d.asks.length ? `<div class="card dt"><div class="h2">要請業務確認的事<small>可以直接複製轉給負責單位</small><span class="r"><button class="b l s" onclick="A.kbDiagCopy()">複製清單</button></span></div>${d.asks.map((a, i) => `<div class="sgv">${i + 1}. ${esc(a)}</div>`).join('')}</div>` : ''}
+      ${d.notes.length ? `<div class="card dt"><div class="h2">知識庫裡提到「${esc(d.topic)}」的筆記</div><div class="syn">${d.notes.map(n => `<span class="tag b" style="cursor:pointer" onclick="$('drawer').classList.remove('on');A.sel('notes','${n.id}')">${esc(n.title)}</span>`).join('')}</div></div>` : ''}
+      <div class="note">判斷方式：問題裡有「我、剩、還有幾次」或「有…嗎」而沒有點名卡片，算因人而異——只寫知識筆記答不出來，要有商品欄位、客戶資料與情境。補完後把這題加進題庫，下次評測就會檢查。</div>`); }); },
+  kbDiagCopy() { const d = S.tab.diag; if (!d) return; const t = `「${d.question}」答不出來，需要確認：\n` + d.asks.map((a, i) => `${i + 1}. ${a}`).join('\n');
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('✓ 已複製'), () => toast('無法自動複製，請手動選取', 'w')); },
   kbNew(q) { S.tab.kbnew = q; delete S.tab.kbimport; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
   kbImport(input) { const f = input.files[0]; if (!f) return; if (f.size > 3 * 1024 * 1024) return toast('檔案超過 3 MB，請拆成幾份再匯入', 'r');
     const rd = new FileReader(); rd.onload = () => guard(async () => { const b = new Uint8Array(rd.result); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
