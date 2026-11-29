@@ -18,7 +18,10 @@ _ALLOWED = (
     ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn,
     ast.Is, ast.IsNot, ast.IfExp, ast.Constant, ast.Name, ast.Load,
     ast.Attribute, ast.Subscript, ast.Call, ast.List, ast.Tuple, ast.keyword,
-)
+) + tuple(getattr(ast, n) for n in ("Index", "Num", "Str", "NameConstant") if hasattr(ast, n))
+# Python 3.8 以前：a['x'] 的鍵包在 ast.Index 裡；3.7 的常數是 Num／Str／NameConstant（公司電腦可能是舊版 Python）
+_INDEX = getattr(ast, "Index", None)
+_OLD_CONST = tuple(getattr(ast, n) for n in ("Num", "Str", "NameConstant") if hasattr(ast, n))
 
 
 def fmt_nt(v):
@@ -116,6 +119,10 @@ def evaluate(src, env, funcs=None):
 def _ev(n, env, fs):
     if isinstance(n, ast.Constant):
         return n.value
+    if _INDEX is not None and isinstance(n, _INDEX):
+        return _ev(n.value, env, fs)
+    if _OLD_CONST and isinstance(n, _OLD_CONST):
+        return getattr(n, "n", getattr(n, "s", getattr(n, "value", None)))
     if isinstance(n, ast.Name):
         return env.get(n.id)
     if isinstance(n, ast.Attribute):
