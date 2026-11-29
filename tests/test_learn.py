@@ -49,6 +49,58 @@ class LearnTest(unittest.TestCase):
         self.assertTrue(self.st.q("SELECT 1 FROM audit WHERE action='AI 學習自動套用'"))
         self.assertEqual(learn.run(self.st)["new"], 0)                               # 再跑一輪不會重複提
 
+    def test_each_suggestion_records_both_loops(self):
+        self.ask("上個月熊貓花多少", 3)
+        learn.run(self.st)
+        trail = self.sug("glossary:熊貓")["evidence"]["trail"]
+        self.assertEqual([t["step"] for t in trail], ["接收事件", "整理背景", "派工", "重現", "實作與驗證（第 1 次）", "回報"])
+        self.assertEqual([t["loop"] for t in trail], ["外", "外", "外", "內", "內", "內"])
+        self.assertIn("現在答不出來", trail[3]["text"])  # 先確認問題真的存在
+        self.assertTrue(trail[3]["ok"] and trail[4]["ok"])
+        self.assertIn("自動套用", trail[5]["text"])
+
+    def test_outer_loop_waits_until_there_is_enough_background(self):
+        self.ask("上個月熊貓花多少", 1)  # 只出現一次：收到訊號，但還不派工
+        learn.run(self.st)
+        o = learn.overview(self.st)
+        self.assertEqual(self.st.q("SELECT COUNT(*) AS n FROM suggestions")[0]["n"], 0)
+        w = next(x for x in o["waiting"] if x["what"] == "「熊貓」")
+        self.assertEqual((w["kind"], w["have"], w["need"]), ("詞庫", 1, 2))
+        self.assertEqual((o["loop"]["waiting"] >= 1, o["loop"]["dispatched"]), (True, 0))
+        self.ask("上個月熊貓花多少", 2)
+        learn.run(self.st)
+        o = learn.overview(self.st)
+        self.assertFalse([x for x in o["waiting"] if x["what"] == "「熊貓」"])  # 背景夠了，已經派工
+        self.assertEqual(o["loop"]["dispatched"], 1)
+
+    def test_inner_loop_retries_another_fix_when_verification_fails(self):
+        self.ask("上個月熊貓花多少", 3)
+        real = learn._replay
+
+        def replay(store, cfg, cand, samples):  # 第一個想法（對照表給的概念）驗證不出效果；換成另一個概念才有效
+            r = real(store, cfg, cand, samples)
+            if "熊貓" in cand["glossary"]["C_FOOD"]["synonyms"]:
+                r.update(changed=0, example=None)
+            return r
+        alts = learn._alternatives
+        learn._replay, learn._alternatives = replay, lambda cfg, term, exclude: [("C_SHOP", "中", "字面接近既有說法")]
+        try:
+            out = learn.run(self.st)
+        finally:
+            learn._replay, learn._alternatives = real, alts
+        s = learn._row(self.st.q("SELECT * FROM suggestions WHERE key='glossary:熊貓'")[0])
+        self.assertEqual([(a["concept"], a["ok"]) for a in s["evidence"]["attempts"]], [("C_FOOD", False), ("C_SHOP", True)])
+        self.assertEqual((s["payload"]["concept"], s["status"], s["confidence"], out["auto"]), ("C_SHOP", "待審", "中", 0))  # 換過改法才通過：一定請人確認
+        steps = [t["step"] for t in s["evidence"]["trail"]]
+        self.assertIn("實作與驗證（第 2 次）", steps)
+        self.assertIn("換過概念才通過", s["evidence"]["trail"][-1]["text"])
+        self.assertEqual(learn.overview(self.st)["loop"]["retried"], 1)
+
+    def test_gap_that_can_already_be_answered_is_not_dispatched(self):
+        self.st.x("INSERT INTO kb_gaps(question,customer,channel,nearest,count,at,status) VALUES(?,?,?,?,?,?,?)", ("幣倍卡機場貴賓室可以用幾次", "C001", "cust", "", 5, "2026-11-29 10:00:00", "待處理"))
+        out = learn.run(self.st)
+        self.assertEqual((out.get("resolved"), self.st.q("SELECT COUNT(*) AS n FROM suggestions WHERE kind='note'")[0]["n"]), (1, 0))  # 重現不出來：現在已經答得出來
+
     def test_below_threshold_waits_for_a_human_and_revert_sticks(self):
         self.ask("上個月熊貓花多少", 2)                                             # 2 次：成為建議，但不到自動套用的 3 次
         learn.run(self.st)

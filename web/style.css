@@ -282,3 +282,15 @@ a.b{display:inline-flex;align-items:center;border-radius:5px;padding:5px 12px;fo
 /* ---- 試用帳號：只有對話體驗，不顯示執行軌跡 ---- */
 body.fo #front .tr{display:none}body.fo #front{justify-content:center}
 #batchrows{width:100%;font-size:13px}
+
+/* ---- AI 優化建議：外迴圈／內迴圈 ---- */
+.lp2{display:grid;grid-template-columns:1fr auto 1.25fr;gap:10px;align-items:stretch;margin:2px 0 12px}
+.lpo,.lpi{border-radius:10px;padding:10px 14px;display:flex;flex-direction:column;gap:2px}.lpo{background:#F3E4D6}.lpi{background:#DFE9DF}
+.lp2 i{font-style:normal;font-size:12px;font-weight:900}.lpo i{color:#A9432F}.lpi i{color:#2F6B52}
+.lp2 b{font-size:15px;color:var(--navy)}.lp2 span{font-size:12.5px;font-weight:700;color:#4F5B6B;line-height:1.65}.lp2 u{text-decoration:none;font:900 14px Arial;color:var(--navy)}
+.lpa{align-self:center;font-size:12.5px;font-weight:900;color:var(--mut);white-space:nowrap}
+.lpr{display:grid;grid-template-columns:54px 148px 1fr;gap:8px;font-size:12.5px;padding:3px 0;align-items:baseline}
+.lpr span{font-size:11px;font-weight:900;border-radius:3px;padding:0 6px;text-align:center}.lpr.o span{background:#F3E4D6;color:#A9432F}.lpr.i span{background:#DFE9DF;color:#2F6B52}
+.lpr b{color:var(--navy)}.lpr em{font-style:normal;color:#4F5B6B;line-height:1.55}.lpr.x b,.lpr.x em{color:var(--bad)}
+.lw{display:inline-block;font-size:13px;margin:2px 14px 2px 0;white-space:nowrap}.lw b{color:var(--navy)}
+@media(max-width:820px){.lp2{grid-template-columns:1fr}.lpa{display:none}.lpr{grid-template-columns:50px 1fr}.lpr em{grid-column:1/-1}.lw{white-space:normal}}

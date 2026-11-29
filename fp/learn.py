@@ -1,6 +1,11 @@
 """持續優化：從客戶實際問的問題學習，自己提出改善建議。
 
-閉環：對話 → 訊號（聽不懂的詞、知識缺口、👎）→ 建議 → 驗證（回放＋題庫）→ 自動套用或送審 → 生效 → 下一輪對話。
+兩個迴圈（一邊判斷該做什麼，一邊確認做對了沒）：
+  外迴圈｜接收訊號、決定何時派工：接收事件（聽不懂的詞、知識缺口、👎）→ 整理背景（出現幾次、幾段對話、有哪些問法）→ 評估／等待。
+          背景足夠才派工；不夠的留在「還在累積」，畫面看得到還差多少。
+  內迴圈｜分派工作、驗證結果：重現（把舊問題重問一次，確認現在真的答不出來）→ 實作（提出改法）→ 獨立驗證（重問＋題庫，
+          不是由提出改法的模型自己說了算）→ 沒過就換一個改法再試（最多三次）→ 驗證通過才帶著證據回報。
+每件建議的 evidence.trail 記下這兩圈各走了哪幾步，審核的人看得到它是怎麼來的。
 
 為了不把人淹沒，審核量有三道限制：
 1. 出現次數不到門檻的不成為建議；模型判斷「不是銀行概念」的直接略過，不送審。
@@ -109,6 +114,42 @@ def _with_synonym(cfg, concept, term):
     return cand
 
 
+def _t(loop, step, text, ok=True):
+    return {"loop": loop, "step": step, "text": text, "ok": bool(ok)}
+
+
+def _alternatives(cfg, term, exclude):
+    """第一個想法驗證沒過時，還可以試哪些概念：字面有重疊的，重疊越長越前面。"""
+    found = {}
+    for g in cfg.get("glossary", {}).values():
+        if g["id"] == exclude:
+            continue
+        for syn in g.get("synonyms", []):
+            if len(syn) >= 2 and (syn.lower() in term.lower() or term.lower() in syn.lower()) and len(syn) > found.get(g["id"], (0, ""))[0]:
+                found[g["id"]] = (len(syn), syn)
+    return [(gid, "中", f"字面接近既有說法「{v[1]}」") for gid, v in sorted(found.items(), key=lambda kv: -kv[1][0])][:2]
+
+
+def _clusters(cfg, gaps):
+    """把問法相近的知識缺口併成一件。回傳 (分群, 去虛詞函式)。"""
+    stop = sorted(cfg.get("settings", {}).get("semantic", {}).get("stopwords", []), key=len, reverse=True)
+
+    def core(q):  # 去掉「請問、多少、的」這類虛詞再比，才不會因為問法不同被當成兩件事
+        for w in stop + ["現在", "目前", "請問"]:
+            if len(w) >= 2 or w in "的了嗎呢吧喔啊？?，,。！":
+                q = q.replace(w, "")
+        return q or "?"
+    clusters = []
+    for gp in gaps:
+        for c in clusters:
+            if _sim(core(gp["question"]), core(c[0]["question"])) >= 0.34:
+                c.append(gp)
+                break
+        else:
+            clusters.append([gp])
+    return clusters, core
+
+
 def _samples(store, term, sample, limit=8):
     rows = store.q("SELECT customer_id, text, channel FROM conversations WHERE text LIKE ? ORDER BY id DESC LIMIT 60", (f"%{term}%",))
     out, seen = [], set()
@@ -121,7 +162,7 @@ def _samples(store, term, sample, limit=8):
 
 def _replay(store, cfg, cand, samples):
     """把過去含這個詞的問題重問一次，比較套用前後的回答。"""
-    changed, worse, example = 0, 0, None
+    changed, worse, failing, example = 0, 0, 0, None
     for s in samples:
         cid = s["customer_id"] if s["customer_id"] in cfg.get("mock_customers", {}) or str(s["customer_id"]).startswith("S") else "C001"
         try:
@@ -130,13 +171,14 @@ def _replay(store, cfg, cand, samples):
         except Exception:
             continue
         ra, rb = runtime.reply_text(a), runtime.reply_text(b)
+        failing += not a["meta"]["ok"]
         if a["meta"]["ok"] and not b["meta"]["ok"]:
             worse += 1
         if ra != rb:
             changed += 1
             if not example:
                 example = {"customer": cid, "channel": s["channel"] or "cust", "question": s["text"], "before": ra[:220], "after": rb[:220], "skills": b["meta"]["skills"]}
-    return {"tried": len(samples), "changed": changed, "worse": worse, "example": example}
+    return {"tried": len(samples), "changed": changed, "worse": worse, "failing": failing, "example": example}
 
 
 def _eval_delta(base, cand):
@@ -327,18 +369,45 @@ def _run(store, by, use_model):
                 continue
             if u["count"] < max(3, st["min_count"]):
                 continue
+            evidence["trail"] = [_t("外", "接收事件", f"對話裡出現詞庫沒有的詞「{term}」"), _t("外", "整理背景", f"出現 {u['count']} 次；{source}：{reason or '找不到接近的概念'}"),
+                                 _t("外", "派工", "背景足夠，交給內迴圈"), _t("內", "實作", "找不到可以歸入的概念，沒有改法可以驗證", False), _t("內", "回報", "請人指定概念；指定後會照樣重問與跑題庫")]
             sid = _upsert(store, existing, "glossary", key, f"「{term}」出現 {u['count']} 次，還不知道歸到哪個概念", {"term": term}, evidence, u["count"] * 0.5, "低", source, PENDING)
             out["new"] += 0 if ex else 1
             continue
+        samples = _samples(store, term, u["sample"])
+        talks = store.q("SELECT COUNT(DISTINCT session_id) AS n FROM conversations WHERE text LIKE ?", (f"%{term}%",))[0]["n"]
+        trail = [_t("外", "接收事件", f"對話裡出現詞庫沒有的詞「{term}」"),
+                 _t("外", "整理背景", f"出現 {u['count']} 次、來自 {max(1, talks)} 段對話，共 {len(samples)} 種問法；{source}：{reason or '—'}"),
+                 _t("外", "派工", f"背景足夠（門檻 {st['min_count']} 次），交給內迴圈")]
+        tries = ([(concept, conf, reason)] + _alternatives(cfg, term, concept))[:3]
+        attempts, picked = [], None
+        for n_try, (c_id, c_conf, c_why) in enumerate(tries):
+            cand = _with_synonym(cfg, c_id, term)
+            rp = _replay(store, cfg, cand, samples)
+            ev = _eval_delta(base(), evals.run(store, cfg=cand, save=False))
+            c_safe = not ev["regressions"] and not rp["worse"]
+            good, c_name = c_safe and rp["changed"] > 0, cfg["glossary"][c_id]["name"]
+            if n_try == 0:
+                trail.append(_t("內", "重現", f"把 {rp['tried']} 種舊問法重問一次：{rp['failing']} 種現在答不出來", rp["failing"] > 0))
+            attempts.append({"concept": c_id, "name": c_name, "changed": rp["changed"], "tried": rp["tried"], "worse": rp["worse"], "regressions": ev["regressions"], "ok": good})
+            trail.append(_t("內", f"實作與驗證（第 {n_try + 1} 次）", f"試著歸入〈{c_name}〉：{rp['changed']}／{rp['tried']} 種回答改變" + (f"、{rp['worse']} 種變差" if rp["worse"] else "")
+                            + f"；題庫 {ev['before']} → {ev['after']}／{ev['total']}" + (f"，退步 {'、'.join(ev['regressions'])}" if ev["regressions"] else "")
+                            + ("。通過" if good else "。沒過，換一個概念再試" if n_try + 1 < len(tries) else "。沒過"), good))
+            if picked is None or good:
+                picked = (c_id, c_conf, c_why, rp, ev, c_safe, n_try)
+            if good:
+                break
+        concept, conf, c_why, evidence["replay"], evidence["eval"], safe, used = picked
+        if used:  # 第一個想法沒過、換了概念才通過：一律請人確認，不自動套用
+            conf, evidence["reason"] = ("中" if conf == "高" else conf), c_why
         g = cfg["glossary"][concept]
-        cand = _with_synonym(cfg, concept, term)
-        evidence["replay"] = _replay(store, cfg, cand, _samples(store, term, u["sample"]))
-        evidence["eval"] = _eval_delta(base(), evals.run(store, cfg=cand, save=False))
-        safe = not evidence["eval"]["regressions"] and not evidence["replay"]["worse"]
-        auto = st["auto_apply"] and conf == "高" and u["count"] >= st["auto_min_count"] and safe and evidence["replay"]["changed"] > 0
+        evidence["attempts"] = attempts
+        auto = st["auto_apply"] and conf == "高" and u["count"] >= st["auto_min_count"] and safe and evidence["replay"]["changed"] > 0 and not used
         if not safe:
             conf = "低"
         score = u["count"] * (1 + evidence["replay"]["changed"]) * {"高": 1.5, "中": 1, "低": 0.6}[conf]
+        trail.append(_t("內", "回報", "驗證通過、信心高：自動套用，事後可撤回" if auto else "帶著套用前後的回答與題庫結果，送人審核" + ("（驗證沒過，信心降為低）" if not safe else "（換過概念才通過，請人確認）" if used else "")))
+        evidence["trail"] = trail
         sid = _upsert(store, existing, "glossary", key, f"把「{term}」歸入〈{g['name']}〉", {"term": term, "concept": concept, "concept_name": g["name"]}, evidence, score, conf, source, PENDING)
         out["new"] += 0 if ex else 1
         if auto:
@@ -351,21 +420,7 @@ def _run(store, by, use_model):
     # 2. 知識：客戶問了、知識庫沒有的問題。把相近的問法併成一件，建議開一篇草稿（內容由業務補）
     cfg = store.snapshot()
     gaps = store.q("SELECT * FROM kb_gaps WHERE status='待處理' ORDER BY count DESC, at DESC LIMIT 80")
-    stop = sorted(cfg.get("settings", {}).get("semantic", {}).get("stopwords", []), key=len, reverse=True)
-
-    def core(q):  # 去掉「請問、多少、的」這類虛詞再比，才不會因為問法不同被當成兩件事
-        for w in stop + ["現在", "目前", "請問"]:
-            if len(w) >= 2 or w in "的了嗎呢吧喔啊？?，,。！":
-                q = q.replace(w, "")
-        return q or "?"
-    clusters = []
-    for gp in gaps:
-        for c in clusters:
-            if _sim(core(gp["question"]), core(c[0]["question"])) >= 0.34:
-                c.append(gp)
-                break
-        else:
-            clusters.append([gp])
+    clusters, core = _clusters(cfg, gaps)
     for c in clusters:
         total, rep = sum(x["count"] for x in c), c[0]["question"]
         key = f"note:{rep}"
@@ -373,6 +428,15 @@ def _run(store, by, use_model):
         if ex and (ex["status"] != PENDING or ex["evidence"].get("count") == total):
             continue
         if total < st["min_count"]:
+            continue
+        try:  # 內迴圈・重現：現在再查一次，知識庫已經答得出來就不用派工
+            solved = bool(knowledge.search(cfg, rep).get("found"))
+        except Exception:
+            solved = False
+        if solved:
+            if ex and ex["status"] == PENDING:
+                store.x("UPDATE suggestions SET status=? WHERE id=?", (STALE, ex["id"]))
+            out["resolved"] = out.get("resolved", 0) + 1
             continue
         title, related, source = (core(rep) if len(core(rep)) >= 3 else rep.strip("？?。！! "))[:22], c[0]["nearest"], "規則比對"
         if provider and out["model_calls"] < 20:
@@ -392,7 +456,10 @@ def _run(store, by, use_model):
         draft = {"title": title, "type": "常見問題", "aliases": [], "tags": ["AI 草稿"], "status": "草稿", "audience": "對客", "owner": "", "source": "", "source_level": "", "checked": "",
                  "valid_from": "", "valid_to": "", "text": text}
         _upsert(store, existing, "note", key, f"知識缺口：「{title}」有 {len(c)} 種問法、共 {total} 次，知識庫沒有答案", {"draft": draft, "questions": qs},
-                {"count": total, "sample": rep, "questions": [{"q": x["question"], "n": x["count"]} for x in c[:6]], "related": related, "reason": "相近的問法已合併成一件"},
+                {"count": total, "sample": rep, "questions": [{"q": x["question"], "n": x["count"]} for x in c[:6]], "related": related, "reason": "相近的問法已合併成一件",
+                 "trail": [_t("外", "接收事件", "客戶問了知識庫沒有答案的問題"), _t("外", "整理背景", f"相近的問法併成一件：{len(c)} 種問法、共 {total} 次" + (f"；最接近的內容是「{related}」" if related else "")),
+                           _t("外", "派工", f"背景足夠（門檻 {st['min_count']} 次），交給內迴圈"), _t("內", "重現", "現在再查一次知識庫：仍然沒有答案"),
+                           _t("內", "實作", "把問法整理成一篇草稿；答案留白，AI 不寫知識內容"), _t("內", "回報", "知識內容不能由 AI 自己驗證：交給業務補上內容並走覆核")]},
                 total * 1.2, "中", source, PENDING)
         out["new"] += 0 if ex else 1
 
@@ -413,7 +480,9 @@ def _run(store, by, use_model):
         if ex and ex["status"] != PENDING:
             store.x("UPDATE suggestions SET status=? WHERE id=?", (PENDING, ex["id"]))
         _upsert(store, existing, "reply", key, f"{what}被按了 {n} 次 👎，建議檢視", {"skill": sk},
-                {"count": n, "sample": rows[0]["text"], "questions": [{"q": r["text"], "a": _plain(r["reply"])[:120]} for r in rows], "reason": "客戶回饋"}, n * 0.8, "中", "客戶回饋", PENDING)
+                {"count": n, "sample": rows[0]["text"], "questions": [{"q": r["text"], "a": _plain(r["reply"])[:120]} for r in rows], "reason": "客戶回饋",
+                 "trail": [_t("外", "接收事件", "客戶按了 👎"), _t("外", "整理背景", f"{what}累計 {n} 次，整理出 {len(rows)} 則對話"), _t("外", "派工", "背景足夠（至少 3 次）"),
+                           _t("內", "回報", "AI 不改回覆內容：請人到回覆審核檢視")]}, n * 0.8, "中", "客戶回饋", PENDING)
         out["new"] += 0 if ex else 1
 
     last = store.q("SELECT MAX(id) AS m FROM conversations")[0]["m"] or 0
@@ -450,10 +519,35 @@ def maybe_run_async(store):
 
 # ---------------------------------------------------------------- 給畫面
 
+def waiting(store, cfg, st, rows):
+    """外迴圈的「評估／等待」：收到訊號、但背景還不夠，所以還沒派工的事。回傳 (清單, 訊號總數)。"""
+    keys, out, total = {r["key"] for r in rows}, [], 0
+    for u in store.q("SELECT term,count,sample FROM unmatched ORDER BY count DESC, at DESC"):
+        total += 1
+        need = st["min_count"] if u["count"] < st["min_count"] else max(3, st["min_count"])
+        if f"glossary:{u['term']}" not in keys and u["count"] < need:
+            out.append({"kind": "詞庫", "what": f"「{u['term']}」", "have": u["count"], "need": need, "sample": u["sample"]})
+    for c in _clusters(cfg, store.q("SELECT * FROM kb_gaps WHERE status='待處理' ORDER BY count DESC, at DESC LIMIT 80"))[0]:
+        total += 1
+        n = sum(x["count"] for x in c)
+        if f"note:{c[0]['question']}" not in keys and n < st["min_count"]:
+            out.append({"kind": "知識", "what": c[0]["question"], "have": n, "need": st["min_count"], "sample": ""})
+    downs = {}
+    for e in store.q("SELECT e.conv_id, c.skills FROM events e JOIN conversations c ON c.id=e.conv_id WHERE e.type='feedback' AND e.data LIKE '%down%' ORDER BY e.id DESC LIMIT 200"):
+        downs.setdefault(([x for x in (e["skills"] or "").split("、") if x] or ["（沒有命中情境）"])[0], set()).add(e["conv_id"])
+    for sk, convs in downs.items():
+        total += 1
+        need = max(3, st["min_count"])
+        if f"reply:{sk}" not in keys and len(convs) < need:
+            out.append({"kind": "回覆品質", "what": cfg.get("skills", {}).get(sk, {}).get("name", sk) + " 的 👎", "have": len(convs), "need": need, "sample": ""})
+    return sorted(out, key=lambda w: w["have"] - w["need"], reverse=True), total
+
+
 def overview(store):
     cfg = store.snapshot()
     st = settings(cfg)
     rows = [_row(r) for r in store.q("SELECT * FROM suggestions ORDER BY score DESC, id DESC")]
+    wait, signals = waiting(store, cfg, st, rows)
     week = _week_start()
     pending = [r for r in rows if r["status"] == PENDING]
     reviewed = [r for r in rows if r["status"] in (ACCEPTED, REJECTED) and (r["decided_at"] or "") >= week]
@@ -463,7 +557,11 @@ def overview(store):
     runs = store.q("SELECT * FROM learn_runs ORDER BY id DESC LIMIT 1")
     last = dict(runs[0], summary=json.loads(runs[0]["summary"])) if runs else None
     applied = [r for r in rows if r["status"] in (AUTO, ACCEPTED) and r["kind"] == "glossary"]
-    return {"settings": st, "queue": pending[:quota], "backlog": max(0, len(pending) - quota), "pending": len(pending), "reviewed_this_week": len(reviewed),
+    work = [r for r in rows if r["status"] not in (SKIPPED, STALE)]
+    return {"waiting": wait[:12], "waiting_total": len(wait),
+            "loop": {"signals": signals, "waiting": len(wait), "dispatched": len(work), "retried": sum(1 for r in work if len(r["evidence"].get("attempts") or []) > 1),
+                     "verified": sum(1 for r in work if any(a.get("ok") for a in r["evidence"].get("attempts") or [])), "auto": len(auto), "pending": len(pending)},
+            "settings": st, "queue": pending[:quota], "backlog": max(0, len(pending) - quota), "pending": len(pending), "reviewed_this_week": len(reviewed),
             "auto": auto[:20], "auto_this_week": sum(1 for r in auto if (r["decided_at"] or "") >= week), "done": done[:15],
             "skipped": sum(1 for r in rows if r["status"] == SKIPPED), "last_run": last, "running": STATE["running"],
             "fixed": sum((r["evidence"].get("replay") or {}).get("changed", 0) for r in applied), "applied": len(applied),
