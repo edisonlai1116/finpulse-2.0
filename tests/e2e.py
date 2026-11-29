@@ -198,10 +198,23 @@ async def main():
 
         # 8 監控與其他頁面都要能開
         await user("u_data")
+        await pg.evaluate("api('POST', '/api/simulate', {n: 60, seed: 11})")
         await open_("dash")
-        await pg.click("button:has-text('產生 60 則模擬流量')")
-        await pg.wait_for_function("document.querySelector('.kpi b') && +document.querySelector('.kpi b').textContent >= 60", timeout=30000)
+        await pg.wait_for_function("document.querySelector('#lvk_n') && +document.querySelector('#lvk_n').dataset.v >= 60", timeout=30000)
+        await pg.wait_for_selector("#lvTalk .lvb.gov")  # 最新一則攤開到治理那一步
+        assert await pg.locator("#lvTable tr").count() == 8 and await pg.locator("#lvStrip .lvsc > div").count() == 40
         await shot("dashboard")
+        await pg.locator("#lvTable tr >> nth=2").click()
+        await pg.wait_for_selector("#lvPin button:has-text('回到即時')")
+        pinned = await pg.get_attribute("#lvTable tr.cur", "data-id")
+        await pg.click("button:has-text('播放模擬流量')")
+        await pg.wait_for_selector("#lvPlay:has-text('停止播放')")
+        await pg.wait_for_timeout(5000)
+        assert await pg.get_attribute("#lvTable tr.cur", "data-id") == pinned, "釘選時新對話要排隊，不能把畫面換掉"
+        await pg.click("#lvPin button:has-text('回到即時')")
+        await pg.click("#lvPlay")
+        await pg.wait_for_selector("#lvPlay:has-text('播放模擬流量')")
+        await shot("dashboard_live")
         for page in ["kb", "arch", "tools", "models", "products", "market", "personas", "guardrails", "roles", "comply", "audit", "evals", "logs", "api", "report", "migrate"]:
             await open_(page)
             assert await pg.locator("#main h1").count() == 1, page

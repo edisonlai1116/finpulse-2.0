@@ -15,11 +15,12 @@ import os
 import re
 import sys
 import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, apigw, compliance, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, apigw, compliance, live, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -29,7 +30,7 @@ STORE = None
 VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記憶體資料庫不寫檔
 GATE = auth.Gate()
 ROUTES = []
-QUIET = ("/api/population",)
+QUIET = ("/api/population", "/api/live")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
 FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
@@ -943,11 +944,55 @@ def metrics_get(req):
     return dict(metrics.summary(STORE), learn_pending=learn.pending_count(STORE))
 
 
+@route("GET", "/api/live")
+def live_get(req):
+    cfg = STORE.snapshot()
+    q = req.query
+    if q.get("focus"):
+        f = live.focus(STORE, cfg, int(q["focus"]))
+        if not f:
+            raise Http(404, "找不到這則對話")
+        return {"focus": f}
+    res = live.board(STORE, cfg, since=int(q.get("since") or 0), poc=(cfg.get("settings", {}).get("poc") or {}).get("targets"))
+    res["drip"] = DRIP["left"]
+    return res
+
+
+DRIP = {"left": 0, "gen": 0}  # 逐則播放模擬流量：剩幾則；gen 用來讓舊的播放執行緒自己停下來
+
+
+def _drip(gen, n, every, seed):
+    for i in range(n):
+        if DRIP["gen"] != gen:
+            return
+        try:
+            metrics.simulate(STORE, 1, seed=seed + i)
+        except Exception as e:  # 示範功能出錯不影響主服務
+            sys.stderr.write(f"模擬流量失敗：{e}\n")
+            break
+        DRIP["left"] = n - i - 1
+        time.sleep(every)
+    if DRIP["gen"] == gen:
+        DRIP["left"] = 0
+        if AUTOLEARN:
+            learn.run_async(STORE)
+
+
 @route("POST", "/api/simulate")
 def simulate(req):
     demo_only("產生模擬流量")
     n = max(1, min(300, int(req.body.get("n", 60))))
-    made = metrics.simulate(STORE, n, seed=int(req.body.get("seed", 7)))
+    seed = int(req.body.get("seed", 7))
+    if req.body.get("drip"):  # 看板用：每隔幾秒進來一則，看得出每一則經過哪裡
+        DRIP["gen"] += 1
+        if req.body.get("stop"):
+            DRIP["left"] = 0
+            return {"made": 0, "drip": 0}
+        DRIP["left"] = n
+        threading.Thread(target=_drip, args=(DRIP["gen"], n, max(0.5, min(10.0, float(req.body.get("every", 4)))), seed), daemon=True).start()
+        STORE.audit(req.user, "產生模擬流量", f"逐則播放 {n} 則")
+        return {"made": 0, "drip": n}
+    made = metrics.simulate(STORE, n, seed=seed)
     if AUTOLEARN:
         learn.run_async(STORE)
     STORE.audit(req.user, "產生模擬流量", f"{made} 則")
@@ -959,6 +1004,8 @@ def reset(req):
     demo_only("重置示範資料")
     if req.body.get("confirm") != "RESET":
         raise Http(400, "需要確認字串")
+    DRIP["gen"] += 1  # 重置時停掉正在播放的模擬流量
+    DRIP["left"] = 0
     STORE.reset(seed.CONFIG)
     _VIEWS.clear()
     STORE.audit(req.user, "重置示範資料", "載入初始設定，清空營運資料")

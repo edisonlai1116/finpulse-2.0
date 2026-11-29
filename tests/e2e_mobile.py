@@ -29,7 +29,9 @@ async def main():
 
         async def no_sideways(where):
             w = await pg.evaluate("[document.documentElement.scrollWidth, innerWidth, (document.querySelector('#main')||document.querySelector('#front')).scrollWidth, (document.querySelector('#main')||document.querySelector('#front')).clientWidth]")
-            assert w[0] <= w[1] + 1 and w[2] <= w[3] + 1, f"{where} 出現橫向捲動：{w}"
+            if not (w[0] <= w[1] + 1 and w[2] <= w[3] + 1):
+                wide = await pg.evaluate("(()=>{const r=innerWidth;return [...document.querySelectorAll('#main *, #front *')].filter(e=>e.getBoundingClientRect().right>r+1).slice(0,5).map(e=>e.tagName+'.'+(e.className.baseVal??e.className)+' '+Math.round(e.getBoundingClientRect().right)+' '+(e.textContent||'').slice(0,24))})()")
+                raise AssertionError(f"{where} 出現橫向捲動：{w} {wide}")
             squashed = await pg.evaluate("[...document.querySelectorAll('#main > *, #main .grid > .card')].filter(e => e.scrollHeight > e.clientHeight + 4 && getComputedStyle(e).overflowY === 'visible' || e.clientHeight < 30 && e.scrollHeight > 60).map(e => (e.className || e.tagName) + ':' + e.clientHeight + '/' + e.scrollHeight)")
             assert not squashed, f"{where} 有區塊被壓扁：{squashed}"
 

@@ -165,6 +165,122 @@ function genHtml(u) {
 /* ============================== 後台：共用 ============================== */
 /* 導覽：日常會用到的放前面；「系統管理」那一組是給資訊、資安、法遵、稽核的，預設收合，免得業務同仁一進來看到二十幾頁。 */
 const SYS = '系統管理';
+/* ---- 即時看板（總覽與監控）：每幾秒問一次有沒有新對話；新的一則依序「播」出來，每則至少停幾秒讓人看懂，不整頁重畫 ---- */
+const LV = {
+  HOLD: 4200, STEP: 420, top: 0, q: [], busy: false, pin: null, cur: null, timer: null, t: [], d: null, shown: 0,
+  calm: () => matchMedia('(prefers-reduced-motion: reduce)').matches,
+  alive: () => S.view === 'back' && S.page === 'dash' && !!$('lv'),
+  stop() { clearInterval(LV.timer); LV.timer = null; LV.t.forEach(clearTimeout); LV.t = []; },
+  async mount() { LV.stop(); Object.assign(LV, {top: 0, q: [], busy: false, pin: null, cur: null, d: null, shown: 0}); await LV.poll(); LV.timer = setInterval(LV.poll, 2500); },
+  later(fn, ms) { LV.t.push(setTimeout(fn, ms)); },
+  async poll() {
+    if (!LV.alive()) return LV.stop();
+    if (document.hidden) return;
+    let d; try { d = await api('GET', '/api/live?since=' + LV.top); } catch (e) { return; }
+    if (!LV.alive()) return;
+    const first = !LV.d, grew = d.kpi.n - (LV.d ? LV.d.kpi.n : d.kpi.n);
+    LV.drip(d.drip);
+    if (d.recent) { LV.d = Object.assign(LV.d || {}, d); LV.top = d.top; } else LV.d.kpi = d.kpi;
+    LV.head(LV.d.kpi, grew);
+    if (!d.recent) return;
+    LV.table(d.recent, first); LV.strip(d.recent); LV.trend(d.trend); LV.patch(d.patches);
+    if (first) { LV.graph(d.nodes); if (d.new[0]) LV.show(d.new[0], false); else LV.empty(); return; }
+    LV.q.push(...d.new); if (LV.q.length > 3) LV.q = LV.q.slice(-3);  // 進來太快就只播最新幾則，不讓畫面一直跳
+    LV.next();
+  },
+  next() { if (LV.busy || LV.pin) return; const f = LV.q.shift(); if (!f) return; LV.busy = true; LV.show(f, !LV.calm()); LV.later(() => { LV.busy = false; LV.next(); }, LV.calm() ? 1200 : LV.HOLD); },
+  num(el, to, fmt) { if (!el) return; const from = +el.dataset.v || 0; el.dataset.v = to; if (LV.calm() || from === to) { el.textContent = fmt(to); return; }
+    const t0 = performance.now(), go = now => { const k = Math.min(1, (now - t0) / 650), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(from + (to - from) * e); if (k < 1) requestAnimationFrame(go); }; requestAnimationFrame(go); },
+  head(k, grew) {
+    const h = $('lvHead'); if (!h) return;
+    if (!h.dataset.ok) { h.dataset.ok = 1; h.innerHTML = `<div class="lvid"><i>FP</i><div><b>FinPulse Agent 平台</b><span>${esc((LV.agents || []).join('・') || '已上架的 Agent')}</span></div></div>
+      <div class="lvbig"><small>答得出來率</small><b id="lvRate">0%</b><span id="lvSub"></span><em id="lvNew"></em></div>
+      <div class="lvgov"><b>治理</b><span id="lvGov"></span><i>護</i></div>`;
+      $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關']].map(([id, t]) => `<div class="lvkc ${id}"><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
+    const goal = LV.d && LV.d.trend && LV.d.trend.goal;
+    LV.num($('lvRate'), k.answer_rate, v => v.toFixed(1) + '%');
+    $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}`;
+    $('lvRate').className = goal && k.n ? (k.answer_rate >= goal ? 'up' : 'dn') : '';
+    if (grew > 0) { const e = $('lvNew'); e.textContent = '+' + grew + ' 則'; e.className = 'on'; clearTimeout(LV.nt); LV.nt = setTimeout(() => e.className = '', 2400); }
+    $('lvGov').innerHTML = `護欄觸發 ${k.guarded}・攔下 ${k.blocked}<br>抽樣待審 ${k.pending_reviews} 則`;
+    const ok = Math.round(k.n * k.answer_rate / 100);
+    [['n', k.n], ['ok', ok], ['handoff', k.handoff], ['blocked', k.blocked], ['excluded', k.excluded]].forEach(([id, v]) => LV.num($('lvk_' + id), v, x => Math.round(x).toLocaleString()));
+    $('lvki_handoff').textContent = '高風險或客戶要求'; $('lvki_blocked').textContent = '不當輸入、禁用詞'; $('lvki_excluded').textContent = '不該推的商品沒推'; $('lvki_n').textContent = ''; $('lvki_ok').textContent = '';
+  },
+  drip(left) { const b = $('lvPlay'); if (!b) return; LV.left = left; b.textContent = left ? `■ 停止播放（剩 ${left} 則）` : '▶ 播放模擬流量'; b.classList.toggle('g', !!left); },
+  async play() { await guard(async () => { if (LV.left) { await api('POST', '/api/simulate', {drip: 1, stop: 1}); LV.drip(0); toast('已停止播放'); return; }
+    const r = await api('POST', '/api/simulate', {n: 60, drip: 1, every: 4, seed: Date.now() % 1000}); LV.drip(r.drip); toast('每 4 秒進來一則模擬對話，共 60 則；隨時可以停止'); }); },
+  graph(n) {
+    LV.agents = n.agents; const lab = $('lvHead').querySelector('.lvid span'); if (lab) lab.textContent = n.agents.join('・') || '尚無上架的 Agent';
+    const Y = [52, 118, 184, 250], ic = {sem: '語', acct: '帳', kb: '知', prod: '商', reply: '答', redirect: '導', human: '人', review: '審'};
+    const node = (side, o, i) => { const x = side ? 800 : 20; return `<g class="nd" id="nd_${o.id}"><rect x="${x}" y="${Y[i] - 25}" width="180" height="50" rx="9"/><circle cx="${x + 26}" cy="${Y[i]}" r="15"/><text class="ic" x="${x + 26}" y="${Y[i] + 5}">${ic[o.id] || '・'}</text><text class="nm" x="${x + 50}" y="${Y[i] - 3}">${esc(o.name)}</text><text class="st" id="st_${o.id}" x="${x + 50}" y="${Y[i] + 15}">待命</text></g>`; };
+    $('lvSvg').innerHTML = `<defs><filter id="lvglow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`
+      + n.src.map((o, i) => `<path class="eg" id="eg_${o.id}" d="M200 ${Y[i]} C 290 ${Y[i]}, 300 150, 384 150"/>`).join('')
+      + `<path class="eg" id="eg_mid" d="M476 150 L 594 150"/>` + n.exits.map((o, i) => `<path class="eg" id="eg_${o.id}" d="M686 150 C 740 150, 750 ${Y[i]}, 800 ${Y[i]}"/>`).join('')
+      + n.src.map((o, i) => node(0, o, i)).join('') + n.exits.map((o, i) => node(1, o, i)).join('')
+      + `<g class="hub ag" id="nd_agent"><circle cx="430" cy="150" r="46"/><text class="hb" x="430" y="157">Agent</text><text class="hn" id="lvAgName" x="430" y="220">—</text><text class="hs" id="lvAgSt" x="430" y="238">待命</text></g>`
+      + `<g class="hub gv" id="nd_gov"><circle cx="640" cy="150" r="46"/><text class="hb" x="640" y="157">治理</text><text class="hn" x="640" y="220">護欄・審核</text><text class="hs" id="lvGvSt" x="640" y="238">待命</text></g>`
+      + `<g class="vd" id="lvVd"><rect x="497" y="137" width="76" height="26" rx="13"/><text x="535" y="155">—</text></g><g id="lvDots"></g>`;
+  },
+  empty() { $('lvCur').innerHTML = '<div class="mut">還沒有對話。到「對話體驗」問一題，或按右上角「播放模擬流量」。</div>'; $('lvTalk').innerHTML = ''; },
+  dot(id, delay, cls) { const p = $('eg_' + id); if (!p) return; LV.later(() => { const g = $('lvDots'); if (!g) return;
+    const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); c.setAttribute('r', 5); c.setAttribute('class', 'dt ' + (cls || ''));
+    const m = document.createElementNS('http://www.w3.org/2000/svg', 'animateMotion'); m.setAttribute('dur', '0.8s'); m.setAttribute('fill', 'freeze'); m.setAttribute('begin', 'indefinite'); m.setAttribute('path', p.getAttribute('d'));
+    c.appendChild(m); g.appendChild(c); try { m.beginElement(); } catch (e) {} LV.later(() => c.remove(), 1500); }, delay); },
+  show(f, anim) {
+    LV.t.forEach(clearTimeout); LV.t = []; LV.cur = f; const svg = $('lvSvg'); if (!svg || !svg.querySelector('#nd_agent')) return; $('lvDots').innerHTML = '';
+    const toneTxt = {ok: '', warn: ' w', bad: ' r'}[f.tone];
+    $('lvCur').innerHTML = `<div class="lvq"><span>#${f.id}・${esc(f.customer)}・${esc(f.channel)}・${f.at.slice(11, 19)}${f.sim ? '・模擬' : ''}</span><b>${esc(f.text)}</b></div>`;
+    svg.querySelectorAll('.nd,.hub,.eg').forEach(e => e.classList.remove('on', 'w', 'r'));
+    svg.querySelectorAll('.nd .st').forEach(e => e.textContent = '待命');
+    $('lvAgName').textContent = f.agent; $('lvAgSt').textContent = '待命'; $('lvGvSt').textContent = '待命';
+    const vd = $('lvVd'); vd.setAttribute('class', 'vd'); vd.querySelector('text').textContent = '…';
+    const talk = $('lvTalk'); talk.innerHTML = ''; $('lvTalkN').textContent = `#${f.id}・${f.steps.length} 步`;
+    const lg = (LV.d && LV.d.lat_goal) || 5000;
+    $('lvLat').innerHTML = `<span>回覆時間</span><div><i class="${f.latency_ms > lg ? 'w' : ''}" style="width:${Math.min(100, f.latency_ms / lg * 100)}%"></i></div><b>${(f.latency_ms / 1000).toFixed(1)} 秒</b><span class="mut">門檻 ${lg / 1000} 秒</span>`;
+    const gap = anim ? LV.STEP : 0;
+    const lit = (id, txt, cls) => { const n = $('nd_' + id); if (n) n.classList.add('on'); if (cls) n && n.classList.add(cls); const st = $('st_' + id); if (st && txt) st.textContent = txt; const e = $('eg_' + id); if (e) { e.classList.add('on'); cls && e.classList.add(cls); } };
+    const srcAt = gap * 1.5, agAt = gap * 3, gvAt = gap * (f.steps.length - 1), exAt = gvAt + gap;
+    f.used.forEach(id => { if (anim) LV.dot(id, srcAt - gap); LV.later(() => lit(id, id === 'sem' ? (f.steps.some(s => s.k === 'sem' && s.text.includes('沒聽過')) ? '有新說法' : '聽懂了') : '已查詢'), srcAt); });
+    LV.later(() => { $('nd_agent').classList.add('on'); $('lvAgSt').textContent = '回覆中…'; }, agAt);
+    if (anim) LV.dot('mid', gvAt - gap);
+    LV.later(() => { $('nd_gov').classList.add('on'); if (toneTxt) $('nd_gov').classList.add(toneTxt.trim()); $('lvGvSt').textContent = f.tone === 'ok' ? '檢查通過' : f.verdict; $('lvAgSt').textContent = f.out === '攔下' ? '回覆未送出' : '已完成';
+      vd.setAttribute('class', 'vd' + toneTxt); vd.querySelector('text').textContent = f.verdict; $('eg_mid').classList.add('on'); }, gvAt);
+    f.exits.forEach((id, i) => { if (anim) LV.dot(id, exAt - gap / 2, toneTxt.trim()); LV.later(() => lit(id, i ? '抽樣送審' : '這一則', i ? 'w' : toneTxt.trim()), exAt); });
+    f.steps.forEach((s, i) => LV.later(() => { const b = document.createElement('div'); b.className = 'lvb ' + s.k + (s.tone ? ' ' + s.tone : '') + (anim ? ' in' : '');
+      b.innerHTML = `<i>${esc(s.who)}<small>${esc(s.sub || '')}</small></i><span>${esc(s.text)}</span>`; talk.appendChild(b); }, gap * i));
+    document.querySelectorAll('#lvTable tr[data-id], #lvStrip [data-id]').forEach(r => r.classList.toggle('cur', +r.dataset.id === f.id));
+  },
+  async focus(id) { await guard(async () => { const r = await api('GET', '/api/live?focus=' + id); LV.pin = id; LV.t.forEach(clearTimeout); LV.t = []; LV.busy = false;
+    $('lvPin').innerHTML = `正在看 #${id}，新對話先排隊 <button class="b s" onclick="LV.unpin()">回到即時</button> <button class="b l s" onclick="A.convo(${id})">完整軌跡 ›</button>`; LV.show(r.focus, !LV.calm()); }); },
+  unpin() { LV.pin = null; $('lvPin').innerHTML = ''; const top = LV.d && LV.d.recent[0]; if (!LV.q.length && top) LV.focusLatest(top.id); else LV.next(); },
+  async focusLatest(id) { const r = await api('GET', '/api/live?focus=' + id); if (!LV.pin) LV.show(r.focus, false); },
+  table(rows, first) {
+    const el = $('lvTable'); if (!el) return; const old = new Set([...el.querySelectorAll('tr[data-id]')].map(r => +r.dataset.id)), tag = {ok: 'ok', warn: 'g', bad: 'bad'};
+    el.innerHTML = rows.length ? `<table class="lvtb">${rows.slice(0, 8).map(r => `<tr data-id="${r.id}" class="${!first && !old.has(r.id) && !LV.calm() ? 'nw' : ''}${LV.cur && LV.cur.id === r.id ? ' cur' : ''}" onclick="LV.focus(${r.id})"><td><b>${esc(r.text)}</b><small>#${r.id}・${esc(r.channel)}・${r.at}</small></td><td class="lvag">${esc(r.agent)}<small>${esc(r.skill)}</small></td><td><span class="tag ${tag[r.tone]}">${esc(r.out)}</span></td><td class="lvnt">${esc(r.note)}</td></tr>`).join('')}</table>` : '<div class="mut sm">尚無對話</div>';
+  },
+  strip(rows) {
+    const el = $('lvStrip'); if (!el) return; const N = innerWidth < 820 ? 20 : 40, cols = rows.slice(0, N).reverse(), L = ['理解', '資料', '推薦', '護欄', '結果'];
+    el.innerHTML = `<div class="lvsl">${L.map(x => `<span>${x}</span>`).join('')}</div><div class="lvsc" style="grid-template-columns:repeat(${N},1fr)">${cols.map(r => `<div data-id="${r.id}" title="#${r.id} ${esc(r.text)}：${esc(r.out)}" onclick="LV.focus(${r.id})"${LV.cur && LV.cur.id === r.id ? ' class="cur"' : ''}>${r.strip.map(c => `<i class="${c}"></i>`).join('')}</div>`).join('')}</div>`
+      + `<div class="lvlg"><span><i class="g"></i>順利</span><span><i class="y"></i>需留意</span><span><i class="r"></i>擋下或答不出</span><span><i class="n"></i>沒用到</span></div>`;
+  },
+  trend(t) {
+    const el = $('lvTrend'); if (!el) return; const p = t.points; if (!p.length) { el.innerHTML = '<div class="mut sm">尚無資料</div>'; return; }
+    const W = 420, H = 230, X = i => 10 + i * (W - 60) / Math.max(1, p.length - 1), Yv = v => 12 + (100 - v) / 100 * (H - 30);
+    const line = p.map((q, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${Yv(q.v).toFixed(1)}`).join(' '), last = p[p.length - 1];
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="lvtr">${[0, 50, 100].map(v => `<line class="gl" x1="10" x2="${W - 50}" y1="${Yv(v)}" y2="${Yv(v)}"/><text class="ax" x="${W - 44}" y="${Yv(v) + 4}">${v}%</text>`).join('')}
+      ${t.goal ? `<line class="goal" x1="10" x2="${W - 50}" y1="${Yv(t.goal)}" y2="${Yv(t.goal)}"/><text class="gt" x="12" y="${Yv(t.goal) - 5}">門檻 ${t.goal}%</text>` : ''}
+      <path class="ar" d="${line} L${X(p.length - 1)} ${H - 18} L10 ${H - 18} Z"/><path class="ln" d="${line}"/>
+      ${p.map((q, i) => q.mark ? `<circle class="mk" cx="${X(i)}" cy="${Yv(q.v)}" r="3"/>` : '').join('')}<circle class="lt" cx="${X(p.length - 1)}" cy="${Yv(last.v)}" r="5"/></svg>
+      <div class="lvtrl"><span><i class="ln"></i>累計答得出來率 ${last.v}%</span><span><i class="mk"></i>轉真人、攔下或答不出</span></div>`;
+  },
+  patch(ps) {
+    const el = $('lvPatch'); if (!el) return;
+    el.innerHTML = ps.length ? ps.map(c => `<div class="lvpc"><div><b>${esc(c.title)}</b><small>${esc(c.by)} 送出・${esc(c.how)}・${esc(c.at)}</small></div><pre>${c.lines.map(([k, t]) => `<span class="${k === '+' ? 'ad' : 'rm'}">${k} ${esc(t)}</span>`).join('\n') || '<span class="mut">（只有說明文字變動）</span>'}</pre></div>`).join('')
+      : '<div class="mut sm">還沒有套用的變更。AI 優化建議或業務修改經過覆核後，前後差異會出現在這裡。</div>';
+  },
+};
+
 const NAV = [['營運', 'dash', '總覽與監控'], ['營運', 'learn', 'AI 優化建議'], ['Agent', 'agents', 'Agent 管理'], ['Agent', 'skills', '情境 Skills'],
   ['語意層', 'sem', '詞庫・本體・字典'], ['語意層', 'graph', '知識圖譜'], ['知識', 'kb', '知識庫'], ['知識', 'products', '商品'], ['知識', 'campaigns', '活動'], ['知識', 'market', '市場資訊'],
   ['個人化', 'c360', '客戶 360'], ['個人化', 'personas', 'Persona'], ['個人化', 'reco', '推薦與文案'], ['治理', 'review', '覆核與版本'], ['治理', 'replies', '回覆審核'], ['治理', 'guardrails', '護欄'],
@@ -230,7 +346,7 @@ async function renderBack() {
   $('nav').innerHTML = `<select class="navsel" aria-label="選擇頁面" onchange="A.open(this.value)">${groups.map(gp => `<optgroup label="${gp}">${NAV.filter(n => n[0] === gp).map(n => `<option value="${n[1]}"${navOn(n[1]) ? ' selected' : ''}>${n[2]}${badge[n[1]] ? '（' + badge[n[1]] + '）' : ''}</option>`).join('')}</optgroup>`).join('')}</select>` + NAV.map(n => (n[0] !== g ? ((g = n[0]) === SYS ? `<div class="gp tg" id="navsys" onclick="A.navSys()" title="帳號、稽核、合規、模型、對外 API 等系統管理頁">${g}<em>${sysOpen() ? '收合 ▾' : '展開 ▸'}</em></div>` : `<div class="gp">${g}</div>`) : '') + (n[0] === SYS && !sysOpen() ? '' : `<button class="${navOn(n[1]) ? 'on' : ''}" onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`)).join('');
   let html;
   try { html = await P[S.page](); } catch (e) { html = `<div class="note r">${esc(e.message)}</div>`; }
-  if (seq === renderSeq) $('main').innerHTML = html;
+  if (seq === renderSeq) { $('main').innerHTML = html; S.page === 'dash' && $('lv') ? LV.mount() : LV.stop(); }
 }
 function llmChip() { const l = S.boot.llm || {source: 'rules'}, c = $('llmchip'); if (!c) return;
   c.innerHTML = l.source === 'rules' ? '<i class="dot w"></i>模型：未連線' : `<i class="dot"></i>${l.source === 'local' ? '地端' : l.source === 'free' ? '免費' : '金鑰'}：${esc(l.model)}`; }
@@ -238,7 +354,7 @@ async function render() {
   llmChip(); if ($('ver')) $('ver').textContent = 'v' + (S.boot.version || '');
   $('front').classList.toggle('on', S.view === 'front'); $('back').classList.toggle('on', S.view === 'back');
   $('tabF').classList.toggle('on', S.view === 'front'); $('tabB').classList.toggle('on', S.view === 'back');
-  if (S.view === 'front') { await loadFront(); renderFront(); } else await renderBack();
+  if (S.view === 'front') { LV.stop(); await loadFront(); renderFront(); } else await renderBack();
 }
 
 /* ---- 通用表單 ---- */
@@ -419,29 +535,20 @@ const P = {
           <div class="note" style="margin-top:6px">AI 不會自己改的東西：知識內容（只建草稿）、商品與活動、推薦文案、情境、護欄。這些仍由業務修改並走原本的覆核。</div></div></div>`;
   },
   async dash() {
-    const m = D.metrics, ev = m.last_eval;
-    return OPS('dash') + head('總覽與監控', '營運指標全部由對話、事件與覆核紀錄即時算出', `${demoMode() ? '<button class="b l" onclick="A.simulate()">產生 60 則模擬流量</button>' : ''}<button class="b l" onclick="A.pkg()">下載公司電腦版</button>`)
-      + `<div class="grid" style="grid-template-columns:repeat(6,1fr)">
-        <div class="card kpi"><b>${m.conversations}</b><span>對話數</span><i>${m.simulated ? '其中模擬 ' + m.simulated : ''}</i></div>
-        <div class="card kpi"><b>${m.answer_rate}%</b><span>答得出來</span><i>未命中 ${m.fallback_rate}%</i></div>
-        <div class="card kpi"><b>${m.handoff_rate}%</b><span>轉真人</span></div>
-        <div class="card kpi"><b>${(m.avg_latency_ms / 1000).toFixed(1)}s</b><span>平均回覆時間</span><i>P95 ${(m.p95_latency_ms / 1000).toFixed(1)}s（模擬值）</i></div>
-        <div class="card kpi"><b>${m.reco_shown ? Math.round(m.reco_clicked / m.reco_shown * 100) + '%' : '—'}</b><span>推薦點擊率</span><i>${m.reco_clicked}／${m.reco_shown} 次</i></div>
-        <div class="card kpi"><b>${ev ? ev.passed + '／' + ev.total : '—'}</b><span>評測通過</span><i>${ev ? ev.at.slice(5, 16) : '尚未執行'}</i></div></div>
+    const m = D.metrics;
+    return OPS('dash') + head('總覽與監控', '每一則對話用了哪些資料、哪個 Agent 回答、治理怎麼判，在這裡即時看得到；數字全部由對話紀錄算出', `${demoMode() ? '<button class="b l" id="lvPlay" onclick="LV.play()">▶ 播放模擬流量</button>' : ''}<button class="b l" onclick="A.pkg()">下載公司電腦版</button>`)
+      + `<div class="lv" id="lv"><div class="lvh" id="lvHead"></div><div class="lvk" id="lvKpi"></div>
+        <div class="lvp lvg"><div class="lvt">處理流程<span>資料 → Agent ⇄ 治理 → 收尾</span><em id="lvPin"></em></div><div class="lvcur" id="lvCur"></div><svg id="lvSvg" viewBox="0 0 1000 300" role="img" aria-label="處理流程圖"></svg><div class="lvlat" id="lvLat"></div><div class="lvs" id="lvStrip"></div></div>
+        <div class="lvr"><div class="lvp"><div class="lvt">逐步紀錄<span id="lvTalkN"></span></div><div class="lvtalk" id="lvTalk"></div></div>
+          <div class="lvp"><div class="lvt">答得出來率<span>最近 40 則累計・虛線是驗收門檻</span></div><div id="lvTrend"></div></div></div>
+        <div class="lvr lvr2"><div class="lvp"><div class="lvt">最近的對話<span>點一列，看那一則的經過</span></div><div id="lvTable"></div></div>
+          <div class="lvp"><div class="lvt">設定修訂<span>最近生效的設定變更（依風險分級覆核）</span></div><div id="lvPatch"></div></div></div>
+        <div class="lvfoot">客戶與對話為模擬資料・回覆生成：${esc(S.boot.llm.label)} ${esc(S.boot.llm.model)}${S.boot.llm.source === 'rules' ? '（尚未連上模型）' : ''}・各類統計在「成效報告」</div></div>
       <div class="grid" style="grid-template-columns:repeat(4,1fr)">
         <div class="card kpi" style="cursor:pointer" onclick="A.open('review')"><b>${m.pending_changes}</b><span>待覆核變更 ›</span></div>
         <div class="card kpi" style="cursor:pointer" onclick="A.open('replies')"><b>${m.pending_reviews}</b><span>待審核回覆 ›</span></div>
         <div class="card kpi" style="cursor:pointer" onclick="A.open('sem')"><b>${m.unmatched}</b><span>待歸入的新說法 ›</span></div>
-        <div class="card kpi" style="cursor:pointer" onclick="A.open('agents')"><b>${m.agents.published}／${m.agents.total}</b><span>已上架 Agent ›</span></div></div>
-      <div class="grid" style="grid-template-columns:1fr 1fr 1fr">
-        <div class="card dt"><div class="h2">各情境的對話量與回答率</div>${bars(m.by_skill, r => r.skill, r => r.n, r => r.n + ' 則・' + Math.round(r.ok / r.n * 100) + '%')}</div>
-        <div class="card dt"><div class="h2">推薦成效<small>出現 → 點擊</small></div>${bars(m.offers, r => r.offer, r => r.shown, r => r.clicked + '／' + r.shown + '・' + r.ctr + '%')}
-          <div class="h2" style="margin-top:6px">客戶回饋</div><div class="kv2"><span class="tag ok">👍 ${m.feedback_up}</span><span class="tag bad">👎 ${m.feedback_down}</span><span class="mut sm">按不滿意的對話會進入回覆審核</span></div></div>
-        <div class="card dt"><div class="h2">護欄觸發</div>${bars(m.guards, r => r.guard, r => r.n)}
-          <div class="h2" style="margin-top:6px">通路與 Agent</div>${bars(m.by_channel, r => r.channel, r => r.n)}${bars(m.by_agent, r => r.agent, r => r.n)}</div></div>
-      <div class="card dt"><div class="h2">平台組成<small>對照 AWS Bedrock AgentCore／Microsoft Foundry／Google Agent Platform 的共通分層</small></div>
-        <div class="arch"><div><b>執行與編排</b><span>Host 路由 → Agent → 情境；對話狀態；每一步留軌跡</span></div><div style="border-color:var(--gold)"><b>語意層</b><span>詞庫、客戶本體、資料字典；所有 Agent 共用</span></div><div><b>治理</b><span>角色權限、變更覆核、版本、護欄、回覆審核、稽核、評測</span></div><div style="border-color:#9AA5B4"><b>可替換的底層</b><span>模型 Provider、資料連接器、追蹤格式都不綁廠商</span></div></div>
-        <div class="note">目前狀態：流程、權限、覆核、評測、指標都是實際執行。客戶資料為模擬；回覆生成目前使用 <b>${esc(S.boot.llm.label)} ${esc(S.boot.llm.model)}</b>${S.boot.llm.source === 'rules' ? '（尚未連上模型，成本與延遲是估算值）' : ''}；尚未連接任何行內系統。<button class="b l s" onclick="A.open('models')">模型連線 ›</button></div></div>`;
+        <div class="card kpi" style="cursor:pointer" onclick="A.open('agents')"><b>${m.agents.published}／${m.agents.total}</b><span>已上架 Agent ›</span></div></div>`;
   },
 
   async agents() {
@@ -1209,7 +1316,6 @@ const A = {
   async judge() { await guard(async () => { toast('模型裁判評測中，題目多時要等一下…', 'w'); const r = await api('POST', '/api/evals/judge', {}); const sm = r.judge.summary; toast(`裁判完成：${sm.ok}／${sm.judged} 題全數通過`, sm.ok === sm.judged ? '' : 'w'); await renderBack(); }); },
   async evalSet() { const g = $('ev_g').value.split('\n').map(x => x.trim()).filter(Boolean); await saveDoc('settings', 'eval', {id: 'eval', pass_rate_min: Math.min(1, Math.max(0, (+$('ev_min').value || 0) / 100)), guidelines: g}); },
   async runEval() { await guard(async () => { const r = await api('POST', '/api/evals/run', {}); toast(`評測完成：${r.passed}／${r.total} 通過`, r.passed === r.total ? '' : 'w'); await renderBack(); }); },
-  async simulate() { await guard(async () => { toast('產生模擬流量中…', 'w'); const r = await api('POST', '/api/simulate', {n: 60, seed: Date.now() % 1000}); toast(`✓ 已產生 ${r.made} 則模擬對話`); await renderBack(); }); },
   async reset() { if (!confirm('確定要重置？所有對話、變更與稽核紀錄都會清空，設定回到初始狀態。')) return; await guard(async () => { await api('POST', '/api/reset', {confirm: 'RESET'}); S.sid = null; S.msgs = []; S.trace = null; S.sel = {}; S.draft = {}; S.boot = await api('GET', '/api/bootstrap'); $('drawer').classList.remove('on'); toast('已重置為初始示範資料'); await render(); }); },
   /* ===== 示範腳本：每一段按「執行」就自動切換身分與客戶、實際發問、實際操作 ===== */
   guide() { if (!demoMode()) { toast('示範腳本只在示範模式提供', 'w'); return; } const d = $('drawer'); if (d.classList.contains('on') && d.dataset.k === 'guide') { d.classList.remove('on'); d.dataset.k = ''; return; } d.dataset.k = 'guide'; if ($('demobar')) $('demobar').className = '';  // 腳本清單打開時收起下方的示範列，才不會擋到按鈕
