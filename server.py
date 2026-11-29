@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, apigw, compliance, diagnose, live, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, apigw, compliance, diagnose, live, proactive, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -33,7 +33,7 @@ ROUTES = []
 BOOT = os.urandom(3).hex()
 QUIET = ("/api/population", "/api/live")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
-FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
 
 def route(method, pattern):
@@ -475,7 +475,11 @@ def chat(req):
     b = req.body
     if not (b.get("text") or "").strip():
         raise Http(400, "請輸入問題")
-    res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True)
+    seen = ()
+    if b.get("nudge"):  # 從主動提醒點進來：那則提醒推的東西算已經看過
+        n = STORE.q("SELECT rule_id FROM nudges_sent WHERE id=? AND customer_id=?", (int(b["nudge"]), str(b["customer"])))
+        seen = (STORE.snapshot().get("nudges", {}).get(n[0]["rule_id"], {}).get("offer"),) if n else ()
+    res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True, seen_offers=seen)
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
     if req.user.get("front_only"):  # 試用同仁只拿回覆，不給執行軌跡與內部欄位
@@ -957,6 +961,54 @@ def evals_judge(req):
 @route("GET", "/api/metrics")
 def metrics_get(req):
     return dict(metrics.summary(STORE), learn_pending=learn.pending_count(STORE))
+
+
+@route("GET", "/api/nudges")
+def nudges_inbox(req):
+    """App 的通知匣：這位客戶收到的主動提醒（最新在前）。"""
+    cid = str(req.query.get("customer", ""))[:20]
+    return {"items": proactive.inbox(STORE, cid)}
+
+
+@route("POST", "/api/nudges/(\\d+)/open")
+def nudges_open(req, nid):
+    r = proactive.open_(STORE, int(nid), req.body.get("customer"))
+    if not r:
+        raise Http(404, "找不到這則提醒")
+    STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), None, "nudge_open", json.dumps({"nudge": r["id"], "rule": r["rule_id"]}, ensure_ascii=False)))
+    return {"nudge": {k: r[k] for k in ("id", "rule_id", "text", "ask", "cta", "status")}}
+
+
+@route("POST", "/api/nudge-sim")
+def nudges_simulate(req):
+    """示範：替客戶產生一個事件（刷機票、帳單出帳…），看主動提醒規則怎麼判斷。正式環境由行內事件流觸發。"""
+    demo_only("模擬事件")
+    b = req.body
+    cid, kind = str(b.get("customer") or ""), str(b.get("event") or "")
+    if kind not in proactive.EVENTS:
+        raise Http(400, "事件種類只能是：" + "、".join(proactive.EVENTS))
+    cfg = STORE.snapshot()
+    if cid not in cfg["mock_customers"]:
+        raise Http(400, "模擬事件只開放三位示範客戶")
+    e = proactive.sample_event(cfg, cid, kind, hour=max(0, min(23, int(b.get("hour", 10)))))
+    return proactive.fire(STORE, cfg, cid, e)
+
+
+@route("POST", "/api/nudge-reset")
+def nudges_reset(req):
+    demo_only("清除示範提醒紀錄")
+    cid = str(req.body.get("customer") or "")
+    if cid not in STORE.snapshot()["mock_customers"]:
+        raise Http(400, "只能清除示範客戶的提醒紀錄")
+    n = STORE.q("SELECT COUNT(*) n FROM nudges_sent WHERE customer_id=? AND simulated=1", (cid,))[0]["n"]
+    STORE.x("DELETE FROM nudges_sent WHERE customer_id=? AND simulated=1", (cid,))  # 只清模擬事件產生的紀錄，讓示範可以重來
+    STORE.audit(req.user, "清除示範提醒紀錄", cid, f"{n} 則")
+    return {"cleared": n}
+
+
+@route("GET", "/api/nudge-stats")
+def nudges_stats(req):
+    return proactive.stats(STORE, STORE.snapshot())
 
 
 @route("GET", "/api/live")

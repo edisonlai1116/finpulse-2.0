@@ -144,7 +144,7 @@ def smalltalk(cfg, text):
     return reply if not rest else None
 
 
-def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False):
+def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=()):
     t0 = time.perf_counter()
     cfg = cfg or store.snapshot()
     bank = MockBank(cfg)
@@ -162,6 +162,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                 session = json.loads(rows[0]["state"])
     session_id = session_id or uuid.uuid4().hex[:12]
     session.setdefault("shown", [])
+    session["shown"] += [o for o in seen_offers if o and o not in session["shown"]]  # 客戶是點主動提醒進來的：同一件事不要在回覆後又推一次
 
     out = {"blocks": [], "actions": [], "calcs": [], "guards": []}
     g = guards.flags(cfg)

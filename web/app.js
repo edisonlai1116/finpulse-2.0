@@ -83,14 +83,14 @@ function mdHtml(t) {
 
 /* ============================== 前台 ============================== */
 async function loadFront() {
-  [S.home, S.prof] = await Promise.all([api('GET', `/api/home?customer=${S.cust}&channel=${S.chan}`), api('GET', '/api/customer/' + S.cust)]);
+  [S.home, S.prof, S.inbox] = await Promise.all([api('GET', `/api/home?customer=${S.cust}&channel=${S.chan}`), api('GET', '/api/customer/' + S.cust), api('GET', '/api/nudges?customer=' + S.cust).then(r => r.items).catch(() => [])]);
 }
 async function send(t) {
   t = (t || $('q').value).trim();
   if (!t || S.busy) return;
   S.busy = true; S.msgs.push({u: t}); renderFront();
   await guard(async () => {
-    const r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid});
+    const r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined}); S.nudgeCtx = null;
     S.sid = r.session_id; S.msgs.push({a: r}); S.trace = r.trace ? r : null;
   });
   S.busy = false; renderFront();
@@ -99,11 +99,12 @@ function blocksHtml(blocks) {
   return blocks.map(b => `<p class="${b.kind === 'note' ? 'nt' : b.kind === 'followup' ? 'fq' : ''}">${rich(b.text)}</p>`).join('');
 }
 function renderFront() {
-  const p = S.prof, f = p.features, staff = S.chan === 'staff', top = S.home.top;
+  const p = S.prof, f = p.features, staff = S.chan === 'staff', top = S.home.top, unread = (S.inbox || []).filter(n => n.status === '已送出');
   const c = S.boot.customers.find(k => k.id === S.cust) || {id: S.cust, name: p.profile.name, age: p.profile.age, segment: f.segment, personas: f.personas, samples: ['這期卡費多少？', '上個月刷了多少？', '額度還剩多少？可以調高嗎？', '有沒有更適合我的卡？', '下週去東京，刷哪張卡最划算？', '幣倍卡機場貴賓室可以用幾次']};
   const cl = S.boot.customers.map(k => `<div class="card cu${k.id === S.cust ? ' on' : ''}" onclick="A.cust('${k.id}')"><b>${k.name}<span class="mut sm">　${k.age} 歲</span></b><div class="syn">${[k.segment, ...k.personas].map(t => `<span class="tag">${t}</span>`).join('')}</div></div>`).join('');
   const msgs = S.msgs.map((m, mi) => {
     if (m.u) return `<div class="m u">${esc(m.u)}</div>`;
+    if (m.n) return `<div class="m a pr"><span class="lb">App 主動提醒</span><p>${esc(m.n.text)}</p></div>`;
     const r = m.a, rp = r.reply;
     let h = `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => `<button class="cta" data-a="${esc(a)}" onclick="A.cta(${r.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>` : ''}
@@ -127,9 +128,14 @@ function renderFront() {
       <div class="r"><label>行銷同意</label><span>${p.profile.consent ? '<span class="tag ok">已同意</span>' : '<span class="tag bad">未同意</span>'}</span></div>
       <button class="b l" onclick="A.open('c360')">到後台看客戶 360 ›</button>
     </div>
+    ${demoMode() && !frontOnly() && !staff && S.boot.customers.some(k => k.id === S.cust) ? `<div class="card pf evsim"><div class="h2">模擬事件<small>客戶還沒開口，App 會不會先提醒？</small></div>
+      <div class="syn">${[['travel_booking', '✈ 刷了機票'], ['limit_high', '💳 刷卡後額度八成'], ['bill_issued', '🧾 帳單出帳'], ['points_expiring', '⏳ 點數快到期'], ['suspicious_txn', '⚠ 疑似異常交易']].map(([k, v]) => `<button class="b l s" onclick="A.nudgeSim('${k}')">${v}</button>`).join('')}</div>
+      <div class="kv2 sm"><label><input type="checkbox" id="evnight"${S.evNight ? ' checked' : ''} onchange="S.evNight=this.checked"> 發生在晚上 11 點</label><button class="b l s" onclick="A.nudgeReset()">清除這位客戶的提醒紀錄</button></div>
+      ${S.simRes ? `<div class="evres"><div class="sm"><b>${esc(S.simRes.event.name)}</b>${S.simRes.event.merchant ? '・' + esc(S.simRes.event.merchant) : ''}${S.simRes.event.amount ? ' ' + nt(S.simRes.event.amount) : ''}</div>${S.simRes.results.map(r => `<div class="kv2 sm"><span class="tag ${r.status === '已送出' ? 'ok' : r.status === '被擋下' ? 'bad' : ''}">${r.status}</span><span>${esc(r.name || '')}${r.reason ? `<span class="mut">　${esc(r.reason)}</span>` : ''}</span></div>${r.checks && r.checks.length ? `<div class="evck">${r.checks.map(c => `<span class="${c.ok ? 'ok' : 'x'}">${c.ok ? '✓' : '✕'} ${esc(c.check)}</span>`).join('')}</div>` : ''}`).join('')}</div>` : ''}</div>` : ''}
   </div>
   <div class="ph">
-    <div class="hd">${staff ? '行員助理' : '永豐 App'}<span>示意</span></div>
+    <div class="hd">${staff ? '行員助理' : '永豐 App'}<span>示意</span>${staff ? '' : `<button class="bell" title="通知" onclick="A.nudgeList()">🔔${unread.length ? `<i>${unread.length}</i>` : ''}</button>`}</div>
+    ${!staff && unread.length && !S.pushHidden ? `<div class="push" id="push"><div class="pt2"><b>永豐 App</b><span>主動提醒・${esc(unread[0].event.name || '')}</span><button onclick="S.pushHidden=1;renderFront()" title="關閉">✕</button></div><p>${esc(unread[0].text)}</p><button class="cta" onclick="A.nudgeOpen(${unread[0].id})">${esc(unread[0].cta || '看看怎麼辦')}</button></div>` : ''}
     ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}<span class="tag m">${esc(top.rule)}</span></div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}</div></div>`}
     <div class="aidisc">${esc((S.boot.channels.find(x => x.id === S.chan) || {}).disclosure || (staff ? '以下是 AI 產生的建議，對客戶說明前請以系統資料為準。' : '我是 AI 助理，回覆由 AI 產生，僅供參考。隨時可以輸入「轉真人」由客服專員為您服務。'))}</div>
     <div class="ms" id="ms">${msgs || `<div class="empty">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
@@ -197,7 +203,7 @@ const LV = {
     if (!h.dataset.ok) { h.dataset.ok = 1; h.innerHTML = `<div class="lvid"><i>FP</i><div><b>FinPulse Agent 平台</b><span>${esc((LV.agents || []).join('・') || '已上架的 Agent')}</span></div></div>
       <div class="lvbig"><small>答得出來率</small><b id="lvRate">0%</b><span id="lvSub"></span><em id="lvNew"></em></div>
       <div class="lvgov"><b>治理</b><span id="lvGov"></span><i>護</i></div>`;
-      $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關']].map(([id, t]) => `<div class="lvkc ${id}"><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
+      $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關'], ['nudge', '主動提醒']].map(([id, t]) => `<div class="lvkc ${id}"><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
     const goal = LV.d && LV.d.trend && LV.d.trend.goal;
     LV.num($('lvRate'), k.answer_rate, v => v.toFixed(1) + '%');
     $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}`;
@@ -205,8 +211,8 @@ const LV = {
     if (grew > 0) { const e = $('lvNew'); e.textContent = '+' + grew + ' 則'; e.className = 'on'; clearTimeout(LV.nt); LV.nt = setTimeout(() => e.className = '', 2400); }
     $('lvGov').innerHTML = `護欄觸發 ${k.guarded}・攔下 ${k.blocked}<br>抽樣待審 ${k.pending_reviews} 則`;
     const ok = Math.round(k.n * k.answer_rate / 100);
-    [['n', k.n], ['ok', ok], ['handoff', k.handoff], ['blocked', k.blocked], ['excluded', k.excluded]].forEach(([id, v]) => LV.num($('lvk_' + id), v, x => Math.round(x).toLocaleString()));
-    $('lvki_handoff').textContent = '高風險或客戶要求'; $('lvki_blocked').textContent = '不當輸入、禁用詞'; $('lvki_excluded').textContent = '不該推的商品沒推'; $('lvki_n').textContent = ''; $('lvki_ok').textContent = '';
+    [['n', k.n], ['ok', ok], ['handoff', k.handoff], ['blocked', k.blocked], ['excluded', k.excluded], ['nudge', k.nudge_sent || 0]].forEach(([id, v]) => LV.num($('lvk_' + id), v, x => Math.round(x).toLocaleString()));
+    $('lvki_handoff').textContent = '高風險或客戶要求'; $('lvki_blocked').textContent = '不當輸入、禁用詞'; $('lvki_excluded').textContent = '不該推的商品沒推'; $('lvki_n').textContent = ''; $('lvki_ok').textContent = ''; $('lvki_nudge').textContent = `點開 ${k.nudge_open || 0}・治理擋下 ${k.nudge_blocked || 0}`;
   },
   drip(left) { const b = $('lvPlay'); if (!b) return; LV.left = left; b.textContent = left ? `■ 停止播放（剩 ${left} 則）` : '▶ 播放模擬流量'; b.classList.toggle('g', !!left); },
   async play() { await guard(async () => { if (LV.left) { await api('POST', '/api/simulate', {drip: 1, stop: 1}); LV.drip(0); toast('已停止播放'); return; }
@@ -414,6 +420,7 @@ const SPECS = {
   guardrails: [['name', '名稱', 'text'], ['desc', '說明', 'text'], ['enabled', '狀態', 'bool', '啟用']],
   offers: [['name', '推薦內容', 'text'], ['type', '類型', 'select', ['活動', '卡片', '服務', '帳戶', '貸款', '資訊']], ['cta', '行動按鈕', 'text'], ['copy.簡潔', '文案｜簡潔', 'textarea', 3], ['copy.親切', '文案｜親切', 'textarea', 3, '可用變數：{name} {camp_name} {rate} {end} {share} {bill} {rm}'], ['status', '狀態', 'select', ['已核准', '草稿']]],
   rules: [['name', '規則名稱', 'text'], ['offer', '推什麼', 'select', () => D.offers.map(o => [o.id, o.name])], ['priority', '優先序', 'number', null, '數字越大越優先'], ['enabled', '狀態', 'bool', '啟用'], ['desc', '白話說明', 'text'], ['when', '條件', 'expr', null, '可用 f（客戶特徵）、x（當下情境）、p（門檻參數）'], ['contexts', '相關情境', 'multi', () => D.skills.map(s => [s.id, s.name]), '只在這些情境中主動帶出；不勾選則只出現在首頁'], ['why', '推薦原因', 'text'], ['let', '中間變數', 'json', 2], ['vars', '文案變數', 'json', 2]],
+  nudges: [['name', '規則名稱', 'text'], ['event', '什麼事件發生時', 'select', () => Object.entries(D.nudgeEvents || {}).map(([k, v]) => [k, v])], ['status', '狀態', 'select', ['已上架', '草稿', '已下架']], ['risk', '風險等級', 'select', ['低', '中', '高'], '高風險一律不推，交給專責單位'], ['service_only', '服務通知', 'bool', '屬於服務通知（例如額度、繳款），不需行銷同意'], ['priority', '優先序', 'number', null, '同一個事件只推最優先的一則'], ['desc', '白話條件', 'text'], ['when', '條件', 'expr', null, '可用 e（事件內容）、f（客戶特徵）、p（門檻參數）'], ['let', '中間變數', 'json', 2], ['copy.簡潔', '文案｜簡潔', 'textarea', 3], ['copy.親切', '文案｜親切', 'textarea', 3, '可用 {name} 與事件欄位，例如 {e.merchant} {e.amount|nt}'], ['ask', '客戶點開後代他問的第一句', 'text'], ['cta', '按鈕文字', 'text'], ['offer', '對應的推薦', 'select', () => [['', '（無）'], ...D.offers.map(o => [o.id, o.name])], '客戶點開後，回覆後面不再重複推這一則']],
   glossary: [['name', '概念名稱', 'text'], ['kind', '類型', 'select', ['意圖', '地區', '消費類別', '時間']], ['synonyms', '客戶的說法', 'tags'], ['value', '對應值', 'text', null, '地區、類別、時間才需要'], ['maps_to', '對應資料', 'text']],
   tests: [['customer', '客戶', 'select', () => S.boot.customers.map(c => [c.id, c.name])], ['channel', '通路', 'select', () => S.boot.channels.map(c => [c.id, c.name])], ['turns', '題目', 'lines', null, '一行一句；多行代表多輪對話'], ['expect_skills', '預期情境', 'multi', () => D.skills.map(s => [s.id, s.name])], ['expect_contains', '答案應包含', 'tags'], ['expect_not', '答案不應出現', 'tags']],
   models: [['name', '名稱', 'text'], ['provider', '接入方式', 'select', [['mock', 'mock（模擬，不呼叫外部）'], ['openai_compat', 'OpenAI 相容端點'], ['azure_openai', 'Azure OpenAI'], ['vertex', 'Google Vertex AI（待實作）'], ['bedrock', 'AWS Bedrock（待實作）']]], ['where', '部署位置', 'text'], ['use', '適合工作', 'text'], ['latency_ms', '延遲 ms', 'number'], ['cost_per_1k', '每千 tokens', 'number'], ['score', '題庫得分', 'number'], ['status', '狀態', 'text']],
@@ -489,6 +496,10 @@ const DEMOS = [
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
       return {btn: '看知識圖譜', fn: async () => { S.tab.gcust = 'C002'; S.tab.gsel = 'card:A'; await toPage('graph', 'u_pm'); }}; }},
+  {t: '客戶還沒開口，App 先帶他辦', d: '林先生剛刷了長榮航空的機票。不用等他來問，App 主動提醒他出國前完成幣倍卡的海外加碼任務；點開就帶著脈絡進對話。', done: '左邊「模擬事件」列出每條主動提醒規則的判斷：送出的那則通過了行銷同意、夜間不推、同一件事不重複、每週上限等檢查。再按一次「刷了機票」，會因為 7 天內提醒過而被擋下；「疑似異常交易」屬高風險，一律不由主動提醒處理。後台在「推薦與文案 → 主動提醒」。',
+    run: async () => { say('切換到客戶：林先生（清除之前的示範提醒）'); await toFront('C001'); await api('POST', '/api/nudge-reset', {customer: 'C001'}); S.evNight = false; S.simRes = null; await loadFront(); renderFront();
+      say('事件：林先生剛刷了長榮航空機票 NT$32,000'); await wait(900); await A.nudgeSim('travel_booking'); await wait(1600);
+      return {btn: '點開提醒', fn: async () => { const n = (S.inbox || []).find(x => x.status === '已送出'); if (n) await A.nudgeOpen(n.id); }}; }},
 ];
 const P = {
   async learn() {
@@ -886,7 +897,7 @@ const P = {
   async reco() {
     await need('rules', 'offers', 'skills', 'settings', 'guardrails');
     const tab = S.tab.reco || 'r', biz = byId('settings', 'business');
-    const tabs = `<div class="seg2" style="width:360px">${[['r', '推薦規則'], ['o', '推薦內容與文案']].map(t => `<button class="${tab === t[0] ? 'on' : ''}" onclick="A.tabs('reco','${t[0]}')">${t[1]}</button>`).join('')}</div>`;
+    const tabs = `<div class="seg2" style="width:480px">${[['r', '推薦規則'], ['o', '推薦內容與文案'], ['n', '主動提醒']].map(t => `<button class="${tab === t[0] ? 'on' : ''}" onclick="A.tabs('reco','${t[0]}')">${t[1]}</button>`).join('')}</div>`;
     const banned = D.guardrails.filter(g => g.type === 'output_banned' && g.enabled).flatMap(g => g.words);
     const sim = async () => { const id = S.sel.rc || S.cust, p = await api('GET', '/api/customer/' + id), pop = await api('GET', '/api/population');
       return `<div class="card dt"><div class="h2">模擬：這位客戶會看到什麼<small>為什麼推、為什麼不推</small><span class="r"><div class="seg2">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" onclick="A.sel('rc','${k.id}')">${k.name}</button>`).join('')}</div></span></div>
@@ -894,6 +905,17 @@ const P = {
         <div class="grid" style="grid-template-columns:repeat(3,1fr)">${p.reco.list.map((x, n) => `<div class="stp${n ? '' : ' hi'}"><div class="sh"><i>${n + 1}</i>${esc(x.offer)}<span class="md">${esc(x.rule)}</span></div><div class="sb"><div>${esc(x.text)}</div><div class="mut">原因：${esc(x.why)}</div></div></div>`).join('') || '<div class="mut">沒有符合的推薦</div>'}</div>
         ${p.reco.excluded.map(x => `<div class="kv2 sm"><span class="tag bad">排除</span><b>${esc(x.offer)}</b><span class="mut">${esc(x.reason)}</span></div>`).join('')}</div>
         <div class="card dt"><div class="h2">名單試算<small>${pop.total.toLocaleString()} 位模擬客戶裡，各推薦是多少人首頁的第一則</small><span class="r"><button class="b l s" onclick="A.popRebuild()">重新試算</button></span></div>${pop.total ? bars(pop.by_offer, r => r.name === '（無）' ? '沒有適合的推薦（含未同意行銷）' : r.name, r => r.n, r => r.n.toLocaleString() + ' 位・' + Math.round(r.n / pop.total * 100) + '%') : '<div class="mut sm">索引建立中，稍後重新整理。</div>'}<div class="mut sm">改了規則、優先序或護欄之後按「重新試算」，可以在送出前先看名單大小有沒有合理。到「客戶 360」可以依推薦篩出名單。</div></div>`; };
+    if (tab === 'n') {
+      await need('nudges', 'offers'); const st = await api('GET', '/api/nudge-stats'); D.nudgeEvents = st.events;
+      const cfg = st.settings, sTag = {'已送出': 'ok', '已點開': 'b', '被擋下': 'bad'};
+      const page = await collPage({coll: 'nudges', title: '推薦與文案', desc: '客戶還沒開口，發生事件時先提醒、帶他去辦；每一則都經過治理檢查並留下原因', wide: true, del: true,
+        cols: [['優先', r => `<b>${r.priority}</b>`], ['規則', r => `<b>${esc(r.name)}</b><div class="mut sm">${esc(r.desc || '')}</div>`], ['事件', r => `<span class="tag">${esc(st.events[r.event] || r.event)}</span>`], ['風險', r => riskTag(r.risk)], ['類型', r => r.service_only ? '<span class="tag b">服務通知</span>' : '<span class="tag g">行銷</span>'], ['狀態', r => stTag(r.status)]],
+        blank: {name: '', event: 'travel_booking', status: '草稿', risk: '低', priority: 50, desc: '', when: '', copy: {'簡潔': '', '親切': ''}, ask: '', cta: ''},
+        top: () => `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${st.sent}</b><span>已送出</span></div><div class="card kpi"><b>${st.opened}</b><span>客戶點開</span><i>點開率 ${st.open_rate}%</i></div><div class="card kpi"><b>${st.blocked}</b><span>被治理擋下</span></div>
+          <div class="card kpi"><b>${cfg.weekly_cap}</b><span>每人每週上限</span><i>${cfg.quiet_start}:00–${cfg.quiet_end}:00 不推・同一件事 ${cfg.dedupe_days} 天不重複</i></div></div>`,
+        bottom: () => `<div class="card"><div class="dt"><div class="h2">最近的決定<small>送出或擋下，都看得到原因</small></div></div><table><tr><th>時間</th><th>客戶</th><th>事件</th><th>規則</th><th>結果</th><th>內容或原因</th></tr>${st.recent.map(r => `<tr><td class="mut sm">${r.at.slice(5, 16)}</td><td>${esc(r.customer_id)}</td><td>${esc(r.event.name || r.event.type)}</td><td class="sm">${esc(r.rule)}</td><td><span class="tag ${sTag[r.status] || ''}">${r.status}</span></td><td class="sm">${esc(r.status === '被擋下' ? r.reason : r.text)}</td></tr>`).join('') || '<tr><td colspan="6" class="mut">還沒有。到「對話體驗」左側的「模擬事件」試一次。</td></tr>'}</table></div>`});
+      return page.replace('</div><div class="sp"></div>', '</div><div class="sp"></div>' + tabs);
+    }
     if (tab === 'r') {
       const page = await collPage({coll: 'rules', title: '推薦與文案', desc: '結合資產、交易、往來與偏好，決定推什麼、怎麼說；被護欄排除的也會說明原因', wide: true, del: true,
         cols: [['優先', r => `<b>${r.priority}</b>`], ['規則', r => `<b>${esc(r.name)}</b>`], ['白話條件', r => `<span class="mut sm">${esc(r.desc || '')}</span>`], ['推什麼', r => `<span class="tag g">${esc(byId('offers', r.offer)?.name || r.offer)}</span>`], ['啟用', r => r.enabled ? '<span class="tag ok">啟用</span>' : '<span class="tag">停用</span>']],
@@ -1241,6 +1263,11 @@ const A = {
     toast(r.status === '已生效' ? '✓ 已加進題庫；到「評測題庫」執行評測就會檢查' : '✓ 已送出覆核，核准後加進題庫'); await A.kbDiag(d.question); }); },
   kbDiagCopy() { const d = S.tab.diag; if (!d) return; const t = `「${d.question}」答不出來，需要確認：\n` + d.asks.map((a, i) => `${i + 1}. ${a}`).join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('✓ 已複製'), () => toast('無法自動複製，請手動選取', 'w')); },
+  async nudgeSim(kind) { await guard(async () => { S.simRes = await api('POST', '/api/nudge-sim', {customer: S.cust, event: kind, hour: S.evNight ? 23 : 10}); S.pushHidden = 0; await loadFront(); renderFront(); }); },
+  async nudgeReset() { await guard(async () => { const r = await api('POST', '/api/nudge-reset', {customer: S.cust}); S.simRes = null; toast(`✓ 已清除 ${r.cleared} 則示範提醒紀錄`); await loadFront(); renderFront(); }); },
+  async nudgeOpen(id) { await guard(async () => { const n = (S.inbox || []).find(x => x.id === id), r = await api('POST', `/api/nudges/${id}/open`, {customer: S.cust});
+    S.pushHidden = 0; $('drawer').classList.remove('on'); S.msgs.push({n: n || r.nudge}); S.nudgeCtx = id; await loadFront(); renderFront(); await send(r.nudge.ask); }); },
+  nudgeList() { const items = S.inbox || []; drawer(closeBtn('通知') + (items.map(n => `<div class="card dt nl${n.status === '已送出' ? ' un' : ''}"><div class="kv2 sm"><b class="navy">${esc(n.event.name || '')}</b><span class="mut">${n.at.slice(5, 16)}</span>${n.status === '已點開' ? '<span class="tag">已讀</span>' : '<span class="tag ok">新</span>'}</div><p>${esc(n.text)}</p><button class="b s" onclick="A.nudgeOpen(${n.id})">${esc(n.cta || '看看怎麼辦')}</button></div>`).join('') || '<div class="mut">目前沒有通知。</div>')); },
   kbNew(q) { S.tab.kbnew = q; delete S.tab.kbimport; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
   kbImport(input) { const f = input.files[0]; if (!f) return; if (f.size > 3 * 1024 * 1024) return toast('檔案超過 3 MB，請拆成幾份再匯入', 'r');
     const rd = new FileReader(); rd.onload = () => guard(async () => { const b = new Uint8Array(rd.result); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));

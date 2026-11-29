@@ -29,6 +29,7 @@ SETTINGS = [
     {"id": "model_routes", "routes": {"意圖判斷": "S", "語意比對": "E", "回覆生成": "L", "合規檢核": "G", "備援": "H"}, "temperature": 0.2, "max_tokens": 400},
     {"id": "governance", "review_sample_rate": 0.1, "four_eyes": True},
     # PoC 驗收門檻（示意值，請依 PoC 計畫調整）：成效報告用它判定達標與否
+    {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
     {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30}},
     # 登入與密碼政策（帳號密碼模式才用得到）；改這份屬高風險，只有系統管理員能送、風控法遵核准
     {"id": "security", "min_len": 12, "classes": 3, "history": 5, "max_age_days": 90, "lock_after": 5, "lock_minutes": 15, "idle_minutes": 15, "session_hours": 8},
@@ -377,6 +378,34 @@ OFFERS = [
               "親切": "{name}，您的往來資產已達大戶Plus 門檻，當月只要完成一筆 NT$5,000 以上換匯或台股現貨交易，次月 DAWHO 卡回饋就升級為國內最高 5%、國外最高 6%。"}},
 ]
 
+# 主動提醒：發生事件時先提醒客戶、帶他去辦（客戶還沒開口）。文案依客戶語氣二選一；ask 是客戶點開後代他問的第一句
+NUDGES = [
+    {"id": "N1", "name": "刷機票 → 出國前完成海外加碼任務", "event": "travel_booking", "priority": 90, "status": "已上架", "risk": "低",
+     "desc": "刷了機票，而且持有的卡有適用這個目的地、出發日仍有效、尚未完成任務的海外加碼活動",
+     "let": {"camp": "unreg_campaign(e.region, e.travel_date)"}, "when": "camp",
+     "copy": {"簡潔": "看到您剛刷了{e.merchant}機票（{e.amount|nt}）。出發前完成「{camp.name}」的指定任務，{e.place}實體消費最高 {camp.rate}%（到 {camp.end_md}）。",
+              "親切": "{name}，看到您剛刷了{e.merchant}機票（{e.amount|nt}），要去{e.place}玩嗎？出發前完成「{camp.name}」的指定任務，當地實體消費最高 {camp.rate}%（到 {camp.end_md}），我可以帶您一步步完成。"},
+     "ask": "{e.place}加碼要登錄嗎？", "cta": "帶我完成任務", "offer": "O1"},
+    {"id": "N2", "name": "刷卡後額度用到八成 → 提醒可用額度", "event": "limit_high", "priority": 70, "status": "已上架", "risk": "低", "service_only": True,
+     "desc": "刷卡後額度使用率達八成（服務通知，不需行銷同意）", "when": "e.ratio >= 0.8",
+     "copy": {"簡潔": "剛才 {e.merchant} {e.amount|nt} 刷卡後，{e.card|card}已用 {e.pct}% 額度，目前可用 {e.avail|nt}。",
+              "親切": "{name}，剛才在 {e.merchant} 刷了 {e.amount|nt}，{e.card|card}已用 {e.pct}% 額度，目前還可以用 {e.avail|nt}。如果近期有大筆消費或出國，可以先看看怎麼調高額度。"},
+     "ask": "額度還剩多少？可以調高嗎？", "cta": "看額度與調額"},
+    {"id": "N3", "name": "帳單出帳 → 繳款提醒與分期試算", "event": "bill_issued", "priority": 60, "status": "已上架", "risk": "中",
+     "desc": "帳單金額達 NT$15,000 以上；高資產客戶不提分期", "when": "e.amount >= 15000 and f.segment != '高資產'",
+     "copy": {"簡潔": "{e.card|card}本期帳單 {e.amount|nt} 已出帳，繳款截止 {e.due|md}。需要的話可以先試算分期每期金額（分期須經審核）。",
+              "親切": "{name}，{e.card|card}本期帳單 {e.amount|nt} 已經出帳，記得在 {e.due|md} 前繳款喔。如果這期比較吃緊，可以先試算分期每期要繳多少（分期須經審核）。"},
+     "ask": "這期可以分 6 期嗎？利息多少？", "cta": "試算分期"},
+    {"id": "N4", "name": "點數快到期 → 提醒兌換", "event": "points_expiring", "priority": 50, "status": "已上架", "risk": "低",
+     "desc": "有 1,000 點以上即將到期", "when": "e.points >= 1000",
+     "copy": {"簡潔": "您有 {e.points|num} 點將在 {e.expire|md} 到期，可以先換成刷卡金或里程。",
+              "親切": "{name}，您有 {e.points|num} 點快要在 {e.expire|md} 到期了，別讓它浪費掉，可以換成刷卡金或里程喔。"},
+     "ask": "點數可以換什麼？", "cta": "看怎麼兌換"},
+    {"id": "N5", "name": "疑似異常交易 → 不由主動提醒處理", "event": "suspicious_txn", "priority": 99, "status": "已上架", "risk": "高",
+     "desc": "疑似盜刷屬高風險事項，應由偵測系統與專人處理；保留這條規則示範治理會擋下", "when": "True",
+     "copy": {"簡潔": "（不會送出）", "親切": "（不會送出）"}, "ask": "這筆不是我刷的", "cta": "聯絡專人"},
+]
+
 RULES = [
     {"id": "R1", "name": "未完成任務的海外加碼", "offer": "O1", "priority": 90, "enabled": True, "contexts": ["overseas", "campaign"],
      "desc": "持有適用卡、活動於出發日仍有效且尚未完成任務；本月有旅遊消費或正在詢問海外刷卡",
@@ -478,6 +507,7 @@ POLICIES = [
     {"id": "campaigns", "name": "活動", "risk": "中", "editors": ["pm"]},
     {"id": "offers", "name": "推薦內容與文案", "risk": "中", "editors": ["pm"]},
     {"id": "rules", "name": "推薦規則", "risk": "中", "editors": ["pm", "data"]},
+    {"id": "nudges", "name": "主動提醒規則", "risk": "中", "editors": ["pm", "data"]},
     {"id": "skills", "name": "情境", "risk": "中", "editors": ["pm", "data"]},
     {"id": "agents", "name": "Agent", "risk": "中", "editors": ["data"]},
     {"id": "channels", "name": "通路", "risk": "中", "editors": ["data"]},
@@ -586,5 +616,5 @@ CONFIG = {
     "settings": SETTINGS, "channels": CHANNELS, "agents": AGENTS, "skills": SKILLS, "tools": TOOLS, "models": MODELS,
     "glossary": GLOSSARY, "ontology": ONTOLOGY, "dictionary": DICTIONARY, "products": PRODUCTS, "campaigns": CAMPAIGNS,
     "offers": OFFERS, "rules": RULES, "personas": PERSONAS, "guardrails": GUARDRAILS, "market": MARKET,
-    "roles": ROLES, "users": USERS, "policies": POLICIES, "api_clients": API_CLIENTS, "tests": TESTS, "mock_customers": CUSTOMERS, "notes": NOTES,
+    "nudges": NUDGES, "roles": ROLES, "users": USERS, "policies": POLICIES, "api_clients": API_CLIENTS, "tests": TESTS, "mock_customers": CUSTOMERS, "notes": NOTES,
 }

@@ -215,6 +215,18 @@ def validate(cfg, coll, body):
             _need(body, "name", "kind", "synonyms")
         elif coll == "tests":
             _need(body, "customer", "turns")
+        elif coll == "nudges":
+            from . import proactive as _pa, reco as _rc  # 函式內匯入要換名字，否則會遮住模組層級的 reco
+            _need(body, "name", "event", "copy")
+            if body["event"] not in _pa.EVENTS:
+                raise Invalid("事件種類只能是：" + "、".join(_pa.EVENTS.values()))
+            funcs = _rc.RULE_FUNCS
+            if body.get("when"):
+                expr.validate(body["when"], funcs)
+            for src in (body.get("let") or {}).values():
+                expr.validate(src, funcs)
+            for t in list((body.get("copy") or {}).values()) + [body.get("ask", "")]:
+                expr.validate_template(t, funcs)
     except expr.ExprError as e:
         raise Invalid(str(e))
     except re.error as e:

@@ -1,0 +1,116 @@
+"""主動式 Agent：事件 → 規則 → 治理檢查 → 送出或擋下（都有原因）→ 客戶點開帶著脈絡進對話。"""
+import json
+import os
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import server  # noqa: E402
+from fp import governance, proactive, runtime  # noqa: E402
+
+
+def first(res, status=None):
+    return next(r for r in res["results"] if status is None or r["status"] == status)
+
+
+class ProactiveTest(unittest.TestCase):
+    def setUp(self):
+        self.s = server.make_store(":memory:", reset=True)
+
+    def fire(self, cid, kind, hour=10):
+        cfg = self.s.snapshot()
+        return proactive.fire(self.s, cfg, cid, proactive.sample_event(cfg, cid, kind, hour))
+
+    def test_travel_booking_nudges_unfinished_campaign_and_opens_into_chat(self):
+        r = first(self.fire("C001", "travel_booking"))
+        self.assertEqual(r["status"], "已送出")
+        self.assertIn("長榮航空", r["text"])
+        self.assertIn("幣倍卡精選通路加碼", r["text"])
+        self.assertTrue(all(c["ok"] for c in r["checks"]))
+        box = proactive.inbox(self.s, "C001")
+        self.assertEqual((len(box), box[0]["status"]), (1, "已送出"))
+        self.assertIsNone(proactive.open_(self.s, box[0]["id"], "C002"))  # 別人的提醒打不開
+        o = proactive.open_(self.s, box[0]["id"], "C001")
+        self.assertEqual(o["status"], "已點開")
+        t = runtime.reply_text(runtime.turn(self.s, "C001", o["ask"], channel="cust"))
+        self.assertIn("精選通路加碼", t)
+
+    def test_governance_reasons(self):
+        self.assertEqual(first(self.fire("C001", "travel_booking", hour=23))["reason"].split("：")[0], "夜間不推")
+        self.assertEqual(first(self.fire("C001", "travel_booking"))["status"], "已送出")
+        self.assertEqual(first(self.fire("C001", "travel_booking"))["reason"].split("：")[0], "同一件事不重複")
+        self.assertEqual(first(self.fire("C001", "suspicious_txn"))["reason"].split("：")[0], "風險等級")
+        first(self.fire("C001", "bill_issued"))
+        first(self.fire("C001", "limit_high"))
+        self.assertEqual(proactive.stats(self.s, self.s.snapshot())["sent"], 3)
+        c = dict(self.s.snapshot()["mock_customers"]["C001"])
+        self.s.put("mock_customers", "C001", dict(c, points={"balance": 9000, "expiring": 3000}), "test")
+        self.assertEqual(first(self.fire("C001", "points_expiring"))["reason"].split("：")[0], "每週上限")
+
+    def test_consent_blocks_marketing_but_not_service_notices(self):
+        c = dict(self.s.snapshot()["mock_customers"]["C001"], consent=False)
+        self.s.put("mock_customers", "C001", c, "test")
+        self.assertEqual(first(self.fire("C001", "travel_booking"))["reason"].split("：")[0], "行銷同意")
+        self.assertEqual(first(self.fire("C001", "limit_high"))["status"], "已送出")  # 額度通知屬服務通知
+
+    def test_high_asset_is_not_offered_installments(self):
+        self.assertEqual(first(self.fire("C003", "bill_issued"))["status"], "不適用")
+
+    def test_rules_are_validated_config(self):
+        user = governance.user_of(self.s, "u_pm")
+        bad = dict(self.s.snapshot()["nudges"]["N4"], id="N9", event="lottery")
+        with self.assertRaises(governance.Invalid):
+            governance.submit(self.s, user, "nudges", "N9", bad)
+        bad = dict(self.s.snapshot()["nudges"]["N4"], id="N9", when="e.points >= ")
+        with self.assertRaises(governance.Invalid):
+            governance.submit(self.s, user, "nudges", "N9", bad)
+        ok = governance.submit(self.s, user, "nudges", "N9", dict(self.s.snapshot()["nudges"]["N4"], id="N9", name="測試"))
+        self.assertEqual(ok["status"], "待覆核")  # 中風險：要主管核准
+
+
+class ProactiveApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        server.make_store(":memory:", reset=True)
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def call(self, method, path, body=None, user="u_pm"):
+        req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json", "X-User": user, "X-FP-Request": "1"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_flow_and_front_only_access(self):
+        self.call("POST", "/api/nudge-reset", {"customer": "C001"})
+        code, r = self.call("POST", "/api/nudge-sim", {"customer": "C001", "event": "travel_booking"})
+        self.assertEqual((code, first(r)["status"]), (200, "已送出"))
+        code, box = self.call("GET", "/api/nudges?customer=C001", user="u_test")  # 試用同仁：看得到通知、點得開
+        self.assertEqual(code, 200)
+        nid = box["items"][0]["id"]
+        code, o = self.call("POST", f"/api/nudges/{nid}/open", {"customer": "C001"}, user="u_test")
+        self.assertEqual((code, o["nudge"]["status"]), (200, "已點開"))
+        self.assertEqual(self.call("POST", "/api/nudge-sim", {"customer": "C001", "event": "travel_booking"}, user="u_test")[0], 403)
+        self.assertEqual(self.call("GET", "/api/nudge-stats", user="u_test")[0], 403)
+        self.assertEqual(self.call("GET", "/api/nudge-stats")[1]["opened"], 1)
+        self.assertEqual(self.call("POST", "/api/nudge-sim", {"customer": "S0000001", "event": "travel_booking"})[0], 400)
+        code, c = self.call("POST", "/api/chat", {"customer": "C001", "text": "日本加碼要登錄嗎？", "channel": "cust", "nudge": nid}, user="u_test")
+        self.assertNotEqual((c["reply"]["proactive"] or {}).get("offer_id"), "O1")  # 提醒推過的不在回覆後再推一次
+        live = self.call("GET", "/api/live")[1]["kpi"]
+        self.assertEqual((live["nudge_sent"], live["nudge_open"]), (1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

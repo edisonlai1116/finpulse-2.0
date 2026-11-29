@@ -198,7 +198,7 @@ table.kgp{min-width:0}table.kgp td{padding:4px 6px;font-size:13px;border-bottom:
  button.b{padding:8px 13px;font-size:13.5px}button.b.s{padding:5px 10px;font-size:12.5px}.cta{padding:6px 14px;font-size:13px}
  /* 前台：對話優先，客戶選單橫向滑動 */
  #front{flex-direction:column;flex-wrap:nowrap;gap:10px;padding:10px}
- .fl{width:100%}.fl .note,.fl .pf{display:none}
+ .fl{width:100%}.fl .note,.fl .pf{display:none}.fl .pf.evsim{display:flex}
  .cus{flex-direction:row;overflow-x:auto;gap:8px;padding-bottom:2px;-webkit-overflow-scrolling:touch}.cus .cu{flex:none;min-width:150px;padding:8px 10px}
  .fl,.ph,.tr{flex:none}
  .ph{width:100%;height:calc(100dvh - 118px);min-height:440px;border-radius:14px;box-shadow:none}
@@ -305,10 +305,10 @@ body.fo #front .tr{display:none}body.fo #front{justify-content:center}
 .lvbig em{position:absolute;right:-74px;top:22px;font-style:normal;font-size:12px;font-weight:900;background:var(--lg);color:#062014;border-radius:10px;padding:2px 8px;opacity:0;transition:opacity .4s}.lvbig em.on{opacity:1}
 .lvgov{display:flex;justify-content:flex-end;align-items:center;gap:10px;text-align:right}.lvgov b{font-size:15px}.lvgov span{font-size:12px;color:var(--lm);line-height:1.5}
 .lvgov i{font-style:normal;font-weight:900;width:40px;height:40px;border-radius:50%;background:#1D3A66;border:2px solid #4A6491;display:grid;place-items:center}
-.lvk{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.lvk{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
 .lvkc{background:var(--lp);border:1px solid var(--ll);border-radius:9px;padding:8px 12px}.lvkc span{display:block;font-size:11.5px;letter-spacing:.15em;color:var(--lm)}
 .lvkc b{display:block;font:900 24px Arial;color:#fff;line-height:1.25}.lvkc i{display:block;font-style:normal;font-size:11px;color:var(--lm);min-height:14px}
-.lvkc.ok b{color:var(--lg)}.lvkc.blocked b{color:var(--lr)}.lvkc.excluded b{color:var(--ly)}
+.lvkc.ok b{color:var(--lg)}.lvkc.nudge b{color:#8FC3FF}.lvkc.blocked b{color:var(--lr)}.lvkc.excluded b{color:var(--ly)}
 .lvp{background:var(--lp);border:1px solid var(--ll);border-radius:10px;padding:10px 12px;position:relative;min-width:0}
 .lvt{font-size:11.5px;letter-spacing:.18em;color:var(--lm);font-weight:800;display:flex;gap:10px;align-items:center;margin-bottom:6px}.lvt span{letter-spacing:.04em;font-weight:600;opacity:.8}
 .lvt em{margin-left:auto;font-style:normal;letter-spacing:0;font-weight:700;color:var(--lt)}.lvt em .b{margin-left:4px}
@@ -365,3 +365,15 @@ table.lvtb{width:100%;border-collapse:collapse;font-size:13px}.lvtb td{padding:6
 .dgi{background:#fff;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;padding:7px 10px;display:flex;flex-direction:column;gap:2px}
 .dgi.need{border-left-color:var(--bad)}.dgi.check{border-left-color:var(--gold)}.dgi.ok{border-left-color:var(--ok)}.dgi.skip{opacity:.55}
 .dgh{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.dgh b{color:var(--navy)}.dgh .b{margin-left:auto}
+
+/* 主動提醒：App 推播卡、通知鈴、模擬事件 */
+.ph .hd{position:relative}.bell{position:absolute;right:58px;top:50%;transform:translateY(-50%);font-size:17px;line-height:1;color:#fff}
+.bell i{position:absolute;top:-6px;right:-8px;background:var(--bad);color:#fff;font:900 10px/16px Arial;font-style:normal;min-width:16px;height:16px;border-radius:8px;text-align:center;padding:0 3px}
+.push{margin:8px 10px 0;background:#fff;border-radius:12px;box-shadow:0 6px 20px rgba(19,41,75,.22);border-left:4px solid var(--gold);padding:8px 12px;animation:pushin .45s cubic-bezier(.2,.8,.2,1)}
+.push .pt2{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--mut)}.push .pt2 b{color:var(--navy)}.push .pt2 button{margin-left:auto;color:var(--mut);font-size:12px}
+.push p{font-size:13.5px;line-height:1.5;margin:4px 0 6px}
+@keyframes pushin{from{opacity:0;transform:translateY(-14px)}to{opacity:1;transform:none}}
+.evsim .syn{gap:6px}.evres{margin-top:6px;border-top:1px solid var(--line);padding-top:6px;display:flex;flex-direction:column;gap:4px}
+.evck{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11px;margin:-2px 0 2px 4px}.evck .ok{color:var(--ok)}.evck .x{color:var(--bad);font-weight:900}
+.nl.un{border-left:4px solid var(--gold)}.nl p{margin:4px 0 6px;font-size:13.5px}
+@media(prefers-reduced-motion:reduce){.push{animation:none}}

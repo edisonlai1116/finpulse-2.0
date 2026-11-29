@@ -156,6 +156,8 @@ def board(store, cfg, since=0, n=40, poc=None):
     blocked = sum(1 for r in flagged if any(k in r["guards"] for k in BLOCK))
     kpi = {"n": agg["n"], "sim": agg["sim"], "answer_rate": round(agg["ok"] / agg["n"] * 100, 1) if agg["n"] else 0, "handoff": agg["ho"],
            "guarded": len(flagged), "blocked": blocked, "pending_reviews": store.q("SELECT COUNT(*) n FROM conversations WHERE review_status='待審'")[0]["n"]}
+    nb = {r["status"]: r["n"] for r in store.q("SELECT status, COUNT(*) n FROM nudges_sent GROUP BY status")}
+    kpi.update(nudge_sent=nb.get("已送出", 0) + nb.get("已點開", 0), nudge_open=nb.get("已點開", 0), nudge_blocked=nb.get("被擋下", 0))
     res = {"top": agg["top"], "kpi": kpi}
     rows = store.q("SELECT * FROM conversations ORDER BY id DESC LIMIT ?", (n,))
     traces = {r["conv_id"]: json.loads(r["spans"]) for r in store.q(

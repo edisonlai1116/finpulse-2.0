@@ -13,7 +13,7 @@ from . import governance
 from .store import now
 
 FORMAT = 1
-COLLS = ("settings", "channels", "agents", "skills", "tools", "models", "glossary", "ontology", "dictionary", "products", "campaigns", "offers", "rules",
+COLLS = ("settings", "channels", "agents", "skills", "tools", "models", "glossary", "ontology", "dictionary", "products", "campaigns", "offers", "rules", "nudges",
          "personas", "guardrails", "market", "tests", "notes")
 LOCAL_SETTINGS = ("security",)  # 各環境自己決定，不跟著搬
 DDL = """

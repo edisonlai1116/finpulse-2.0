@@ -56,6 +56,7 @@
 - 即時看板（`fp/live.py`、`/api/live`、`web/app.js` 的 `LV`）：數字與流程全部從對話紀錄與執行軌跡算，不另存；畫面只更新變動的區塊、每則至少停幾秒，不要改成整頁重畫或一直跳。新增治理結果或資料來源時，記得更新 `live.outcome` 與 `SRC_GROUPS`。定時輪詢的 API 要加進 `server.py` 的 `QUIET`，才不會讓閒置登出失效。
 - 因人而異的問題（權益、次數、資格）不能只靠知識筆記：要有商品欄位（誰有、怎麼取得、來源）、工具查客戶（持卡＋權益系統）、情境寫出有／沒有的回答、必要時推薦規則。推薦規則若只該在某類問題出現，`when` 要寫 `'情境' in x.skills`，否則首頁推薦也會被它搶走。
 - 缺口診斷（`fp/diagnose.py`）：新增會影響回答的設定種類（新的商品欄位、新的資料工具、新的情境觸發方式）時，記得讓診斷認得它，否則 PM 會被告知「要補」其實已經有的東西。商品欄位的白話名稱在 `FIELDS`。
+- 主動提醒（`fp/proactive.py`、nudges 集合）：每一則送出或擋下都要寫進 `nudges_sent` 並留原因；新增事件種類要加進 `EVENTS` 與 `sample_event`；治理檢查（高風險、行銷同意、夜間、重複、每週上限）不能被單一規則關掉，只有「服務通知」可以免行銷同意。正式環境的事件來源是行內事件流，模擬事件只在示範模式（`/api/nudge-sim`）。
 - 前端 `need()` 會帶設定版本號，伺服器版本沒變就回 `same`；畫面不要直接改 `D[集合]` 裡的物件，要改請先複製。
 - 介面文字一律繁體中文、白話，不用工程術語。
 - CSS 類別不要用會互相覆蓋的單字母通用名（踩過：`.b`、`.m`、`.top`）。
@@ -67,7 +68,7 @@ python -m unittest discover -s tests
 FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
-python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
+python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十一段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。
