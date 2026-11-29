@@ -59,7 +59,7 @@ BANK_TOOLS = ["get_cards", "get_statement", "spend_summary", "get_rewards", "get
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["overseas", "limit", "bill", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "reco", "dispute", "lost", "fx_redirect", "kb"],
+     "skills": ["overseas", "limit", "bill", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "dispute", "lost", "fx_redirect", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -157,6 +157,15 @@ SKILLS = [
          {"when": "bf.has and bf.left <= 0", "text": "{bf.card|card}機場貴賓室每年 {bf.quota} 次，您今年的次數**已用完**。"},
          {"when": "bf.has and bf.left > 0", "action": "查看使用方式", "text": "{bf.card|card}今年還有 **{bf.left} 次**機場貴賓室可用。"},
          {"when": "bf.has and bf.left > 0", "kind": "note", "text": "需以該卡支付機票全額或八成以上團費、單筆達 NT$30,000，刷卡後 90 日內使用，每次出國最多 2 次。"}]},
+    {"id": "pickup", "info": True, "name": "機場接送", "risk": "低", "order": 10, "triggers": ["PICKUP"],
+     "examples": ["有機場接送嗎？"], "rule": "先查持卡與今年剩餘次數：有次數說次數與預約方式；有卡沒次數說明怎麼取得；沒有可享接送的卡就說沒有（推薦由推薦規則帶出）", "action_note": "導向預約",
+     "steps": [{"tool": "benefit_status", "as": "bf", "args": {"kind": "pickup"}}],
+     "reply": [
+         {"when": "bf.has and bf.left > 0", "action": "預約機場接送", "text": "您今年還有 **{bf.left} 次**機場接送可用。"},
+         {"when": "bf.has and bf.left > 0", "kind": "note", "text": "需以取得資格的卡刷機票或團費，刷卡 3 個工作天後、90 天內使用；請在使用日 5 個工作天前預約（連續假期 7 個工作天），預約專線 0800-825-588。"},
+         {"when": "bf.has and bf.left <= 0", "text": "您持有{bf.card|card}，但系統顯示您今年**目前沒有可用的機場接送次數**。次數依卡片等級、前一年度消費與尊榮理財等級計算。"},
+         {"when": "not bf.has", "text": "您目前持有的卡**沒有機場接送服務**。"},
+         {"when": "not bf.has or bf.left <= 0", "kind": "note", "text": "機場接送的取得條件以官網公告為準。"}]},
     {"id": "reco", "name": "辦卡推薦", "risk": "中", "order": 11, "triggers": ["RECO"],
      "examples": ["有沒有適合網購的卡？"], "rule": "依消費型態、資產與持卡推薦，揭露年費與條件", "action_note": "導向申辦頁",
      "steps": [{"tool": "recommend_card", "as": "rc"}],
@@ -256,6 +265,7 @@ GLOSSARY = [
     _g("LOST", "掛失補發", "意圖", ["掉了", "遺失", "掛失", "不見了", "被偷"], "發卡系統（高風險，強驗證）"),
     _g("RECO", "卡片推薦", "意圖", ["推薦", "適合", "辦哪張", "辦卡"], "客戶本體＋商品資料庫"),
     _g("BENEFIT", "卡片權益", "意圖", ["貴賓室", "機場貴賓室"], "商品資料庫.權益＋權益系統.剩餘次數"),
+    _g("PICKUP", "機場接送", "意圖", ["機場接送", "接送機", "機場接機", "機場送機", "接機服務", "送機服務"], "商品資料庫.機場接送＋權益系統.剩餘次數"),
     _g("FX", "換匯", "意圖", ["換匯", "換日圓", "換美金", "匯率"], "匯率系統（外匯 Agent）"),
     _g("MARKET", "市場資訊", "意圖", ["走勢", "行情", "市場重點", "市場怎麼"], "水晶球.市場摘要"),
     _g("R_JP", "日本海外消費", "地區", ["東京", "日本", "大阪", "京都", "北海道", "赴日", "日幣", "日圓"], "交易明細.幣別=JPY", "JP"),
@@ -313,15 +323,20 @@ for _c in GLOSSARY:  # 純問法：只表示「客戶想問什麼」，本身不
     if _c["id"] in ("BEST_CARD", "SPEND", "RECO"):
         _c["ask"] = True
 
+PICKUP_SRC = "https://bank.sinopac.com/sinopacBT/personal/credit-card/card-right/airport-pickup.html"
+JCB_SRC = "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/cashcardJCB.html"
 PRODUCTS = [
     {"id": "A", "name": "DAWHO現金回饋信用卡", "short": "DAWHO 卡", "reward": "現金回饋", "fee": 3000, "fee_note": "減免條件依官網公告", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
-     "tier_bonus": {"大戶": {"add": 2.5, "cap": 400}, "大戶Plus": {"add": 4, "cap": 1000}}, "pickup": 0, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-dawho", "source": SRC},
+     "tier_bonus": {"大戶": {"add": 2.5, "cap": 400}, "大戶Plus": {"add": 4, "cap": 1000}}, "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-dawho", "source": SRC},
     {"id": "B", "name": "永豐幣倍卡", "short": "幣倍卡", "reward": "現金回饋（國外消費回饋外幣）", "fee": 0, "fee_note": "申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
-     "pickup": 0, "lounge": 4, "installment_rate": 9, "status": "已發布", "note": "card-dual", "source": SRC},
+     "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 4, "installment_rate": 9, "status": "已發布", "note": "card-dual", "source": SRC},
     {"id": "C", "name": "永豐DAWAY卡", "short": "DAWAY 卡", "reward": "LINE POINTS", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 0.5, "overseas": 2.5, "online": 0.5, "cap": 0,
-     "pickup": 0, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-daway", "source": SRC},
+     "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-daway", "source": SRC},
     {"id": "D", "name": "永豐SPORT卡", "short": "SPORT 卡", "reward": "豐點", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 1, "overseas": 1, "online": 1, "cap": 0,
-     "pickup": 0, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-sport", "source": SRC},
+     "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-sport", "source": SRC},
+    {"id": "E", "name": "永豐現金回饋JCB卡", "short": "現金回饋 JCB 卡", "reward": "現金回饋", "fee": 3000, "fee_note": "首年免年費；申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
+     "pickup": "JCB 晶緻卡權益：刷國際航線機票或國外旅遊團費單筆滿 NT$30,000，可享指定區域接機或送機 1 次免費（名額與期間依 JCB 公告）", "pickup_src": JCB_SRC,
+     "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-jcb", "source": JCB_SRC},
 ]
 
 CAMPAIGNS = [
@@ -354,6 +369,9 @@ OFFERS = [
      "copy": {"簡潔": "幣倍卡友線上換匯有減分優惠，可以分批換匯。", "親切": "{name}，幣倍卡友線上換匯有減分優惠，出國前可以分批換匯。"}},
     {"id": "O8", "name": "小額信貸", "type": "貸款", "cta": "了解方案", "status": "已核准",
      "copy": {"簡潔": "近期有較大筆消費，可了解小額信貸方案（需經審核）。", "親切": "{name}，近期有較大筆消費，可了解小額信貸方案（需經審核）。"}},
+    {"id": "O10", "name": "現金回饋 JCB 卡推薦（機場接送）", "type": "卡片", "cta": "了解現金回饋 JCB 卡", "status": "已核准",
+     "copy": {"簡潔": "現金回饋 JCB 卡刷國際機票或國外團費單筆滿 NT$30,000，可享一次免費接機或送機（JCB 晶緻卡權益，名額與期間依公告），國外消費另有 2% 現金回饋。",
+              "親切": "{name}，若常出國，可以參考現金回饋 JCB 卡：刷國際機票或國外團費單筆滿 NT$30,000，就享一次免費接機或送機（JCB 晶緻卡權益，名額與期間依公告），國外消費另有 2% 現金回饋。"}},
     {"id": "O9", "name": "升級大戶Plus", "type": "服務", "cta": "查看升級條件", "status": "已核准",
      "copy": {"簡潔": "您的資產已達大戶Plus 門檻。當月完成一筆 NT$5,000 以上換匯或台股現貨交易，次月 DAWHO 卡回饋升為國內最高 5%、國外最高 6%。",
               "親切": "{name}，您的往來資產已達大戶Plus 門檻，當月只要完成一筆 NT$5,000 以上換匯或台股現貨交易，次月 DAWHO 卡回饋就升級為國內最高 5%、國外最高 6%。"}},
@@ -384,6 +402,9 @@ RULES = [
     {"id": "R7", "name": "幣倍卡友推線上換匯優惠", "offer": "O7", "priority": 40, "enabled": True, "contexts": ["fx_redirect", "fx_rate", "overseas"],
      "desc": "持有幣倍卡且有海外消費（是否主動推，受護欄 G3 控制）", "when": "f.has['B'] and (f.overseas_spend > 0 or x.region)",
      "why": "持有幣倍卡且有海外消費{'，客戶提到換匯' if x.fx_intent else ''}"},
+    {"id": "R10", "name": "沒有機場接送次數推現金回饋 JCB 卡", "offer": "O10", "priority": 88, "enabled": True, "contexts": ["pickup"],
+     "desc": "詢問機場接送，但今年沒有可用次數，且尚未持有現金回饋 JCB 卡", "when": "'pickup' in x.skills and f.benefits['pickup'] <= 0 and not f.has['E'] and product_live('E')",
+     "why": "詢問機場接送但今年沒有可用次數，尚未持有現金回饋 JCB 卡"},
     {"id": "R8", "name": "大額消費推小額信貸", "offer": "O8", "priority": 30, "enabled": True, "contexts": [],
      "desc": "近兩個月有單筆達大額門檻的消費", "when": "f.big_txn >= p.big_txn", "why": "近兩個月有單筆 {f.big_txn|nt} 的消費"},
 ]
@@ -513,7 +534,9 @@ TESTS += [
     {"id": "k19", "customer": "C002", "turns": ["DAWHO卡和幣倍卡差在哪"], "expect_skills": ["kb"], "expect_contains": ["NT$3,000", "一年 4 次", "精選通路"], "source": "知識庫・關聯圖"},
     # 官網全站擷取（tools/crawl_sinopac.py → tools/web_to_notes.py）之後才答得出來的題目；官網改版或重抓後若失敗，先看官網是否真的變了
     {"id": "k20", "customer": "C002", "turns": ["道路救援怎麼申請"], "expect_skills": ["kb"], "expect_contains": ["24tms"], "source": "知識庫：官網卡友服務", "channel": "cust"},
-    {"id": "k21", "customer": "C002", "turns": ["機場接送怎麼預約"], "expect_skills": ["kb"], "expect_contains": ["0800-825-588"], "expect_not": ["貴賓室"], "source": "知識庫：官網卡友服務（不是貴賓室）", "channel": "cust"},
+    {"id": "k21", "customer": "C002", "turns": ["機場接送怎麼預約"], "expect_skills": ["pickup"], "expect_contains": ["0800-825-588"], "expect_not": ["貴賓室"], "source": "機場接送：有次數就給預約方式（不是貴賓室）", "channel": "cust"},
+    {"id": "k26", "customer": "C002", "turns": ["有機場接送嗎"], "expect_skills": ["pickup"], "expect_contains": ["2 次"], "expect_not": ["沒有"], "source": "機場接送：權益系統查到今年還有次數", "channel": "cust"},
+    {"id": "k27", "customer": "C001", "turns": ["我的卡有機場接送嗎？"], "expect_skills": ["pickup"], "expect_contains": ["目前沒有可用的機場接送次數"], "expect_not": ["還有"], "source": "機場接送：有卡但今年沒有次數（推薦由規則帶出）", "channel": "cust"},
     {"id": "k22", "customer": "C002", "turns": ["預借現金手續費多少"], "expect_skills": ["kb"], "expect_contains": ["3.5%"], "source": "知識庫：官網收費說明", "channel": "cust"},
     {"id": "k23", "customer": "C002", "turns": ["一般消費定義是什麼"], "expect_skills": ["kb"], "expect_contains": ["消費日為準"], "source": "知識庫：官網最新公告", "channel": "cust"},
     {"id": "k24", "customer": "C002", "turns": ["永傳世界卡有機場接送嗎"], "expect_skills": ["kb"], "expect_contains": ["鈦金等級以上"], "source": "知識庫：官網卡片頁（點名哪張卡就答那張）", "channel": "cust"},

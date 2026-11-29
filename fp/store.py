@@ -46,6 +46,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self._snap = None
+        self.rev = 0  # 設定每重新載入一次就加一；畫面用它判斷手上的清單還是不是最新的
         with self.lock:
             self.db.executescript(SCHEMA)
             if "hash" not in [r["name"] for r in self.db.execute("PRAGMA table_info(audit)")]:  # 舊版資料庫：補上雜湊鏈欄位並回填
@@ -95,6 +96,7 @@ class Store:
                 for r in self.db.execute("SELECT coll,id,body FROM docs ORDER BY rowid"):
                     snap.setdefault(r["coll"], {})[r["id"]] = json.loads(r["body"])
                 self._snap = snap
+                self.rev += 1
             return self._snap
 
     def get(self, coll, id):

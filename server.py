@@ -30,6 +30,7 @@ STORE = None
 VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記憶體資料庫不寫檔
 GATE = auth.Gate()
 ROUTES = []
+BOOT = os.urandom(3).hex()
 QUIET = ("/api/population", "/api/live")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
 FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
@@ -85,7 +86,10 @@ def cfg_list(req, coll):
     cfg = STORE.snapshot()
     if coll not in cfg:
         raise Http(404, f"沒有集合 {coll}")
-    return {"items": list(cfg[coll].values()), "meta": STORE.meta(coll), "policy": cfg["policies"].get(coll)}
+    rev = f"{BOOT}-{STORE.rev}"  # 加上這次啟動的代號：伺服器重開後版本號重新起算，不能被當成同一版
+    if req.query.get("rev") == rev:  # 畫面手上的已經是最新的（知識庫全文有兩百多 KB，不要每次點選都重傳）
+        return {"same": True, "rev": rev}
+    return {"items": list(cfg[coll].values()), "meta": STORE.meta(coll), "policy": cfg["policies"].get(coll), "rev": rev}
 
 
 @route("PUT", "/api/cfg/([a-z_]+)/([A-Za-z0-9_\\-]+)")
@@ -666,8 +670,11 @@ def _to_vault(change, before=None):
 def kb_get(req):
     cfg = STORE.snapshot()
     notes = cfg.get("notes", {})
-    back = {n["id"]: knowledge.backlinks(cfg, n) for n in notes.values()}
     names = knowledge.by_name(cfg)
+    back = {i: [] for i in notes}
+    for n in notes.values():  # 一次走完所有連結反查「被誰連到」（逐篇互比在一百多篇時要十倍時間）
+        for t in {names.get(l.lower()) for l in knowledge.links(n)} - {None, n["id"]}:
+            back.setdefault(t, []).append({"id": n["id"], "title": n["title"]})
     out_links = {n["id"]: [{"name": l, "id": names.get(l.lower())} for l in knowledge.links(n)] for n in notes.values()}
     cited = {}
     for r in STORE.q("SELECT spans FROM traces ORDER BY conv_id DESC LIMIT 400"):
@@ -1286,6 +1293,7 @@ def main():
         if AUTOLEARN:
             learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
     population.index_async(STORE)  # 另開程序建立一百萬位模擬客戶的索引（第一次約半分鐘，之後主檔沿用），不擋住啟動
+    threading.Thread(target=lambda: knowledge.health(STORE.snapshot()), daemon=True).start()  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
     vectors.sync_async(STORE)
     p0 = llm.CONN.resolve()
     if p0 and p0.source == "free":  # 用到免費線上模型時，啟動後先自我測試一次，/healthz 看得到結果

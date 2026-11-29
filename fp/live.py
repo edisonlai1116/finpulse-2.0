@@ -6,7 +6,7 @@ import json
 import re
 
 # 執行軌跡裡的資料來源，歸成看板左側的三個節點（語意層另外算）
-SRC_GROUPS = (("acct", "客戶與帳務", re.compile("帳務|發卡|客戶|T24|交易")), ("kb", "知識庫", re.compile("知識")),
+SRC_GROUPS = (("acct", "客戶與帳務", re.compile("帳務|發卡|客戶|T24|交易|權益系統")), ("kb", "知識庫", re.compile("知識")),
               ("prod", "商品與活動", re.compile("")))
 EXITS = (("reply", "回覆客戶"), ("redirect", "導流既有功能"), ("human", "轉真人"), ("review", "送人工審核"))
 OUTCOME = {"已回覆": ("ok", "reply"), "導流": ("ok", "redirect"), "加註": ("warn", "reply"), "轉真人": ("warn", "human"), "攔下": ("bad", "human"), "答不出": ("bad", "reply")}
@@ -95,7 +95,8 @@ def focus(store, cfg, conv_id):
         steps.append({"who": "路由", "k": "sys", "sub": "Host", "text": "交給 " + "、".join(route.get("agents") or []) + "・" + "、".join(f"{s['name']}（{s['risk']}風險）" for s in sk[:2])})
     for a in (t.get("accesses") or [])[:2]:
         steps.append({"who": "資料", "k": "sys", "sub": a["source"], "text": _short(f"{a['what']} → {a['result']}", 56)})
-    first = next((b.get("text") for b in reply.get("blocks", []) if b.get("text")), "")
+    texts = [b.get("text") for b in reply.get("blocks", []) if b.get("text") and b.get("kind") not in ("offer",)]
+    first = next((t for t in texts if not re.fullmatch(r".{0,8}您好[，,]?", t.strip())), "")  # 跳過開頭的稱呼
     if first:
         steps.append({"who": c["agents"] or "Host", "k": "agent", "sub": "回覆草稿", "text": _short(first, 70)})
     if reco.get("picked") or reco.get("excluded"):

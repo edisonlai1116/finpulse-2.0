@@ -27,6 +27,7 @@ def features(cfg, bank, cid):
         "fx_account": bool(c.get("fx_account")), "salary": bool(c.get("salary")), "years": c.get("years", 0),
         "overseas_spend": sum(t["amount"] for t in c["tx"] if t.get("region")),
         "tier": c.get("tier", "大大"),
+        "benefits": dict(c.get("benefits") or {}),  # 權益系統：今年各項權益剩幾次（機場接送、貴賓室）
     }
     env = {"f": f, "p": biz["params"]}
     personas = sorted(cfg.get("personas", {}).values(), key=lambda p: p.get("order", 99))

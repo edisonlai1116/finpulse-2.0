@@ -237,9 +237,24 @@ def _title_sim(a, b):
     return len(ga & gb) / max(1, len(ga | gb))
 
 
+_HEALTH = {}
+
+
 def health(cfg):
-    """哪些筆記需要人處理：過期、快到期、太久沒查核、來源不是官網、連結斷掉。"""
-    today, names, out = cfg["settings"]["business"]["today"], by_name(cfg), []
+    """哪些筆記需要人處理：過期、快到期、太久沒查核、來源不是官網、連結斷掉。
+    要把整個題庫跑一遍檢索（看哪些筆記沒有題目會引用），所以筆記、題庫、詞庫都沒變時重用上次的結果。"""
+    today = cfg["settings"]["business"]["today"]
+    deps = (cfg.get("notes"), cfg.get("tests"), cfg.get("glossary"))
+    hit = _HEALTH.get("last")
+    if hit and hit[1] == today and all(a is b for a, b in zip(hit[0], deps)):
+        return hit[2]
+    out = _health(cfg, today)
+    _HEALTH["last"] = (deps, today, out)
+    return out
+
+
+def _health(cfg, today):
+    names, out = by_name(cfg), []
     pub = [m for m in cfg.get("notes", {}).values() if m.get("status") == "已發布"]
     covered = set()  # 題庫裡的問題實際會引用到哪些筆記
     for t in cfg.get("tests", {}).values():

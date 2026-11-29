@@ -25,7 +25,8 @@ async function api(method, path, body) {
 }
 function toast(m, c) { const t = $('toast'); t.textContent = m; t.className = 'on ' + (c || ''); clearTimeout(toast.t); toast.t = setTimeout(() => t.className = '', 3600); }
 async function guard(fn) { try { return await fn(); } catch (e) { toast(e.message, 'r'); } }
-async function need(...colls) { await Promise.all(colls.map(async c => { D[c] = (await api('GET', '/api/cfg/' + c)).items; })); }
+const REV = {};  // 每個集合上次拿到時的設定版本；沒變就沿用手上的，不重傳（知識庫全文很大）
+async function need(...colls) { await Promise.all(colls.map(async c => { const r = await api('GET', '/api/cfg/' + c + (D[c] && REV[c] ? '?rev=' + REV[c] : '')); if (!r.same) { D[c] = r.items; REV[c] = r.rev; } })); }
 const byId = (coll, id) => (D[coll] || []).find(x => x.id === id);
 const skillNames = s => (s || '').split('、').filter(Boolean).map(i => byId('skills', i)?.name || i).join('、');
 const me = () => S.boot.user || S.boot.users.find(u => u.id === S.uid);
@@ -406,7 +407,7 @@ const SPECS = {
     ['audience', '誰可以看', 'select', [['對客', '對客（客戶與行員都可引用）'], ['內部', '內部（只給行員助理）']]], ['aliases', '別名', 'tags', null, '客戶可能怎麼稱呼它；問題裡出現別名就會找到這篇'],
     ['source', '資料來源', 'text', null, '對客的筆記發布前必填'], ['source_level', '來源等級', 'select', ['官網', '次級來源', '內部']], ['checked', '查核日', 'date'], ['valid_from', '生效日', 'date'], ['valid_to', '到期日', 'date', null, '到期後 Agent 自動不再引用'],
     ['owner', '負責單位', 'text'], ['tags', '標籤', 'tags'], ['text', '內文', 'textarea', 16, '用「## 小標」分段，Agent 以段為單位引用；用 [[筆記名稱]] 連到其他筆記']],
-  products: [['name', '名稱', 'text'], ['short', '對客簡稱', 'text'], ['reward', '回饋方式', 'text'], ['overseas', '國外基本回饋 %', 'number'], ['domestic', '國內基本回饋 %', 'number'], ['tier_bonus', '依等級加碼', 'json', 3, '例如 {"大戶": {"add": 2.5, "cap": 400}}；add 是加碼 %，cap 是每期上限'], ['lounge', '機場貴賓室次數／年', 'number'], ['source', '資料來源', 'text'], ['fee', '年費', 'number'], ['fee_note', '年費說明', 'text'], ['installment_rate', '分期試算用年化 %', 'number'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
+  products: [['name', '名稱', 'text'], ['short', '對客簡稱', 'text'], ['reward', '回饋方式', 'text'], ['overseas', '國外基本回饋 %', 'number'], ['domestic', '國內基本回饋 %', 'number'], ['tier_bonus', '依等級加碼', 'json', 3, '例如 {"大戶": {"add": 2.5, "cap": 400}}；add 是加碼 %，cap 是每期上限'], ['lounge', '機場貴賓室次數／年', 'number'], ['pickup', '機場接送（怎麼取得；空白＝沒有）', 'text'], ['pickup_src', '機場接送來源', 'text'], ['source', '資料來源', 'text'], ['fee', '年費', 'number'], ['fee_note', '年費說明', 'text'], ['installment_rate', '分期試算用年化 %', 'number'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
   campaigns: [['name', '活動名稱', 'text'], ['card', '適用卡', 'select', () => D.products.map(p => [p.id, p.name])], ['region', '地區', 'select', [['', '不限地區'], ['JP', '日本'], ['KR', '韓國'], ['OV', '海外']]], ['rate', '最高回饋 %', 'number', null, '含基本回饋'], ['bonus', '其中加碼 %', 'number'], ['need_register', '條件', 'bool', '需要登錄或完成任務'], ['todo', '客戶要做的事', 'text', null, '例如：登錄、完成指定任務'], ['task', '任務內容', 'textarea', 2], ['start', '開始日', 'date'], ['end', '截止日', 'date'], ['cap', '加碼每期上限', 'number'], ['exclusions', '排除與注意', 'text'], ['source', '資料來源', 'text'], ['status', '狀態', 'select', ['已發布', '草稿', '已下架']]],
   market: [['title', '標題', 'text'], ['date', '日期', 'date'], ['topics', '主題', 'tags', null, 'JP、KR、FX、ALL'], ['source', '來源', 'text'], ['body', '摘要', 'textarea', 4], ['enabled', '狀態', 'bool', '啟用']],
   personas: [['name', '名稱', 'text'], ['kind', '類型', 'select', [['segment', '客群（互斥，依順序取第一個）'], ['behavior', '行為標籤（可多個）']]], ['order', '順序', 'number'], ['when', '條件', 'expr', null, '可用 f.aum、f.share[\'網購\']、f.travel_soon、f.salary、f.has_rm、p.aum_hi'], ['desc', '說明', 'text'], ['tone_hint', '溝通語氣', 'text'], ['enabled', '狀態', 'bool', '啟用']],
@@ -815,8 +816,8 @@ const P = {
   },
 
   products: () => collPage({coll: 'products', title: '商品', desc: '信用卡的年費、回饋、權益一處維護；所有情境與推薦引用同一份',
-    cols: [['卡片', p => `<b>${esc(p.name)}</b><div class="mut sm">代號 ${p.id}・${esc(p.reward || '')}</div>`], ['國內', p => p.domestic + '%'], ['國外', p => `<b>${p.overseas}%</b>`], ['依等級加碼', p => p.tier_bonus ? Object.entries(p.tier_bonus).map(([k, v]) => `<span class="tag g">${k} +${v.add}%</span>`).join(' ') : '<span class="mut">—</span>'], ['年費', p => (p.fee ? nt(p.fee) + '・' : '') + esc(p.fee_note || '')], ['貴賓室', p => p.lounge ? p.lounge + ' 次' : '—'], ['狀態', p => stTag(p.status)]],
-    blank: {name: '', short: '', reward: '', fee: 0, fee_note: '', domestic: 1, overseas: 1, online: 1, cap: 0, pickup: 0, lounge: 0, installment_rate: 9, status: '草稿', source: ''}, wide: true,
+    cols: [['卡片', p => `<b>${esc(p.name)}</b><div class="mut sm">代號 ${p.id}・${esc(p.reward || '')}</div>`], ['國內', p => p.domestic + '%'], ['國外', p => `<b>${p.overseas}%</b>`], ['依等級加碼', p => p.tier_bonus ? Object.entries(p.tier_bonus).map(([k, v]) => `<span class="tag g">${k} +${v.add}%</span>`).join(' ') : '<span class="mut">—</span>'], ['年費', p => (p.fee ? nt(p.fee) + '・' : '') + esc(p.fee_note || '')], ['貴賓室', p => p.lounge ? p.lounge + ' 次' : '—'], ['機場接送', p => p.pickup ? '<span class="tag ok">有</span>' : '—'], ['狀態', p => stTag(p.status)]],
+    blank: {name: '', short: '', reward: '', fee: 0, fee_note: '', domestic: 1, overseas: 1, online: 1, cap: 0, pickup: '', lounge: 0, installment_rate: 9, status: '草稿', source: ''}, wide: true,
     note: '數字依永豐銀行公開資訊整理（2026/11/27 查核），完整條款在「知識庫」的對應筆記。改回饋率、年費屬中風險，主管核准後才生效。'}),
   campaigns: () => collPage({coll: 'campaigns', needs: ['products'], title: '活動', desc: '活動的效期、回饋與登錄條件；到期後 Agent 自動不再引用', del: true,
     cols: [['活動', k => `<b>${esc(k.name)}</b>`], ['適用卡', k => esc(byId('products', k.card)?.short || k.card)], ['回饋', k => '最高 ' + k.rate + '%'], ['條件', k => k.need_register ? '需' + esc(k.todo || '登錄') : '不需登錄'], ['效期', k => `<span class="mut">${mdd(k.start)}–${mdd(k.end)}</span>${k.end < S.boot.business.today ? ' <span class="tag bad">已到期</span>' : ''}`], ['狀態', k => stTag(k.status)]],

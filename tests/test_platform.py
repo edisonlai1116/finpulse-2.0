@@ -330,3 +330,33 @@ class ApiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AirportPickupTest(unittest.TestCase):
+    """機場接送要三份資料：商品（哪些卡有、怎麼取得）、客戶（持哪張卡、權益系統今年剩幾次）、推薦（沒有就推能取得的卡）。"""
+
+    def setUp(self):
+        self.s = server.make_store(":memory:", reset=True)
+
+    def ask(self, cid, q="有機場接送嗎"):
+        r = runtime.turn(self.s, cid, q, channel="cust")
+        return " ".join(b["text"] for b in r["reply"]["blocks"]), r["reply"].get("proactive") or {}, r
+
+    def test_three_answers(self):
+        t, pro, r = self.ask("C002")
+        self.assertIn("2 次", t)
+        self.assertEqual(r["trace"]["route"]["skills"][0]["id"], "pickup")
+        self.assertIn("權益系統", [a["source"] for a in r["trace"]["accesses"]])
+        t, pro, _ = self.ask("C001")
+        self.assertIn("目前沒有可用的機場接送次數", t)
+        self.assertEqual(pro.get("offer_id"), "O10")  # 沒有次數 → 推能單趟取得接送的卡
+        a = dict(self.s.snapshot()["products"]["A"], pickup="")  # 假設 DAWHO 卡沒有這項權益：C003 只持 DAWHO 卡
+        self.s.put("products", "A", a, "test")
+        t, pro, _ = self.ask("C003")
+        self.assertIn("沒有機場接送服務", t)
+        self.assertEqual(pro.get("offer_id"), "O10")
+
+    def test_lounge_unchanged(self):
+        t, _, r = self.ask("C001", "機場貴賓室怎麼用？")
+        self.assertIn("機場貴賓室", t)
+        self.assertEqual(r["trace"]["route"]["skills"][0]["id"], "benefit")

@@ -167,9 +167,19 @@ def fee_status(ctx):
 
 
 @tool("benefit_status")
-def benefit_status(ctx):
+def benefit_status(ctx, kind="lounge"):
+    """權益：先看持有的卡在商品資料庫有沒有這項權益，再向權益系統查今年剩幾次。
+    kind＝lounge（機場貴賓室，商品欄位是每年次數）或 pickup（機場接送，商品欄位是取得方式；次數由權益系統依資格算好）。"""
     cards = ctx.bank.cards(ctx.cid)
-    prods = [ctx.cfg["products"][k["id"]] for k in cards]
+    prods = [ctx.cfg["products"][k["id"]] for k in cards if k["id"] in ctx.cfg["products"]]
+    if kind == "pickup":
+        ctx.access("商品資料庫", "機場接送權益", "、".join(f"{_nm(ctx, p['id'])} {'有（依資格）' if p.get('pickup') else '無'}" for p in prods) or "沒有持卡")
+        has = next((p for p in prods if p.get("pickup")), None)
+        if not has:
+            return {"has": False, "left": 0}
+        left = ctx.bank.benefits(ctx.cid).get("pickup", 0)
+        ctx.access("權益系統", "機場接送剩餘次數", f"今年剩 {left} 次")
+        return {"has": True, "card": has["id"], "left": left, "how": has["pickup"]}
     ctx.access("商品資料庫", "機場貴賓室權益", "、".join(f"{_nm(ctx, p['id'])} {p.get('lounge', 0)} 次／年" for p in prods))
     has = next((p for p in prods if p.get("lounge", 0) > 0), None)
     if not has:
