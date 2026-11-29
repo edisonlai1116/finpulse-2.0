@@ -53,6 +53,21 @@ class DiagnoseTest(unittest.TestCase):
         self.assertEqual(ev[0]["diagnosis"]["kind"], "一般知識")
         self.assertIn("診斷", [t["step"] for t in ev[0]["trail"]])
 
+    def test_answerable_and_test_suggestion(self):
+        self.assertTrue(diagnose.answerable(self.cfg, "我的卡有機場接送嗎"))
+        self.assertFalse(diagnose.answerable(self.cfg, "房貸利率現在多少"))
+        d = diagnose.diagnose(self.cfg, "我的卡有機場接送嗎")
+        self.assertEqual((d["test"]["expect_skills"], d["answerable"], d["in_tests"]), (["pickup"], True, False))
+        self.assertTrue(diagnose.diagnose(self.cfg, "有機場接送嗎")["in_tests"])  # 題庫 k26 已有
+
+    def test_fixed_gaps_close_themselves(self):
+        from fp.store import now
+        self.s.x("INSERT INTO kb_gaps VALUES(?,?,?,?,?,?,?)", ("我的卡有機場接送嗎", "林先生", "cust", "", 3, now(), "待處理"))
+        self.s.x("INSERT INTO kb_gaps VALUES(?,?,?,?,?,?,?)", ("房貸利率現在多少", "林先生", "cust", "", 1, now(), "待處理"))
+        learn.run(self.s, use_model=False)
+        st = {r["question"]: r["status"] for r in self.s.q("SELECT question, status FROM kb_gaps")}
+        self.assertEqual(st, {"我的卡有機場接送嗎": "已補充", "房貸利率現在多少": "待處理"})
+
 
 if __name__ == "__main__":
     unittest.main()

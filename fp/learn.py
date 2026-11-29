@@ -419,6 +419,10 @@ def _run(store, by, use_model):
 
     # 2. 知識：客戶問了、知識庫沒有的問題。把相近的問法併成一件，建議開一篇草稿（內容由業務補）
     cfg = store.snapshot()
+    for g in store.q("SELECT question FROM kb_gaps WHERE status='待處理'"):  # 已經補好（有情境接手或知識庫查得到）的缺口自動結案
+        if diagnose.answerable(cfg, g["question"]):
+            store.x("UPDATE kb_gaps SET status='已補充' WHERE question=?", (g["question"],))
+            out["resolved"] = out.get("resolved", 0) + 1
     gaps = store.q("SELECT * FROM kb_gaps WHERE status='待處理' ORDER BY count DESC, at DESC LIMIT 80")
     clusters, core = _clusters(cfg, gaps)
     for c in clusters:

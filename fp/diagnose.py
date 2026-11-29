@@ -48,6 +48,17 @@ def topic_of(cfg, q, U):
     return (rest[0] if rest else q.strip("？?。！! ")[:10]), None, rest
 
 
+def answerable(cfg, q, U=None):
+    """現在答不答得出來：有情境接手（不是退回知識問答），或知識庫查得到有把握的段落。"""
+    U = U or semantic.understand(cfg, q)
+    if any(set(U["ids"]) & set(s.get("triggers", [])) for s in cfg.get("skills", {}).values() if not s.get("fallback")):
+        return True
+    try:
+        return bool(knowledge.search(cfg, q, U).get("found"))
+    except Exception:
+        return False
+
+
 def diagnose(cfg, q, customer=None):
     U = semantic.understand(cfg, q)
     topic, intent, rest = topic_of(cfg, q, U)
@@ -142,5 +153,7 @@ def diagnose(cfg, q, customer=None):
         summary = f"這題因人而異：要知道哪些卡有「{topic}」、這位客戶有沒有，只寫知識筆記答不出來。需要補 {len(todo)} 個環節。"
     else:
         summary = f"這題是一般知識：主要補知識庫" + ("，以及每張卡不同的商品欄位" if steps["product"][0] in ("need", "check") else "") + f"。需要補 {len(todo)} 個環節。"
-    return {"question": q, "topic": topic, "kind": kind, "summary": summary, "steps": out,
+    test = {"expect_skills": [skills[0]["id"]] if skills else ["kb"], "customer": customer or "C001"}
+    return {"question": q, "topic": topic, "kind": kind, "summary": summary, "steps": out, "answerable": answerable(cfg, q, U), "test": test,
+            "in_tests": any(q in t.get("turns", []) for t in cfg.get("tests", {}).values()),
             "asks": [s["ask"] for s in todo if s["ask"]], "notes": [{"id": n["id"], "title": n["title"]} for n in notes[:5]]}

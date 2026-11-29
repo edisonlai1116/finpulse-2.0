@@ -220,6 +220,16 @@ async def main():
             assert await pg.locator("#main h1").count() == 1, page
             assert "note r" not in await pg.inner_html("#main"), f"{page} 顯示錯誤"
             await shot(page)
+        await open_("kb")  # 答不出來 → 怎麼補 → 加進題庫
+        await pg.evaluate("A.kbDiag('有道路救援嗎')")
+        await pg.wait_for_selector("#dg_x")
+        assert "因人而異" in await pg.inner_text("#drawer") and "現在答得出來" in await pg.inner_text("#drawer")
+        await pg.fill("#dg_x", "道路救援")
+        await pg.click("#drawer button:has-text('加進題庫')")
+        await settle()
+        assert "已在題庫" in await pg.inner_text("#drawer"), await pg.inner_text("#drawer")
+        await shot("kb_diagnose")
+        await pg.click("#drawer >> text=關閉")
         await open_("sem")
         await pg.evaluate("A.tabs('sem','o')")
         await settle()

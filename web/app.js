@@ -1221,13 +1221,24 @@ const A = {
     $('kbr').innerHTML = r.found ? `<div class="stp hi"><div class="sh"><i>✓</i>會引用《${esc(r.top.title)}》〈${esc(r.top.heading)}〉<span class="md">${esc(r.top.level)}・${r.via === 'vector' ? '只靠語意相似 ' + r.vscore + '（對話時要模型確認才會用）' : r.via === 'both' ? '關鍵字與語意都指向這段' : '相符度 ' + r.top.score}</span></div><div class="sb" style="white-space:pre-line">${esc(r.top.answer)}</div></div>${r.also.length ? `<div class="mut sm">其他相關：${r.also.map(a => '《' + esc(a.title) + '》〈' + esc(a.heading) + '〉').join('、')}</div>` : ''}`
       : `<div class="note r">知識庫沒有夠相關的內容，Agent 會回答「沒有把握」並記成知識缺口。${r.nearest ? '最接近的是《' + esc(r.nearest.title) + '》〈' + esc(r.nearest.heading) + '〉，但涵蓋不足。' : ''}可以補一篇筆記，或在相關筆記加上別名、小標。</div>`;
     if (r.vector) $('kbr').innerHTML += `<div class="mut sm">語意檢索最接近：${r.vector.hits.map(h => '《' + esc(h.title) + '》〈' + esc(h.heading) + '〉 ' + h.score).join('、')}（門檻 ${r.vector.min}）</div>`; }); },
-  async kbDiag(q) { await guard(async () => { const d = await api('GET', '/api/kb/diagnose?q=' + encodeURIComponent(q)); S.tab.diag = d;
+  async kbDiag(q) { await guard(async () => { await need('mock_customers', 'skills'); const d = await api('GET', '/api/kb/diagnose?q=' + encodeURIComponent(q)); S.tab.diag = d;
     const tag = {ok: 'ok', need: 'bad', check: 'g', skip: ''};
     drawer(closeBtn('答不出來：要補哪裡') + `<div class="card dt"><div class="kv2"><b class="navy">「${esc(d.question)}」</b><span class="tag ${d.kind === '因人而異' ? 'g' : 'b'}">${esc(d.kind)}</span><span class="mut sm">主題：${esc(d.topic)}</span></div><div style="margin-top:6px">${esc(d.summary)}</div></div>
       <div class="dgl">${d.steps.map((x, i) => `<div class="dgi ${x.state}"><div class="dgh"><span class="tag ${tag[x.state]}">${x.state_name}</span><b>${i + 1}. ${esc(x.what)}</b><span class="mut sm">${esc(x.where)}・${esc(x.who)}</span>${x.state === 'need' || x.state === 'check' ? `<button class="b l s" onclick="A.open('${x.page}')">前往 ›</button>` : ''}</div><div class="sm"><span class="mut">現在：</span>${esc(x.have)}</div>${x.todo ? `<div class="sm"><span class="mut">建議：</span>${esc(x.todo)}</div>` : ''}</div>`).join('')}</div>
       ${d.asks.length ? `<div class="card dt"><div class="h2">要請業務確認的事<small>可以直接複製轉給負責單位</small><span class="r"><button class="b l s" onclick="A.kbDiagCopy()">複製清單</button></span></div>${d.asks.map((a, i) => `<div class="sgv">${i + 1}. ${esc(a)}</div>`).join('')}</div>` : ''}
       ${d.notes.length ? `<div class="card dt"><div class="h2">知識庫裡提到「${esc(d.topic)}」的筆記</div><div class="syn">${d.notes.map(n => `<span class="tag b" style="cursor:pointer" onclick="$('drawer').classList.remove('on');A.sel('notes','${n.id}')">${esc(n.title)}</span>`).join('')}</div></div>` : ''}
+      <div class="card dt"><div class="h2">補完之後：加進題庫<small>之後每次評測都會檢查這題，改壞了馬上知道</small></div>${d.in_tests ? '<div class="sgv"><span class="tag ok">已在題庫</span> 到「評測題庫」執行評測就會檢查。</div>' : `
+        <div class="sgv">${d.answerable ? '<span class="tag ok">現在答得出來</span> 確認答案正確後加進題庫。' : '<span class="tag g">現在還答不出來</span> 可以先加進題庫，補完前評測會顯示不通過，提醒還沒做完。'}</div>
+        <div class="fr"><label>用哪位客戶問</label><div><select id="dg_c">${(D.mock_customers || []).map(c => `<option value="${c.id}"${c.id === d.test.customer ? ' selected' : ''}>${esc(c.name)}（${c.id}）</option>`).join('')}</select></div></div>
+        <div class="fr"><label>應由哪個情境回答</label><div><select id="dg_s">${(D.skills || []).map(k => `<option value="${k.id}"${k.id === d.test.expect_skills[0] ? ' selected' : ''}>${esc(k.name)}</option>`).join('')}</select></div></div>
+        <div class="fr"><label>答案一定要出現的字</label><div><input type="text" id="dg_x" placeholder="例如 0800-825-588、2 次；多個用頓號隔開"></div></div>
+        <div class="syn"><button class="b" onclick="A.kbDiagTest()">加進題庫</button></div>`}</div>
       <div class="note">判斷方式：問題裡有「我、剩、還有幾次」或「有…嗎」而沒有點名卡片，算因人而異——只寫知識筆記答不出來，要有商品欄位、客戶資料與情境。補完後把這題加進題庫，下次評測就會檢查。</div>`); }); },
+  async kbDiagTest() { await guard(async () => { const d = S.tab.diag, x = split($('dg_x').value);
+    if (!x.length) throw new Error('請填答案一定要出現的字，評測才知道怎樣算答對');
+    const id = 'g' + Date.now().toString(36).slice(-6);
+    const r = await api('PUT', '/api/cfg/tests/' + id, {body: {id, customer: $('dg_c').value, turns: [d.question], expect_skills: [$('dg_s').value], expect_contains: x, expect_not: [], source: '知識缺口補完：' + d.topic, channel: 'cust'}, note: '從「怎麼補」加入'});
+    toast(r.status === '已生效' ? '✓ 已加進題庫；到「評測題庫」執行評測就會檢查' : '✓ 已送出覆核，核准後加進題庫'); await A.kbDiag(d.question); }); },
   kbDiagCopy() { const d = S.tab.diag; if (!d) return; const t = `「${d.question}」答不出來，需要確認：\n` + d.asks.map((a, i) => `${i + 1}. ${a}`).join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('✓ 已複製'), () => toast('無法自動複製，請手動選取', 'w')); },
   kbNew(q) { S.tab.kbnew = q; delete S.tab.kbimport; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
