@@ -9,7 +9,7 @@
 import datetime
 import json
 
-from . import expr, reco
+from . import expr, reco, rollout
 from .connectors import MockBank
 from .store import now
 
@@ -65,6 +65,7 @@ def _sent(store, cid, since, rule_id=None):
 
 def fire(store, cfg, cid, event, simulated=True):
     """一個事件進來：逐條規則判斷，回傳每條規則的決定（送出／擋下／不適用）與原因。"""
+    cfg, arms = rollout.apply(cfg, cid)  # 推播文案也可以灰度：這位客戶分到新版就用新版文案
     st = settings(cfg)
     bank = MockBank(cfg)
     f = reco.features(cfg, bank, cid)
@@ -120,6 +121,8 @@ def fire(store, cfg, cid, event, simulated=True):
         nid = store.x("INSERT INTO nudges_sent(at,customer_id,rule_id,event,status,reason,text,ask,cta,simulated) VALUES(?,?,?,?,?,?,?,?,?,?)",
                       (now_s, cid, r["id"], json.dumps(event, ensure_ascii=False), "已送出", "", text, ask, r.get("cta", "看看怎麼辦"), int(simulated)))
         sent_one = True
+        if arms:
+            rollout.log(store, cfg, cid, "nudges", r["id"], "shown", simulated=simulated)
         out.append({"rule": r["id"], "name": r["name"], "status": "已送出", "reason": "", "checks": trail, "id": nid, "text": text, "ask": ask, "cta": r.get("cta", "")})
     if not rules:
         out.append({"rule": "", "name": "", "status": "不適用", "reason": "沒有規則監聽這個事件", "checks": []})
@@ -139,6 +142,7 @@ def open_(store, nid, cid=None):
         return None
     if r[0]["status"] == "已送出":
         store.x("UPDATE nudges_sent SET status='已點開', opened_at=? WHERE id=?", (now(), nid))
+        rollout.log(store, store.snapshot(), r[0]["customer_id"], "nudges", r[0]["rule_id"], "click", simulated=r[0]["simulated"])
     return dict(r[0], status="已點開")
 
 

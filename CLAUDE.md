@@ -48,6 +48,7 @@
 - 合規對照（`fp/compliance.py`）：「現況舉證」一定要從系統即時算，不能寫死；還有缺口的項目不能標「已具備」（程式會自動降成「部分具備」）；做不到的照實寫在缺口欄。新增 Agent 能力（寫入類工具、排程、新通路）時要回來檢查分級是否還正確。
 - 測試工具的頁面用 `bypass_csp=True`（等待函式需要 eval）；內容安全政策由 `tests/e2e.py` 最後一段用沒有繞過的頁面檢查。新增頁面若被政策擋下，那一段會失敗。
 - 對外 API（`fp/apigw.py`，路徑 `/v1`）是對外承諾：回應格式只能加欄位，不能改名或拿掉；不相容的變動要出 `/v2`。內部欄位（trace、spans、成本、規則代號）不能外流，新增欄位要同步改 `openapi()`。`/v1` 不看 Cookie 與 `X-User`，只驗金鑰；金鑰與密碼一樣只存雜湊、不進稽核內容。
+- 灰度發布（`fp/rollout.py`，設定集合 rollouts）：分組只由「灰度代號＋客戶編號」雜湊決定，不要改成亂數或依序；只能換對客文字（`TARGETS` 列的欄位），條件與規則不在灰度範圍；只有實際流量（`runtime.turn` 沒有傳入 cfg）才分組，評測、紅隊、學習驗證照原版跑。退回是低風險立即生效，全量由 `governance._apply` 寫回原設定。樣本不足或含模擬流量不能顯示成「新版較好」的成果。rollouts 是各環境自己的，不加進 `migrate.COLLS`。新增可灰度的設定種類時，記得在執行期套用（`rollout.apply`）並記曝光與點擊。
 - 成效報告（`fp/report.py`）：樣本不足或含模擬流量時不能顯示成「達標」的成果；新增指標要同時決定「多少樣本才判定」。門檻放 `settings/poc`，不要寫死在畫面。
 - 環境搬遷（`fp/migrate.py`）：新增設定集合時要決定它算「業務設定」（加進 `COLLS`）還是「各環境自己的」（不搬）；憑證類永遠不搬。搬遷只能整包套用或整包不動。
 - 分流：`front_only` 角色（試用同仁）能呼叫的 API 列在 `server.py` 的 `FRONT_API`，其餘入口統一拒絕。對話體驗要用到新的 API 時記得加進去；給試用同仁的回應不能帶執行軌跡與內部欄位。
@@ -71,7 +72,7 @@ python -m unittest discover -s tests
 FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
-python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十一段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
+python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十二段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。

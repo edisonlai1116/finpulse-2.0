@@ -56,6 +56,8 @@ def risk_of(cfg, coll, before, after):
         risk = "低"
     if coll == "settings" and doc.get("id") in ("governance", "security"):
         risk = "高"
+    if coll == "rollouts" and after and after.get("status") == "已退回" and (before or {}).get("status") == "灰度中":
+        risk = "低"  # 退回是「止血」：讓所有客戶回到核准過的原版，立即生效、不必等覆核（仍留稽核）
     if coll == "users":  # 只能用對話體驗的試用帳號，新增、停用不必覆核；一旦牽涉到其他角色（含把試用帳號升級）仍是高風險
         fo = lambda d: d is None or bool(cfg["roles"].get(d.get("role"), {}).get("front_only"))
         if fo(before) and fo(after):
@@ -215,6 +217,12 @@ def validate(cfg, coll, body):
             _need(body, "name", "kind", "synonyms")
         elif coll == "tests":
             _need(body, "customer", "turns")
+        elif coll == "rollouts":
+            from . import rollout as _ro
+            bad = _ro.check(cfg, body)
+            if bad:
+                raise Invalid(bad)
+            validate(cfg, body["coll"], _ro.merged(cfg, body))  # 新版內容要過原本那種設定的檢查（禁用詞、樣板寫法）
         elif coll == "nudges":
             from . import proactive as _pa, reco as _rc  # 函式內匯入要換名字，否則會遮住模組層級的 reco
             _need(body, "name", "event", "copy")
@@ -241,7 +249,30 @@ def _short(v):
     return s if len(s) <= 46 else s[:44] + "…"
 
 
+def _describe_rollout(cfg, before, after):
+    from . import rollout as _ro
+    r = after or before
+    tgt = (cfg.get(r["coll"]) or {}).get(r["target"]) or {}
+    what = f"{_ro.TARGETS.get(r['coll'], {}).get('name', r['coll'])}「{tgt.get('name', r['target'])}」"
+    if after is None:
+        return f"刪除灰度發布「{r['name']}」", what
+    if before is None:
+        new = "；".join(f"{k}：{_short(v)}" for k, v in (after.get("patch") or {}).items())
+        return f"新增灰度發布「{after['name']}」", f"{what}的新版先給 {after['percent']}% 客戶（依客戶編號固定分組）；新版 {new}"
+    if before.get("status") != after.get("status"):
+        act = {"已全量": "全量", "已退回": "退回"}.get(after["status"], after["status"])
+        why = {"已全量": "新版內容套用給所有客戶；原本的內容留在版本紀錄，可以復原", "已退回": "所有客戶回到原版，立即生效"}.get(after["status"], "")
+        return f"灰度「{after['name']}」{act}", f"{what}：{why}"
+    if before.get("percent") != after.get("percent"):
+        return f"灰度「{after['name']}」調整比例", f"{what}：新版 {before.get('percent')}% → {after['percent']}%（原本在新版的客戶不會換回原版）"
+    return None
+
+
 def describe(cfg, coll, before, after):
+    if coll == "rollouts":
+        d = _describe_rollout(cfg, before, after)
+        if d:
+            return d
     pname = cfg["policies"][coll]["name"]
     name = (after or before or {}).get("name") or (after or before or {}).get("title") or (after or before or {}).get("id")
     if before is None:
@@ -296,6 +327,12 @@ def submit(store, user, coll, doc_id, body, op="update", note=""):
 
 
 def _apply(store, user, coll, doc_id, after, note):
+    if coll == "rollouts" and after and after.get("status") == "已全量" and (store.snapshot().get("rollouts", {}).get(doc_id) or {}).get("status") != "已全量":
+        from . import rollout as _ro  # 全量：同一張變更單把新版內容寫回原本的設定，之後所有客戶都看到新版
+        doc = _ro.merged(store.snapshot(), after)
+        if doc is not None:
+            store.put(after["coll"], after["target"], doc, user["name"], f"灰度「{after['name']}」全量（{note}）")
+            store.audit(user, "灰度全量", f"{_ro.TARGETS[after['coll']]['name']}「{doc.get('name', after['target'])}」", f"新版內容套用給所有客戶：{after['name']}")
     if after is None:
         store.delete(coll, doc_id)
     else:

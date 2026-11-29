@@ -11,7 +11,7 @@ import re
 import time
 import uuid
 
-from . import vectors, expr, guards, knowledge, llm, reco, semantic, tools
+from . import vectors, expr, guards, knowledge, llm, reco, rollout as ab_rollout, semantic, tools
 from .connectors import MockBank
 from .store import now
 
@@ -144,9 +144,13 @@ def smalltalk(cfg, text):
     return reply if not rest else None
 
 
-def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=()):
+def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None):
     t0 = time.perf_counter()
+    live_cfg = cfg is None
     cfg = cfg or store.snapshot()
+    arms = {}
+    if live_cfg if rollout is None else rollout:  # 灰度發布：實際流量才分組；評測、紅隊、學習驗證傳入的設定副本照原版跑
+        cfg, arms = ab_rollout.apply(cfg, cid)
     bank = MockBank(cfg)
     customer = bank.customer(cid)
     spans = []
@@ -394,6 +398,10 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                         "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", ""), "courtesy": bool(courtesy), "human": bool(human)},
                  accesses=ctx.accesses, calcs=out["calcs"], guards=out["guards"], usage=usage, unknown=unknown)
     trace["reco"]["picked"] = proactive and {"offer": proactive["offer"], "rule": proactive["rule"], "why": proactive["why"]}
+    if arms:  # 這位客戶在哪幾項灰度裡分到哪一組；只列和這一則回覆有關的
+        rs = cfg.get("rollouts") or {}
+        trace["rollout"] = [{"id": k, "name": rs[k]["name"], "arm": ab_rollout.ARMS[v], "percent": rs[k]["percent"], "target": rs[k]["target"]}
+                            for k, v in arms.items() if rs[k]["coll"] == "offers" and proactive and rs[k]["target"] == proactive["offer_id"]]
     reasons = []
     if out["guards"] and (bad or blocked or pii or fr):
         reasons.append("護欄觸發")
@@ -413,11 +421,11 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     if log:
         rate = cfg["settings"]["governance"].get("review_sample_rate", 0)
         conv_id = store.x(
-            "INSERT INTO conversations(session_id,at,channel,customer_id,text,reply,agents,skills,ok,risk,handoff,latency_ms,tokens,cost,guards,review_reason,review_status,simulated)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO conversations(session_id,at,channel,customer_id,text,reply,agents,skills,ok,risk,handoff,latency_ms,tokens,cost,guards,review_reason,review_status,simulated,ab)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (session_id, now(), channel, cid, safe_text, json.dumps(reply, ensure_ascii=False), "、".join(agents_run), "、".join(skills_run),
              int(ok), risk, int(handoff), usage["latency_ms"], usage["tokens"], usage["cost"], json.dumps(out["guards"], ensure_ascii=False),
-             "、".join(reasons), "", int(simulated)))
+             "、".join(reasons), "", int(simulated), ab_rollout.tag(arms)))
         if not reasons and rate and conv_id % max(1, round(1 / rate)) == 0:
             reasons.append("隨機抽檢")
         if reasons:
@@ -426,6 +434,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         store.x("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)", (session_id, cid, channel, json.dumps(session, ensure_ascii=False), now()))
         if proactive:
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "reco_shown", json.dumps({"offer": proactive["offer"], "rule": proactive["rule"]}, ensure_ascii=False)))
+            if arms:
+                ab_rollout.log(store, cfg, cid, "offers", proactive["offer_id"], "shown", conv_id, simulated)
         if kb_gap is not None and not simulated:
             near = f"《{kb_gap['title']}》〈{kb_gap['heading']}〉" if kb_gap else ""
             if store.q("SELECT 1 FROM kb_gaps WHERE question=?", (safe_text,)):
@@ -443,12 +453,20 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                      "tokens": usage["tokens"], "latency_ms": usage["latency_ms"], "cost": usage["cost"]}}
 
 
-def home(store, cid, channel="cust", cfg=None):
-    """首頁的個人化推薦（還沒開口問之前）。"""
-    cfg = cfg or store.snapshot()
+def home(store, cid, channel="cust", cfg=None, log=False):
+    """首頁的個人化推薦（還沒開口問之前）。log=True 是客戶真的打開首頁：有灰度在跑的推薦要記一次曝光。"""
+    cfg, arms = ab_rollout.apply(cfg or store.snapshot(), cid)
     bank = MockBank(cfg)
     rec = reco.recommend(cfg, bank, cid, {}, ())
-    return {"top": rec["list"][0] if rec["list"] else None, "features": rec["features"]}
+    top = rec["list"][0] if rec["list"] else None
+    if top and arms:
+        rs = cfg["rollouts"]
+        mine = [k for k in arms if rs[k]["coll"] == "offers" and rs[k]["target"] == top["offer_id"]]
+        if mine:
+            top = dict(top, rollout={"name": rs[mine[0]]["name"], "arm": ab_rollout.ARMS[arms[mine[0]]], "percent": rs[mine[0]]["percent"]})
+            if log:
+                ab_rollout.log(store, cfg, cid, "offers", top["offer_id"], "shown")
+    return {"top": top, "features": rec["features"]}
 
 
 def reply_text(res):

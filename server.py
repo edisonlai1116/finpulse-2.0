@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, compliance, diagnose, redteam, live, proactive, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, compliance, diagnose, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -489,13 +489,22 @@ def chat(req):
 
 @route("GET", "/api/home")
 def home(req):
-    return runtime.home(STORE, req.query["customer"], req.query.get("channel", "cust"))
+    chan = req.query.get("channel", "cust")
+    return runtime.home(STORE, req.query["customer"], chan, log=chan == "cust")  # 客戶 App 首頁打開才算一次曝光（行員助理看到的不算）
 
 
 @route("POST", "/api/events")
 def events(req):
     b = req.body
     STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), b.get("conv_id"), b["type"], json.dumps(b.get("data") or {}, ensure_ascii=False)))
+    d = b.get("data") or {}
+    if b["type"] == "cta_click" and d.get("offer"):  # 推薦被點了：有灰度在跑的話，記在客戶分到的那一組
+        cfg = STORE.snapshot()
+        oid = rollout.offer_id(cfg, d["offer"])
+        conv = STORE.q("SELECT customer_id, simulated FROM conversations WHERE id=?", (b["conv_id"],)) if b.get("conv_id") else []
+        cid = conv[0]["customer_id"] if conv else str(d.get("customer") or "")
+        if oid and cid:
+            rollout.log(STORE, cfg, cid, "offers", oid, "click", b.get("conv_id"), conv[0]["simulated"] if conv else False)
     if b["type"] == "feedback" and (b.get("data") or {}).get("value") == "down" and b.get("conv_id"):
         STORE.x("UPDATE conversations SET review_status='待審', review_reason=CASE WHEN review_reason='' THEN '客戶按不滿意' ELSE review_reason||'、客戶按不滿意' END WHERE id=? AND review_status IN ('','待審')", (b["conv_id"],))
     return {"ok": True}
@@ -1058,6 +1067,24 @@ def nudges_reset(req):
     STORE.x("DELETE FROM nudges_sent WHERE customer_id=? AND simulated=1", (cid,))  # 只清模擬事件產生的紀錄，讓示範可以重來
     STORE.audit(req.user, "清除示範提醒紀錄", cid, f"{n} 則")
     return {"cleared": n}
+
+
+@route("GET", "/api/rollouts")
+def rollouts_list(req):
+    return rollout.overview(STORE, STORE.snapshot())
+
+
+@route("POST", "/api/rollouts/([A-Za-z0-9_\\-]+)/simulate")
+def rollouts_simulate(req, rid):
+    """示範：模擬一批會看到這則內容的客戶來訪，讓灰度的比較有數字可看。兩組點擊機率相同，資料標為模擬。"""
+    demo_only("模擬灰度流量")
+    cfg = STORE.snapshot()
+    r = (cfg.get("rollouts") or {}).get(rid)
+    if not r or r.get("status") != "灰度中":
+        raise Http(400, "只有灰度中的項目可以模擬流量")
+    out = rollout.simulate(STORE, cfg, r, n=max(50, min(5000, int(req.body.get("n", 3000)))))
+    STORE.audit(req.user, "模擬灰度流量", r["name"], f"{out['visitors']} 位客戶來訪、{out['chats']} 則對話")
+    return out
 
 
 @route("GET", "/api/nudge-stats")

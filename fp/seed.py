@@ -32,7 +32,9 @@ SETTINGS = [
     {"id": "actions", "items": {"幫我改成電子帳單": {"tool": "set_ebill", "confirm": "要幫您把{card}的帳單改成電子帳單嗎？改了之後不再寄紙本帳單，每期帳單會寄到您的 Email 與 App。",
                                                      "done": "好了，{card}的帳單已經改成電子帳單，下一期開始生效。", "undo": "之後想改回紙本，可以在 App「帳單設定」隨時調整。"}}},
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
-    {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30}},
+    {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30, "fcr": 80},
+     # 灰度發布：每組至少多少位客戶看過才比較效果、至少多少則對話才判斷服務有沒有變差
+     "ab": {"min_per_arm": 100, "conv_min_per_arm": 30}},
     # 登入與密碼政策（帳號密碼模式才用得到）；改這份屬高風險，只有系統管理員能送、風控法遵核准
     {"id": "security", "min_len": 12, "classes": 3, "history": 5, "max_age_days": 90, "lock_after": 5, "lock_minutes": 15, "idle_minutes": 15, "session_hours": 8},
     # AI 學習：enabled 開關；min_count 出現幾次才成為建議；auto_apply＋auto_min_count 自動套用的條件；review_cap 每週最多請人審幾件；every_n 每幾則對話學一輪
@@ -530,6 +532,7 @@ POLICIES = [
     {"id": "offers", "name": "推薦內容與文案", "risk": "中", "editors": ["pm"]},
     {"id": "rules", "name": "推薦規則", "risk": "中", "editors": ["pm", "data"]},
     {"id": "nudges", "name": "主動提醒規則", "risk": "中", "editors": ["pm", "data"]},
+    {"id": "rollouts", "name": "灰度發布", "risk": "中", "editors": ["pm", "data"]},
     {"id": "skills", "name": "情境", "risk": "中", "editors": ["pm", "data"]},
     {"id": "agents", "name": "Agent", "risk": "中", "editors": ["data"]},
     {"id": "channels", "name": "通路", "risk": "中", "editors": ["data"]},

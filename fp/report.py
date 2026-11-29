@@ -12,8 +12,11 @@ from .store import now
 MIN_SAMPLE = 30
 TARGETS = [  # 代號、名稱、方向、預設門檻、單位
     ("answer_rate", "回答率", ">=", 80, "%"), ("handoff_rate", "轉真人率", "<=", 20, "%"), ("satisfaction", "滿意度（按讚占比）", ">=", 80, "%"),
-    ("eval_pass", "題庫通過率", ">=", 85, "%"), ("p95_latency_ms", "回覆時間（95% 的對話在這之內）", "<=", 5000, "毫秒"), ("review_backlog", "待審回覆", "<=", 30, "則"),
+    ("fcr", "線上一次解決率", ">=", 80, "%"), ("eval_pass", "題庫通過率", ">=", 85, "%"), ("p95_latency_ms", "回覆時間（95% 的對話在這之內）", "<=", 5000, "毫秒"), ("review_backlog", "待審回覆", "<=", 30, "則"),
 ]
+# 線上一次解決率：一段對話（同一個工作階段）裡每一則都答得出來、沒有轉真人、沒有被按 👎，就算在線上一次解決。
+# 同業參考：星展台灣 i 客服導入生成式 AI 後約八成需求線上解決（星展銀行新聞稿 2026/9/22）。
+FCR_PEER = {"value": 80, "text": "同業參考：星展台灣 i 客服約八成需求線上解決", "source": "https://www.dbs.com/newsroom/20260922_TW_DBS_digibot_customer_experience"}
 SCOPES = {"all": "全部對話", "real": "只看實際對話", "sim": "只看模擬流量"}
 
 
@@ -28,6 +31,8 @@ def check_targets(doc):
         return "缺少 targets"
     for k, name, _, _, unit in TARGETS:
         v = t.get(k)
+        if v is None and k == "fcr":  # 舊版設定沒有這一項：沿用預設門檻
+            continue
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or (unit == "%" and v > 100):
             return f"「{name}」要是合理的數字"
     return None
@@ -35,12 +40,13 @@ def check_targets(doc):
 
 def build(store, cfg, scope="all"):
     scope = scope if scope in SCOPES else "all"
-    conv = store.q("SELECT id,at,channel,skills,ok,handoff,latency_ms,tokens,cost,guards,simulated,review_status FROM conversations ORDER BY id")
+    conv = store.q("SELECT id,session_id,at,channel,skills,ok,handoff,latency_ms,tokens,cost,guards,simulated,review_status FROM conversations ORDER BY id")
     sim_n = sum(c["simulated"] for c in conv)
     rows = [c for c in conv if scope == "all" or (scope == "sim") == bool(c["simulated"])]
     n, ids = len(rows), {c["id"] for c in rows}
     pct = lambda k, d=None: round(k / (n if d is None else d) * 100, 1) if (n if d is None else d) else 0
     up = down = shown = clicked = 0
+    downs = set()
     for e in store.q("SELECT conv_id,type,data FROM events"):
         if e["conv_id"] not in ids:
             continue
@@ -48,6 +54,8 @@ def build(store, cfg, scope="all"):
         if e["type"] == "feedback":
             up += d.get("value") == "up"
             down += d.get("value") == "down"
+            if d.get("value") == "down":
+                downs.add(e["conv_id"])
         elif e["type"] == "reco_shown":
             shown += 1
         elif e["type"] == "cta_click" and d.get("offer"):
@@ -68,21 +76,30 @@ def build(store, cfg, scope="all"):
             k["ok"] += c["ok"]
         by_day[c["at"][:10]] = by_day.get(c["at"][:10], 0) + 1
     cost = round(sum(c["cost"] for c in rows), 2)
+    sess = {}
+    for c in rows:
+        sess[c["session_id"]] = sess.get(c["session_id"], True) and bool(c["ok"]) and not c["handoff"] and c["id"] not in downs
+    n_sess = len(sess)
     val = {"answer_rate": pct(sum(c["ok"] for c in rows)), "handoff_rate": pct(sum(c["handoff"] for c in rows)),
            "satisfaction": pct(up, up + down) if up + down else None, "eval_pass": round(ev[0]["passed"] / ev[0]["total"] * 100, 1) if ev and ev[0]["total"] else None,
-           "p95_latency_ms": lat[max(0, int(n * 0.95) - 1)] if n else None, "review_backlog": sum(1 for c in rows if c["review_status"] == "待審")}
+           "p95_latency_ms": lat[max(0, int(n * 0.95) - 1)] if n else None, "review_backlog": sum(1 for c in rows if c["review_status"] == "待審"),
+           "fcr": pct(sum(sess.values()), n_sess) if n_sess else None}
     tg, real_n = targets(cfg), n - sum(c["simulated"] for c in rows)
     checks = []
     for k, name, op, _, unit in TARGETS:
         v, goal = val[k], tg[k]
         if v is None:
             state, why = "尚無資料", {"satisfaction": "還沒有人按讚或倒讚", "eval_pass": "還沒有執行評測"}.get(k, "沒有對話")
+        elif k == "fcr" and n_sess < MIN_SAMPLE:
+            state, why = "樣本不足", f"只有 {n_sess} 段對話，至少 {MIN_SAMPLE} 段才判定"
         elif k not in ("eval_pass",) and n < MIN_SAMPLE:
             state, why = "樣本不足", f"只有 {n} 則對話，至少 {MIN_SAMPLE} 則才判定"
         elif k == "satisfaction" and up + down < 10:
             state, why = "樣本不足", f"只有 {up + down} 筆評價，至少 10 筆才判定"
         else:
             state, why = ("達標" if (v >= goal if op == ">=" else v <= goal) else "未達標"), ""
+        if k == "fcr":
+            why = "；".join(filter(None, [why, f"{n_sess} 段對話；{FCR_PEER['text']}"]))
         checks.append({"id": k, "name": name, "op": "不低於" if op == ">=" else "不高於", "goal": goal, "unit": unit, "value": v, "state": state, "why": why})
     api = store.q("SELECT client_id, SUM(calls) calls, SUM(errors) errors, SUM(limited) limited FROM api_usage GROUP BY client_id")
     names = {c["id"]: c["name"] for c in (cfg.get("api_clients") or {}).values()}
@@ -90,7 +107,7 @@ def build(store, cfg, scope="all"):
         "at": now(), "scope": scope, "scope_name": SCOPES[scope], "scopes": SCOPES, "n": n, "real": real_n, "simulated": n - real_n, "all_simulated": sim_n, "all": len(conv),
         "period": [rows[0]["at"][:10], rows[-1]["at"][:10]] if rows else [], "values": val, "checks": checks, "min_sample": MIN_SAMPLE,
         "caveat": ("這份報告含 " + str(n - real_n) + " 則模擬流量，數字只能說明「系統算得出這些指標」，不能當成 PoC 的成果。" if n - real_n else "") if n else "還沒有對話紀錄。",
-        "feedback": {"up": up, "down": down}, "reco": {"shown": shown, "clicked": clicked, "ctr": pct(clicked, shown)},
+        "feedback": {"up": up, "down": down}, "sessions": n_sess, "fcr_peer": FCR_PEER, "reco": {"shown": shown, "clicked": clicked, "ctr": pct(clicked, shown)},
         "usage": {"avg_latency_ms": round(sum(lat) / n) if n else 0, "tokens": sum(c["tokens"] for c in rows), "cost": cost, "cost_per_conv": round(cost / n, 3) if n else 0,
                   "guard_hits": sum(1 for c in rows if c["guards"] not in ("", "[]")), "fallback_rate": pct(sum(1 for c in rows if not c["skills"]))},
         "by_channel": [dict(d, answer_rate=round(d["ok"] / d["n"] * 100, 1), handoff_rate=round(d["handoff"] / d["n"] * 100, 1)) for d in by_ch.values()],

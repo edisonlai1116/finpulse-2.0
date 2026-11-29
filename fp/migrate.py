@@ -15,6 +15,7 @@ from .store import now
 FORMAT = 1
 COLLS = ("settings", "channels", "agents", "skills", "tools", "models", "glossary", "ontology", "dictionary", "products", "campaigns", "offers", "rules", "nudges",
          "personas", "guardrails", "market", "tests", "notes")
+# 灰度發布（rollouts）是各環境自己的實驗，不搬；全量後寫回 offers／nudges 的結果才跟著業務設定搬
 LOCAL_SETTINGS = ("security",)  # 各環境自己決定，不跟著搬
 DDL = """
 CREATE TABLE IF NOT EXISTS migrations(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, source TEXT, note TEXT, summary TEXT, payload TEXT, snapshot TEXT,

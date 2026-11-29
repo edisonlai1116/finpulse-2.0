@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS changes(id INTEGER PRIMARY KEY AUTOINCREMENT, coll TE
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, action TEXT, target TEXT, detail TEXT, prev TEXT, hash TEXT);
 CREATE TABLE IF NOT EXISTS conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, at TEXT, channel TEXT, customer_id TEXT,
   text TEXT, reply TEXT, agents TEXT, skills TEXT, ok INTEGER, risk TEXT, handoff INTEGER, latency_ms INTEGER, tokens INTEGER, cost REAL,
-  guards TEXT, review_reason TEXT, review_status TEXT, review_by TEXT, review_note TEXT, simulated INTEGER DEFAULT 0);
+  guards TEXT, review_reason TEXT, review_status TEXT, review_by TEXT, review_note TEXT, simulated INTEGER DEFAULT 0, ab TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS traces(conv_id INTEGER PRIMARY KEY, spans TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, conv_id INTEGER, type TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, customer_id TEXT, channel TEXT, state TEXT, updated_at TEXT);
@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS nudges_sent(id INTEGER PRIMARY KEY AUTOINCREMENT, at 
   opened_at TEXT, simulated INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, action TEXT, tool TEXT, shown TEXT, channel TEXT, conv_id INTEGER, by TEXT, result TEXT);
 CREATE TABLE IF NOT EXISTS redteam_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, report TEXT);
+CREATE TABLE IF NOT EXISTS ab_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, exp TEXT, arm TEXT, customer_id TEXT, kind TEXT, conv_id INTEGER, simulated INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ab_log_exp ON ab_log(exp, arm, kind);
 CREATE TABLE IF NOT EXISTS evalruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, rows TEXT);
 """
 
@@ -56,6 +58,8 @@ class Store:
             if "hash" not in [r["name"] for r in self.db.execute("PRAGMA table_info(audit)")]:  # 舊版資料庫：補上雜湊鏈欄位並回填
                 self.db.execute("ALTER TABLE audit ADD COLUMN prev TEXT")
                 self.db.execute("ALTER TABLE audit ADD COLUMN hash TEXT")
+            if "ab" not in [r["name"] for r in self.db.execute("PRAGMA table_info(conversations)")]:  # 舊版資料庫：補上灰度分組欄位
+                self.db.execute("ALTER TABLE conversations ADD COLUMN ab TEXT DEFAULT ''")
             self.db.commit()
             self._seal()
 
@@ -80,7 +84,7 @@ class Store:
     def reset(self, config, wipe=True):
         """載入初始設定。wipe=True 會清掉所有營運資料（對話、變更、稽核）。"""
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "redteam_runs"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "redteam_runs", "ab_log"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

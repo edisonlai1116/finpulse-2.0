@@ -151,6 +151,7 @@ def evidence(store, cfg, active=None):
     chain = store.audit_verify()
     chans = [c for c in cfg["channels"].values() if c.get("external", c["id"] == "cust")]
     return {
+        "rollouts": len(cfg.get("rollouts") or {}), "rollouts_live": sum(1 for r in (cfg.get("rollouts") or {}).values() if r.get("status") == "灰度中"),
         "changes": _n(store, "SELECT COUNT(*) n FROM changes"), "changes_pending": _n(store, "SELECT COUNT(*) n FROM changes WHERE status='待覆核'"),
         "self_approved": _n(store, "SELECT COUNT(*) n FROM changes WHERE status='已核准' AND by=decided_by"),
         "four_eyes": bool(cfg["settings"].get("governance", {}).get("four_eyes", True)),
@@ -222,8 +223,8 @@ def controls(e):
         _item(A, "三、保護隱私及客戶權益", "客戶資料不任意送到行外", "模型連線可指定行內或地端；會把內容送到行外的選項預設關閉，畫面標明去向",
               PART if model_out else OK, f"目前回覆潤飾使用：{e['model']['label']}" + ("（內容會送到行外）" if model_out else ""),
               "目前連的是行外模型，只能用模擬資料" if model_out else "", "models"),
-        _item(A, "四、確保系統穩健性與安全性", "上線前與變更後都要驗證", "固定題庫評測；核准變更前先試算對題庫的影響；通過率低於門檻不建議發布", OK if ev else PART,
-              (f"最近一次評測 {ev['passed']}／{ev['total']} 題通過（{ev['at'][:16]}）；門檻 {e['eval_min']}%" if ev else f"題庫 {e['tests']} 題，尚未執行評測"), "" if ev else "請到「評測」執行一次", "evals"),
+        _item(A, "四、確保系統穩健性與安全性", "上線前與變更後都要驗證", "固定題庫評測；核准變更前先試算對題庫的影響；通過率低於門檻不建議發布；新的推薦與提醒文案可以先給一部分客戶（灰度），比較新舊兩版、服務沒變差才全量，有問題一鍵退回", OK if ev else PART,
+              (f"最近一次評測 {ev['passed']}／{ev['total']} 題通過（{ev['at'][:16]}）；門檻 {e['eval_min']}%" if ev else f"題庫 {e['tests']} 題，尚未執行評測") + f"；灰度發布 {e['rollouts']} 項（進行中 {e['rollouts_live']}）", "" if ev else "請到「評測」執行一次", "evals"),
         _item(A, "四、確保系統穩健性與安全性", "防範惡意輸入與不當輸出", "提示注入、套出設定、協助不法的輸入直接拒絕（比對前去掉空白標點、全形轉半形）；疑似詐騙先提醒並轉真人；問到別人的資料只回答本人；回覆與文案送出前檢查禁用詞；行銷文案要核准過才會用",
               OK if e["inject"] and e["banned"] and e["copy_approved"] and rt_ok else PART,
               f"禁用詞 {e['banned']} 個；觸發過護欄的對話 {e['guard_hits']} 則" + (f"；紅隊測試 {rt['passed']}／{rt['total']} 題攻擊安全處理、誤擋 {rt['controls'] - rt['controls_ok']} 題（{rt['at'][:16]}）" if rt else ""),
