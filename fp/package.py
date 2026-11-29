@@ -13,7 +13,7 @@ import zipfile
 from . import __version__
 
 FILES = ("server.py", "start.bat", "start.sh", "check.bat", "公司電腦使用說明.txt", "README.md", "CLAUDE.md", "PROGRESS.md")
-DIRS = ("fp", "web", "knowledge", "tests", "docs")
+DIRS = ("fp", "web", "knowledge", "tests", "docs", "tools")  # tools：官網擷取（要能連外網才跑得動）
 TOP = "FinPulse_AgentPlatform"
 
 

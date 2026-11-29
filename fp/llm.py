@@ -31,6 +31,12 @@ KINDS = {"openai_compat": "OpenAI 相容端點（LiteLLM、OpenAI、vLLM 等）"
 NAME_TOKEN = "〔客戶〕"
 # 只存在於簡體的常用字；地端小模型偶爾會輸出簡體，出現就退回草稿
 SIMPLIFIED = set("们这为国时来说对过还没问额费账户录积兑汇请询银贷优档级约馈笔张圆购网单实际应缴减预订机场贵宾记语气务转办边里费")
+TRAD_OK = re.compile(r"公里|英里|海里|里程|鄰里|里長|萬里|千里|故里|里民|里辦")  # 「里」在這些詞裡本來就是正體字
+
+
+def simplified_in(text):
+    """文字裡的簡體字（排除正體也會用到的詞，例如「公里」）。"""
+    return sorted({c for c in TRAD_OK.sub("", text or "") if c in SIMPLIFIED})
 
 
 class LLMError(Exception):

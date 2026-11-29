@@ -382,8 +382,11 @@ def view(cfg, bank=None, cid=None):
         add_customer(g, cfg, bank, cid)
         aff = affinity(cfg, bank, cid)
     linked = {e["s"] for e in g["edges"]} | {e["t"] for e in g["edges"]}
-    nodes = sorted(g["nodes"].values(), key=lambda n: ([t for t, _ in TYPES].index(n["type"]), n["name"]))
+    notes = cfg.get("notes", {})
+    auto = lambda n: n["type"] == "note" and n["id"][5:].startswith("web-") and knowledge.AUTO in notes.get(n["id"][5:], {}).get("tags", [])  # noqa: E731
+    hidden = [n for n in g["nodes"].values() if auto(n) and n["id"] not in linked]  # 官網全文擷取的筆記多半沒有關聯，畫出來只是一堆孤點
+    nodes = sorted((n for n in g["nodes"].values() if n not in hidden), key=lambda n: ([t for t, _ in TYPES].index(n["type"]), n["name"]))
     return {"nodes": nodes, "edges": [dict(e, name=RELS[e["rel"]][0], onto=RELS[e["rel"]][1]) for e in g["edges"]],
             "types": [{"id": t, "name": name, "count": sum(1 for n in nodes if n["type"] == t)} for t, name in TYPES],
             "orphans": [n["name"] for n in nodes if n["id"] not in linked and n["type"] in ("note", "campaign", "card")],
-            "affinity": aff, "scorer": SCORER_NAME}
+            "affinity": aff, "scorer": SCORER_NAME, "hidden_auto": len(hidden)}

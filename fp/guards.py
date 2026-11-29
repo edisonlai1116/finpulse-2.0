@@ -40,10 +40,23 @@ def blocked_input(cfg, text):
     return None
 
 
+NEGATION = re.compile(r"(不|無|非|未|沒有?|並非|無法|不能|不得)\s*$")
+
+
+def _asserts(text, word):
+    """這段文字是不是「肯定地」用了這個詞。「無法保證」「不保證」是但書，不算。"""
+    i = text.find(word)
+    while i >= 0:
+        if not NEGATION.search(text[max(0, i - 3):i]):
+            return True
+        i = text.find(word, i + len(word))
+    return False
+
+
 def banned_in(cfg, texts):
     found = []
     for g in _on(cfg, "output_banned"):
         for w in g.get("words", []):
-            if any(w in (t or "") for t in texts) and w not in found:
+            if any(_asserts(t or "", w) for t in texts) and w not in found:
                 found.append(w)
     return found

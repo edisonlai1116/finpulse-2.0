@@ -209,6 +209,9 @@ class VectorTest(unittest.TestCase):
         self.llm, self.vectors = llm, vectors
         self.s = server.make_store(":memory:", reset=True)
         self.addCleanup(self.s.close)
+        for nid in [k for k in self.s.snapshot()["notes"] if k.startswith("web-")]:  # 這組測的是語意檢索的機制：只用人工整理的筆記，結果才不隨官網擷取的內容變動
+            self.s.delete("notes", nid)
+        self.s._snap = None
         self.srv, self.seen = fake_llm.make(key="sk-x", model="gpt-x", cannot=("服務費",))
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
@@ -410,7 +413,8 @@ class HealthTest(unittest.TestCase):
     def test_long_sections_duplicates_and_untested_notes_are_flagged(self):
         base = self.s.snapshot()["notes"]["card-dual"]
         self.assertFalse([t for t in self.issues("card-dual") if "超過" in t or "相近" in t or "題庫" in t])
-        self.s.put("notes", "card-dual", dict(base, text=base["text"] + "\n\n## 其他說明\n\n" + "這是一段很長的說明。" * 60), "test")
+        head, mark, tail = base["text"].partition("\n## " + knowledge.OFFICIAL_MARK)  # 編輯加在人工整理的重點裡（官網原文那段重抓就會被覆蓋，不檢查）
+        self.s.put("notes", "card-dual", dict(base, text=head + "\n\n## 其他說明\n\n" + "這是一段很長的說明。" * 60 + mark + tail), "test")
         self.assertTrue(any("〈其他說明〉超過 500 字" in t for t in self.issues("card-dual")))
         self.s.put("notes", "card-dual-old", dict(base, id="card-dual-old", title="永豐幣倍卡（舊版）"), "test")
         self.assertTrue(any("《永豐幣倍卡》標題相近" in t for t in self.issues("card-dual-old")))
@@ -438,7 +442,8 @@ class SearchTest(unittest.TestCase):
             self.assertEqual((r["top"]["title"], r["top"]["heading"]), (title, head), q)
 
     def test_refuses_what_the_notes_do_not_cover(self):
-        for q in ["房貸利率現在多少", "定存利率多少", "信用卡可以繳稅嗎", "今天天氣好嗎", "怎麼申請信貸"]:
+        # 「信用卡可以繳稅嗎」原本在這裡；官網全站擷取後知識庫真的有繳稅服務（卡友服務），改用「付房租」
+        for q in ["房貸利率現在多少", "定存利率多少", "信用卡可以付房租嗎", "今天天氣好嗎", "怎麼申請信貸", "保倍卡可以用機場貴賓室嗎"]:
             self.assertFalse(self.find(q)["found"], q)
 
     def test_internal_notes_only_for_staff_and_expired_notes_are_ignored(self):
@@ -478,17 +483,18 @@ class GovernanceAndVaultTest(unittest.TestCase):
         self.s.close()
 
     def test_publishing_requires_source_and_review(self):
+        # 原本用「信用卡繳稅」當例子；官網全站擷取後知識庫已經有繳稅服務，改用知識庫沒有的「付房租」
         pm, mgr = U(self.s, "u_pm"), U(self.s, "u_mgr")
-        note = {"title": "信用卡繳稅", "type": "常見問題", "status": "已發布", "audience": "對客", "aliases": ["繳稅"], "tags": [], "source": "", "source_level": "官網",
-                "checked": "2026-11-27", "valid_from": "", "valid_to": "", "text": "# 信用卡繳稅\n\n## 可以用信用卡繳稅嗎\n- 可以，適用稅目依官網公告。\n"}
+        note = {"title": "信用卡付房租", "type": "常見問題", "status": "已發布", "audience": "對客", "aliases": ["付房租"], "tags": [], "source": "", "source_level": "官網",
+                "checked": "2026-11-27", "valid_from": "", "valid_to": "", "text": "# 信用卡付房租\n\n## 可以用信用卡付房租嗎\n- 可以，適用平台依官網公告。\n"}
         with self.assertRaises(governance.Invalid):
-            governance.submit(self.s, pm, "notes", "n-tax", note)
-        ch = governance.submit(self.s, pm, "notes", "n-tax", dict(note, source="測試"))
+            governance.submit(self.s, pm, "notes", "n-rent", note)
+        ch = governance.submit(self.s, pm, "notes", "n-rent", dict(note, source="測試"))
         self.assertEqual((ch["risk"], ch["status"]), ("中", "待覆核"))
-        self.assertIn("沒有把握", runtime.reply_text(runtime.turn(self.s, "C002", "信用卡可以繳稅嗎", log=False)))
+        self.assertIn("沒有把握", runtime.reply_text(runtime.turn(self.s, "C002", "信用卡可以付房租嗎", log=False)))
         server._to_vault(governance.decide(self.s, mgr, ch["id"], True))
-        self.assertIn("稅目", runtime.reply_text(runtime.turn(self.s, "C002", "信用卡可以繳稅嗎", log=False)))
-        self.assertTrue(os.path.isfile(os.path.join(self.dir, "常見問題", "信用卡繳稅.md")))
+        self.assertIn("適用平台", runtime.reply_text(runtime.turn(self.s, "C002", "信用卡可以付房租嗎", log=False)))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "常見問題", "信用卡付房租.md")))
 
     def test_edits_made_in_the_folder_become_change_requests(self):
         p = os.path.join(self.dir, "信用卡", "永豐幣倍卡.md")

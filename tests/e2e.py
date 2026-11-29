@@ -48,6 +48,8 @@ async def main():
 
         async def settle():
             await pg.wait_for_timeout(350)
+            await pg.wait_for_function("typeof INFLIGHT === 'undefined' || INFLIGHT === 0", timeout=30000)  # 等畫面要的資料都回來（知識庫變大後有些頁要半秒以上）
+            await pg.wait_for_timeout(60)
 
         async def ask(q):
             await pg.fill("#q", q)
@@ -107,6 +109,7 @@ async def main():
         await user("u_data")
         await open_("evals")
         await pg.click("button:has-text('執行全部評測')")
+        await pg.wait_for_function("!document.querySelector('#main').innerText.includes('尚未執行')")  # 題庫變大後評測要一秒左右，等它跑完
         await settle()
         before = await pg.inner_text(".kpi b >> nth=0")
         await open_("sem")
@@ -217,17 +220,17 @@ async def main():
         await pg.locator("tr.c").first.click()
         await pg.wait_for_selector("#drawer .span")
         await shot("trace")
-        # 知識庫：答不出來 → 記成缺口 → 在 Obsidian 資料夾補一篇 → 同步 → 覆核 → 答得出來
+        # 知識庫：答不出來 → 記成缺口（原本用「繳稅」，官網全站擷取後知識庫真的有繳稅服務，改用「付房租」） → 在 Obsidian 資料夾補一篇 → 同步 → 覆核 → 答得出來
         await pg.evaluate("S.cust='C002';S.chan='cust';S.msgs=[];S.sid=null;A.view('front')")
         await settle()
         t = await ask("幣倍卡機場貴賓室可以用幾次")
         assert "4 次" in t and "來源：永豐幣倍卡" in t, t
         await shot("front_kb")
-        t = await ask("信用卡可以繳稅嗎")
+        t = await ask("信用卡可以付房租嗎")
         assert "沒有把握" in t, t
         await user("u_pm")
         await open_("kb")
-        assert "信用卡可以繳稅嗎" in await pg.inner_text("#main")
+        assert "信用卡可以付房租嗎" in await pg.inner_text("#main")
         await pg.fill("#kbq", "大戶Plus 要怎麼升級")
         await pg.click("button.b:has-text('查')")
         await settle()
@@ -236,8 +239,8 @@ async def main():
         vault = os.environ.get("FP_VAULT")
         if vault:
             os.makedirs(os.path.join(vault, "常見問題"), exist_ok=True)
-            with open(os.path.join(vault, "常見問題", "信用卡繳稅.md"), "w", encoding="utf-8") as f:
-                f.write("---\ntype: 常見問題\naliases:\n  - 繳稅\nstatus: 已發布\naudience: 對客\nsource: 端到端測試用的假資料\nsource_level: 內部\nchecked: 2026-11-27\n---\n# 信用卡繳稅\n\n## 可以用信用卡繳稅嗎\n- 可以。適用的稅目與回饋依官網公告為準（測試內容）。\n")
+            with open(os.path.join(vault, "常見問題", "信用卡付房租.md"), "w", encoding="utf-8") as f:
+                f.write("---\ntype: 常見問題\naliases:\n  - 付房租\nstatus: 已發布\naudience: 對客\nsource: 端到端測試用的假資料\nsource_level: 內部\nchecked: 2026-11-27\n---\n# 信用卡付房租\n\n## 可以用信用卡付房租嗎\n- 可以。適用平台與回饋依官網公告為準（測試內容）。\n")
             await open_("kb")
             assert "新檔 1" in await pg.inner_text("#main")
             await pg.click("button:has-text('從資料夾同步')")
@@ -249,8 +252,8 @@ async def main():
             await settle()
             await pg.evaluate("A.view('front')")
             await settle()
-            t = await ask("信用卡可以繳稅嗎")
-            assert "稅目" in t and "來源：信用卡繳稅" in t, t
+            t = await ask("信用卡可以付房租嗎")
+            assert "適用平台" in t and "來源：信用卡付房租" in t, t
         # 模擬客戶母體（正式是一百萬位；測試時用 FP_POP_N 縮小）：等索引建好，看概況、搜尋、篩選、拿任一位來對話
         await open_("c360")
         for _ in range(40):
@@ -380,7 +383,7 @@ async def main():
         await pg.evaluate("S.cust='C002';S.chan='cust';S.msgs=[];S.sid=null;A.view('front')")
         await settle()
         t = await ask("機場休息室一年可以進去幾次")
-        assert "4 次" in t and "來源：永豐幣倍卡" in t, t
+        assert "來源：" in t and "貴賓室" in t, t  # 官網全站擷取後，卡友服務的〈機場貴賓室〉也是合理的來源（不一定是幣倍卡那篇）
 
         # 12b 評測：品質面向＋請模型當裁判
         await user("u_data")

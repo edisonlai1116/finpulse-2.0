@@ -20,6 +20,16 @@ KEYS = ("id", "type", "aliases", "tags", "status", "audience", "owner", "source"
 STOP = sorted("可不可以 有沒有 是不是 要不要 怎麼樣 怎麼辦 告訴我 什麼 怎麼 怎樣 多少 可以 請問 是否 如何 沒有 哪些 哪個 一下 我的 想要 知道 需要 的話 還是 幫我 一個 這個 那個".split(),
               key=len, reverse=True)
 STALE_DAYS = 90
+OFFICIAL_MARK = "以下為官網原文擷取"  # 人工整理的重點在這行之前，之後是官網原文（tools/web_to_notes.py 產生）
+IMG_GAP = "在官網是圖片，文字沒有收錄"
+AUTO = "官網擷取"  # 由官網自動擷取的筆記：標題是頁面標題（常是「網購」「機場貴賓室」這種一般詞），不能拿來當「點名」
+
+
+def named_by(n):
+    """哪些字串算是「點名」這篇。自動擷取的筆記只認別名（卡片才有），標題是一般詞，提到了不代表點名這篇。"""
+    if n["id"].startswith("web-") and AUTO in n.get("tags", []):
+        return list(n.get("aliases", []))
+    return [n["title"]] + list(n.get("aliases", []))
 
 
 # ---------------------------------------------------------------- Markdown ↔ 筆記
@@ -151,7 +161,16 @@ LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 
 
 def plain(text):
-    return LINK.sub(lambda m: m.group(2) or m.group(1), text)
+    """給客人看的純文字：去掉連結語法、小標記號；表格列「| 項目 | 內容 |」改成「項目：內容」。"""
+    t = LINK.sub(lambda m: m.group(2) or m.group(1), text)
+    t = re.sub(r"^\s*#{1,6}\s+", "", t)
+    if t.lstrip().startswith("|"):
+        cells = [c.strip() for c in t.strip().strip("|").split("|")]
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+            return ""
+        cells = [c for c in cells if c]
+        t = "：".join(cells[:2]) + ("（" + "；".join(cells[2:]) + "）" if len(cells) > 2 else "") if cells else ""
+    return t
 
 
 def links(note):
@@ -184,7 +203,7 @@ def sections(note):
             buf.append(line)
     if any(b.strip() for b in buf):
         out.append((head, buf))
-    return [(h, [plain(b).rstrip() for b in body if b.strip()]) for h, body in out]
+    return [(h, [x for x in (plain(b).rstrip() for b in body if b.strip()) if x.strip()]) for h, body in out]
 
 
 def usable(note, today, channel="cust"):
@@ -248,11 +267,14 @@ def health(cfg):
         broken = [l for l in links(n) if l.lower() not in names]
         if broken:
             issues.append(("warn", "連結找不到：" + "、".join(broken)))
-        if n.get("status") == "已發布":
-            long = [h for h, body in sections(n) if sum(len(x) for x in body) > LONG_SECTION]
+        auto = n["id"].startswith("web-") and AUTO in n.get("tags", [])
+        if n.get("status") == "已發布" and not auto:  # 官網自動擷取的筆記照官網原樣，重抓就會覆蓋：不提「拆小節、加題目」這類編輯建議
+            mine = n.get("text", "").split(OFFICIAL_MARK)[0]
+            long = [h for h, body in sections({"text": mine}) if sum(len(x) for x in body) > LONG_SECTION]
             if long:  # 檢索以小節為單位：太長的小節會把不相關的內容一起帶給模型
                 issues.append(("warn", f"〈{'、'.join(long[:2])}〉超過 {LONG_SECTION} 字，建議拆成小節"))
-            twins = [m["title"] for m in pub if m["id"] != n["id"] and m.get("type") == n.get("type") and _title_sim(m["title"], n["title"]) >= 0.6]
+            twins = [m["title"] for m in pub if m["id"] != n["id"] and m.get("type") == n.get("type") and _title_sim(m["title"], n["title"]) >= 0.6
+                     and not (m["id"].startswith("web-") and AUTO in m.get("tags", []))]
             if twins:  # 新舊版本並存時，檢索會兩篇都撈到
                 issues.append(("warn", f"與《{twins[0]}》標題相近，確認是否新舊版本並存"))
             if n.get("audience") != "內部" and n["id"] not in covered:
@@ -287,7 +309,7 @@ def mentions(cfg, text, channel="cust"):
     for n in cfg.get("notes", {}).values():
         if not usable(n, today, channel):
             continue
-        names = sorted([n["title"]] + list(n.get("aliases", [])), key=len, reverse=True)
+        names = sorted(named_by(n), key=len, reverse=True)
         if any(len(x) >= 2 and x.lower().replace(" ", "") in low for x in names):
             hit.append(n["id"])
     return hit
@@ -371,6 +393,43 @@ def contextualize(cfg, text, prev, channel="cust"):
     return text, ""
 
 
+_IDX = {}
+
+
+def _index(cfg, today, channel):
+    """把可用的筆記切成小節、算好詞頻。筆記沒變就重用（官網全文擷取後有一百多篇，每題重算會慢上幾十倍）。
+    回傳 (小節清單, 平均長度, 文件頻率, 小節數)。小節清單是共用的，呼叫端要複製後才能加欄位。"""
+    notes = cfg.get("notes", {})
+    sig = tuple((k, id(n), len(n.get("text", "")), n.get("status"), n.get("valid_from"), n.get("valid_to"), n.get("audience"), n.get("title"), len(n.get("aliases", [])))
+                for k, n in notes.items())
+    key = (id(notes), today, channel)
+    hit = _IDX.get(key)
+    if hit and hit[0] is notes and hit[1] == sig:
+        return hit[2]
+    docs = []
+    names = by_name(cfg)
+    for n in notes.values():
+        if not usable(n, today, channel):
+            continue
+        cut = n.get("text", "").find(OFFICIAL_MARK)
+        mine = len(sections({"text": n["text"][:cut]})) if cut > 0 else None  # 前幾節是人工整理的重點，之後是官網原文
+        for i, (head, body) in enumerate(sections(n)):
+            ptr = pointer(names, body)  # 整段只寫「見 某篇」→ 內文不算內容（只用小標比對），選中時改引用被指到的那篇
+            text = " ".join([n["title"]] * 2 + list(n.get("aliases", [])) + [head] * 3 + ([] if ptr else body))
+            tf = _tf(toks(text))
+            docs.append({"note": n, "head": head, "body": body, "tf": tf, "len": sum(tf.values()), "ptr": ptr, "raw": mine is not None and i >= mine,
+                         "img": any(IMG_GAP in b for b in body)})  # 重點在官網的圖片裡、文字沒收到的段落，答案不完整，排後面
+    df = {}
+    for d in docs:
+        for t in d["tf"]:
+            df[t] = df.get(t, 0) + 1
+    out = (docs, (sum(d["len"] for d in docs) / len(docs)) if docs else 0, df, len(docs))
+    if len(_IDX) > 32:  # 評測、學習會帶入各種候選設定；只留最近的幾份
+        _IDX.clear()
+    _IDX[key] = (notes, sig, out)
+    return out
+
+
 def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     """回傳 {found, top, also, passages, nearest, via}。found=False 表示沒有夠相關的內容，不要硬答。
 
@@ -378,25 +437,17 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     關鍵字沒把握、但向量相似度夠高時改用向量找到的段落，並標 via="vector"：呼叫端必須再請模型確認能回答才可使用。
     """
     today = cfg["settings"]["business"]["today"]
-    docs = []
-    names = by_name(cfg)
-    for n in cfg.get("notes", {}).values():
-        if not usable(n, today, channel):
-            continue
-        for head, body in sections(n):
-            ptr = pointer(names, body)  # 整段只寫「見 某篇」→ 內文不算內容（只用小標比對），選中時改引用被指到的那篇
-            text = " ".join([n["title"]] * 2 + list(n.get("aliases", [])) + [head] * 3 + ([] if ptr else body))
-            docs.append({"note": n, "head": head, "body": body, "tf": _tf(toks(text)), "len": 0, "ptr": ptr})
-    if not docs:
+    base, avg, df, N = _index(cfg, today, channel)
+    if not base:
         return {"found": False, "top": None, "also": [], "passages": [], "nearest": None}
-    for d in docs:
-        d["len"] = sum(d["tf"].values())
-    avg = sum(d["len"] for d in docs) / len(docs)
-    df = {}
-    for d in docs:
-        for t in d["tf"]:
-            df[t] = df.get(t, 0) + 1
-    N = len(docs)
+    flat = query.lower().replace(" ", "")
+    topic = {}
+    docs = []
+    for d in base:
+        n = d["note"]
+        if n["id"] not in topic:
+            topic[n["id"]] = n["id"].startswith("web-") and len(n["title"]) >= 3 and n["title"].lower().replace(" ", "") in flat
+        docs.append(dict(d, topical=topic[n["id"]]))
 
     def idf(t):
         return math.log(1 + (N - df.get(t, 0) + 0.5) / (df.get(t, 0) + 0.5))
@@ -442,14 +493,46 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
                 s += w * idf(t) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * d["len"] / avg))
         d["cover"] = char_cover(d["tf"])
         head_hit = d["hh"] = len(set(toks(d["head"])) & qset)
-        d["score"] = s * (1.6 if d["note"]["id"] in named else 1.0) + 1.5 * head_hit
+        d["score"] = (s * (1.6 if d["note"]["id"] in named else 1.0) + 1.5 * head_hit) * (0.6 if d["raw"] else 1.0) * (1.3 if d["topical"] else 1.0) * (0.7 if d["img"] else 1.0) + (3.0 if d["topical"] else 0)
+        # ↑ 同一篇裡，人工整理的重點優先於官網原文；問題裡直接講到官網筆記的主題（例如「道路救援」）時，那篇加一點分
+    docs.sort(key=lambda d: -d["score"])
+    rtext = qtext
+    for nid in named:  # 問題去掉點名的筆記名稱，剩下的才是「問的事」
+        nn = cfg["notes"][nid]
+        for name in sorted([nn["title"]] + list(nn.get("aliases", [])), key=len, reverse=True):
+            rtext = rtext.replace(name.lower(), " ")
+    loose_word = lambda t: re.sub(r"永豐|[是的有要會能可在和與跟及或也都就還我你您]", " ", t)  # noqa: E731  銀行名稱與虛字不算「問的事」
+    rest_runs = [r for r in re.findall(r"[\u4e00-\u9fff]+", loose_word(rtext)) if len(r) > 1]
+    topic_runs = [r for r in re.findall(r"[\u4e00-\u9fff]+", loose_word(qtext)) if len(r) > 1]
+
+    def together(d, rs):
+        """問題裡三個字以上的每一串中文，在這段裡要能連續對到大部分（三個字的要整串、四個字以上至少四分之三）。
+        字都分散在長文各處（「預付房間」裡的「付房」對上「付房租」）不算。"""
+        text = d["note"]["title"] + d["head"] + "".join(d["body"])
+        for r in rs:
+            if len(r) < 3:
+                continue
+            need = max(3, -(-len(r) * 3 // 4))
+            if not any(r[i:i + need] in text for i in range(len(r) - need + 1)):
+                return False
+        return True
+    # 官網全文很長，問題的詞散在各處也會「涵蓋」問題：前幾名裡的官網段落要通過上面的檢查，否則降分、也不算有把握
+    for d in docs[:40]:
+        if d["raw"] or d["note"]["id"].startswith("web-"):
+            if not together(d, rest_runs if d["note"]["id"] in named else topic_runs):
+                d["loose"], d["score"] = True, d["score"] * 0.5
     docs.sort(key=lambda d: -d["score"])
 
     def sure(d):
-        return bool(qset) and d["score"] >= 3.0 and (d["cover"] >= 0.8 or (d["note"]["id"] in named and d["cover"] >= 0.5))
+        return bool(qset) and d["score"] >= 3.0 and not d.get("loose") and (d["cover"] >= 0.8 or ((d["note"]["id"] in named or d["topical"]) and d["cover"] >= 0.5))
 
     top = docs[0]
     in_named = [d for d in docs if d["note"]["id"] in named]
+    if in_named and not in_named[0].get("hh"):
+        # 點名的那篇裡，小標對得上問題的段落，勝過分數略高但小標對不上的段落（知識庫變大後，常見詞的權重會被稀釋）
+        alt = next((d for d in in_named[1:6] if d.get("hh") and sure(d) and d["score"] >= 0.7 * in_named[0]["score"]), None)
+        if alt:
+            in_named = [alt] + [d for d in in_named if d is not alt]
     forced = False
     if in_named and sure(in_named[0]):  # 點名了哪篇筆記，就優先只在那篇裡找
         rest_docs = [d for d in docs if d["note"]["id"] not in named]

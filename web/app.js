@@ -9,9 +9,14 @@ const S = {view: 'front', page: 'dash', uid: 'u_pm', boot: null, cust: 'C001', c
 const D = {};
 let renderSeq = 0;
 
+let INFLIGHT = 0;  // 還在等伺服器回應的請求數（自動化測試用它判斷畫面是否已更新完）
 async function api(method, path, body) {
-  const r = await fetch(path, {method, headers: {'Content-Type': 'application/json', 'X-User': S.uid, 'X-FP-Request': '1'}, body: body === undefined ? undefined : JSON.stringify(body)});
-  const j = await r.json().catch(() => ({error: '伺服器沒有回應'}));
+  INFLIGHT++;
+  let r, j;
+  try {
+    r = await fetch(path, {method, headers: {'Content-Type': 'application/json', 'X-User': S.uid, 'X-FP-Request': '1'}, body: body === undefined ? undefined : JSON.stringify(body)});
+    j = await r.json().catch(() => ({error: '伺服器沒有回應'}));
+  } finally { setTimeout(() => INFLIGHT--, 0); }
   if (r.status === 401 && j.login) { location.href = '/login'; throw new Error('請先輸入存取密碼'); }
   if (r.status === 401 && j.auth && !path.startsWith('/api/auth/')) { authWall(j.auth === 'accounts' ? 'login' : 'sso', j.error); throw new Error(j.error); }
   if (r.status === 403 && j.must_change && !path.startsWith('/api/auth/')) { authWall('change'); throw new Error(j.error); }
@@ -698,6 +703,7 @@ const P = {
         <div class="card dt"><div class="h2">GNN 的位置<span class="tag m">規劃中，尚未訓練</span></div><div class="sm">圖上的「接近程度」目前用${esc(G.scorer)}，不需要訓練。</div><div class="mut sm">之後由數據團隊用行內真實交易訓練圖神經網路（GNN），分數從同一個接口換進來，規則、文案與覆核都不用動。模擬資料訓練出來的模型沒有意義，所以這裡沒有訓練。</div></div></div>
       <div class="card dt"><div class="h2">圖上最接近這位客戶的商品與活動<small>示範</small></div>${aff}
         <div class="note b">只看圖上的距離，沒有納入核准規則與文案裡的判斷，不會直接變成對客推薦。推薦規則可以用 <span class="mono">affinity('卡片代號')</span> 取用這個分數。客戶資料為模擬。</div></div>
+      ${G.hidden_auto ? `<div class="note b">另有 ${G.hidden_auto} 篇從官網擷取的筆記和圖上的東西沒有關聯，沒有畫出來；它們仍可用關鍵字找到（知識庫頁看得到全部）。</div>` : ''}
       ${G.orphans.length ? `<div class="note">沒有連到任何東西的項目：${G.orphans.map(esc).join('、')}。商品資料庫沒有對應的卡片、筆記裡也沒有連結，Agent 無法沿著關係找到它們，只能靠關鍵字。</div>` : ''}`;
   },
 

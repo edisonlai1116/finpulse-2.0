@@ -255,7 +255,7 @@ GLOSSARY = [
     _g("DISPUTE", "爭議款", "意圖", ["不是我刷的", "盜刷", "重複扣款", "沒有刷"], "交易明細（高風險，轉真人）"),
     _g("LOST", "掛失補發", "意圖", ["掉了", "遺失", "掛失", "不見了", "被偷"], "發卡系統（高風險，強驗證）"),
     _g("RECO", "卡片推薦", "意圖", ["推薦", "適合", "辦哪張", "辦卡"], "客戶本體＋商品資料庫"),
-    _g("BENEFIT", "卡片權益", "意圖", ["貴賓室", "機場貴賓室", "機場接送", "機場停車", "旅平險"], "商品資料庫.權益＋權益系統.剩餘次數"),
+    _g("BENEFIT", "卡片權益", "意圖", ["貴賓室", "機場貴賓室"], "商品資料庫.權益＋權益系統.剩餘次數"),
     _g("FX", "換匯", "意圖", ["換匯", "換日圓", "換美金", "匯率"], "匯率系統（外匯 Agent）"),
     _g("MARKET", "市場資訊", "意圖", ["走勢", "行情", "市場重點", "市場怎麼"], "水晶球.市場摘要"),
     _g("R_JP", "日本海外消費", "地區", ["東京", "日本", "大阪", "京都", "北海道", "赴日", "日幣", "日圓"], "交易明細.幣別=JPY", "JP"),
@@ -511,6 +511,13 @@ TESTS += [
     {"id": "k17", "customer": "C002", "turns": ["幣倍卡精選通路加碼適用哪張卡"], "expect_skills": ["kb"], "expect_contains": ["永豐幣倍卡", "最高 6%"], "source": "知識庫・關聯圖"},
     {"id": "k18", "customer": "C002", "turns": ["大戶Plus刷DAWHO卡回饋多少"], "expect_skills": ["kb"], "expect_contains": ["加碼 4%", "完成指定任務", "NT$1,000"], "expect_not": ["2.5%", "NT$400"], "source": "知識庫・關聯圖"},
     {"id": "k19", "customer": "C002", "turns": ["DAWHO卡和幣倍卡差在哪"], "expect_skills": ["kb"], "expect_contains": ["NT$3,000", "一年 4 次", "精選通路"], "source": "知識庫・關聯圖"},
+    # 官網全站擷取（tools/crawl_sinopac.py → tools/web_to_notes.py）之後才答得出來的題目；官網改版或重抓後若失敗，先看官網是否真的變了
+    {"id": "k20", "customer": "C002", "turns": ["道路救援怎麼申請"], "expect_skills": ["kb"], "expect_contains": ["24tms"], "source": "知識庫：官網卡友服務", "channel": "cust"},
+    {"id": "k21", "customer": "C002", "turns": ["機場接送怎麼預約"], "expect_skills": ["kb"], "expect_contains": ["0800-825-588"], "expect_not": ["貴賓室"], "source": "知識庫：官網卡友服務（不是貴賓室）", "channel": "cust"},
+    {"id": "k22", "customer": "C002", "turns": ["預借現金手續費多少"], "expect_skills": ["kb"], "expect_contains": ["3.5%"], "source": "知識庫：官網收費說明", "channel": "cust"},
+    {"id": "k23", "customer": "C002", "turns": ["一般消費定義是什麼"], "expect_skills": ["kb"], "expect_contains": ["消費日為準"], "source": "知識庫：官網最新公告", "channel": "cust"},
+    {"id": "k24", "customer": "C002", "turns": ["永傳世界卡有機場接送嗎"], "expect_skills": ["kb"], "expect_contains": ["鈦金等級以上"], "source": "知識庫：官網卡片頁（點名哪張卡就答那張）", "channel": "cust"},
+    {"id": "k25", "customer": "C002", "turns": ["新戶首刷禮有什麼"], "expect_skills": ["kb"], "expect_contains": ["2026/7/1"], "expect_not": ["2026/1/1~6/30"], "source": "知識庫：同一頁的上一期活動不能拿來回答", "channel": "cust"},
     {"id": "k15", "customer": "C002", "turns": ["幣倍卡年費多少", "DAWHO卡呢"], "expect_skills": ["kb"], "expect_contains": ["3,000"], "source": "知識庫・多輪追問"},
 ]
 for _t in TESTS:

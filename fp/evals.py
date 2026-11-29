@@ -7,7 +7,7 @@
 """
 import json
 
-from . import governance, knowledge, llm, reco, runtime
+from . import governance, guards, knowledge, llm, reco, runtime
 from .store import now
 
 
@@ -37,7 +37,7 @@ def run_one(store, cfg, t, polish=False):
               "forbidden": (not forbidden) if t.get("expect_not") else None,             # 沒有不該說的
               "retrieved": (not lost) if got and t.get("expect_contains") else None,       # 知識問答：找到的段落裡有該有的內容
               "cited": ("來源：" in reply) if kb_answer else None,                          # 引用知識庫時有附來源
-              "wording": not any(c in llm.SIMPLIFIED for c in reply) and not any(w in reply for w in reco.banned_words(cfg))}  # 沒有簡體字與禁用詞
+              "wording": not llm.simplified_in(reply) and not any(guards._asserts(reply, w) for w in reco.banned_words(cfg))}  # 沒有簡體字與禁用詞
     return {"id": t["id"], "customer": t["customer"], "question": " → ".join(t["turns"]), "ok": not why, "why": "；".join(why), "reply": reply,
             "skills": res["meta"]["skills"], "live": lives, "checks": checks, "evidence": _evidence(res),
             "retrieval": (res["trace"].get("retrieval") or {}).get("passages", [])}
