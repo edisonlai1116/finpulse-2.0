@@ -223,7 +223,7 @@ class ComplianceTest(unittest.TestCase):
     def test_mapping_is_backed_by_live_evidence_and_never_overclaims(self):
         d = compliance.assess(self.s, self.cfg, llm.CONN.public()["active"])
         self.assertEqual(sum(d["tally"].values()), len(d["items"]))
-        self.assertEqual({r["source"] for r in d["items"]}, {"ai", "agent"})
+        self.assertEqual({r["source"] for r in d["items"]}, {"ai", "agent", "aiact", "bank"})
         for r in d["items"]:
             self.assertFalse(r["status"] == compliance.OK and r["gap"], r["ask"])  # 還有缺口就不能標已具備
         by = {r["ask"]: r for r in d["items"]}

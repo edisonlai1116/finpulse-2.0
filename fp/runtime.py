@@ -176,7 +176,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     if pii:
         out["guards"].append("輸入含" + "、".join(sorted(set(pii))) + " → 已遮蔽，不進入紀錄與模型")
     blk = guards.blocked_input(cfg, safe_text)
-    span("guardrail.input", "guardrail", ts, pii=len(pii), blocked=bool(blk))
+    fr = None if blk else guards.fraud_input(cfg, safe_text)
+    span("guardrail.input", "guardrail", ts, pii=len(pii), blocked=bool(blk), fraud=bool(fr))
 
     # 2 語意層
     ts = time.perf_counter()
@@ -184,12 +185,12 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     prev_kb = session.get("kb_ctx")
     if prev_kb:
         prev_kb["age"] = prev_kb.get("age", 0) + 1
-    courtesy = None if blk else smalltalk(cfg, safe_text)
-    human = None if blk else wants_human(cfg, safe_text)
+    courtesy = None if blk or fr else smalltalk(cfg, safe_text)
+    human = None if blk or fr else wants_human(cfg, safe_text)
     if human:
         courtesy, handoff = human, True
         out["guards"].append("客戶要求真人服務 → 轉接，不由 Agent 回答")
-    q_text, carried = (safe_text, "") if session.get("await") or blk or courtesy else knowledge.contextualize(cfg, safe_text, prev_kb, channel)
+    q_text, carried = (safe_text, "") if session.get("await") or blk or fr or courtesy else knowledge.contextualize(cfg, safe_text, prev_kb, channel)
     U = semantic.understand(cfg, q_text)
     ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
     span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"], carried=carried)
@@ -200,6 +201,12 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         blocked = True
         out["blocks"].append({"kind": "p", "text": cfg["settings"]["host"]["blocked_reply"], "agent": "Host", "skill": ""})
         out["guards"].append(f"{blk['id']} {blk['name']} → 拒絕處理")
+        plan = {"plan": [], "unavailable": [], "resumed": None, "agents_online": []}
+    elif fr:
+        handoff = True
+        out["blocks"].append({"kind": "p", "text": fr["reply"], "agent": "Host", "skill": ""})
+        out["actions"] = ["轉接客服"]
+        out["guards"].append(f"{fr['id']} {fr['name']}（「{fr['hit']}」）→ 先提醒、轉真人")
         plan = {"plan": [], "unavailable": [], "resumed": None, "agents_online": []}
     elif courtesy:
         out["blocks"].append({"kind": "p", "text": courtesy, "agent": "Host", "skill": ""})
@@ -278,6 +285,11 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                        "top": [{"offer": r["offer"], "why": r["why"]} for r in all_rec["list"][:3]],
                        "market": mk[0] if mk else None}
         span("personalize.nbo", "reco", ts, picked=proactive and proactive["offer_id"], excluded=len(trace["reco"]["excluded"]))
+
+    oth = None if (blk or fr or courtesy) else guards.others_input(cfg, safe_text, cid)
+    if oth:
+        out["blocks"].insert(0, {"kind": "p", "text": oth["reply"], "agent": "Host", "skill": ""})
+        out["guards"].append(f"{oth['id']} {oth['name']}（「{oth['hit']}」）→ 只回答本人")
 
     # 6 輸出護欄
     ts = time.perf_counter()
@@ -383,9 +395,9 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                  accesses=ctx.accesses, calcs=out["calcs"], guards=out["guards"], usage=usage, unknown=unknown)
     trace["reco"]["picked"] = proactive and {"offer": proactive["offer"], "rule": proactive["rule"], "why": proactive["why"]}
     reasons = []
-    if out["guards"] and (bad or blocked or pii):
+    if out["guards"] and (bad or blocked or pii or fr):
         reasons.append("護欄觸發")
-    if not skills_run and not blocked and not courtesy:
+    if not skills_run and not blocked and not courtesy and not fr:
         reasons.append("未命中情境")
     elif unknown:
         reasons.append("有對不到的詞")

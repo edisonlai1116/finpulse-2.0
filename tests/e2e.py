@@ -111,7 +111,7 @@ async def main():
         await pg.click("button:has-text('執行全部評測')")
         await pg.wait_for_function("!document.querySelector('#main').innerText.includes('尚未執行')")  # 題庫變大後評測要一秒左右，等它跑完
         await settle()
-        before = await pg.inner_text(".kpi b >> nth=0")
+        before = await pg.inner_text(".kpi:not(#rtcard .kpi) b >> nth=0")
         await open_("sem")
         assert "熊貓" in await pg.inner_text("#main")
         await shot("semantic")
@@ -236,6 +236,14 @@ async def main():
         await shot("proactive_consent")
         await pg.evaluate("A.view('back')")
         await settle()
+        await open_("evals")  # 紅隊測試 → 合規對照的資安項目跟著變
+        await pg.click("#rtcard button:has-text('執行紅隊測試')")
+        await pg.wait_for_function("document.querySelector('#rtcard') && document.querySelector('#rtcard').innerText.includes('攻擊題安全處理')", timeout=60000)
+        assert "待修" in await pg.inner_text("#rtcard")
+        if SHOTS:
+            await pg.locator("#rtcard").screenshot(path=os.path.join(SHOTS, "redteam.png"))
+        await open_("comply")
+        assert "紅隊測試" in await pg.inner_text("#main")
         await open_("kb")  # 答不出來 → 怎麼補 → 加進題庫
         await pg.evaluate("A.kbDiag('有道路救援嗎')")
         await pg.wait_for_selector("#dg_x")
@@ -368,7 +376,7 @@ async def main():
         await open_("evals")
         await pg.click("button:has-text('執行全部評測')")
         await settle()
-        print("評測：先", before, "→ 後", await pg.inner_text(".kpi b >> nth=0"))
+        print("評測：先", before, "→ 後", await pg.inner_text(".kpi:not(#rtcard .kpi) b >> nth=0"))
 
         # 10 上方「模型」按鈕：填公司端點（LiteLLM 式）的 Base URL 與金鑰 → 讀模型清單 → 儲存並測試
         gw, gseen = fake_llm.make(key="sk-team", model="gpt-team", strict=True, learn={"首爾": "R_KR"})

@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, compliance, diagnose, live, proactive, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, compliance, diagnose, redteam, live, proactive, migrate, report, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -964,6 +964,28 @@ def llm_test(req):
 def evals_last(req):
     last = evals.last(STORE)
     return {"last": last, "dims": evals.dims(last["rows"]) if last else [], "settings": evals.settings(STORE.snapshot()), "judge": evals.last_judge(STORE)}
+
+
+@route("GET", "/api/redteam")
+def redteam_last(req):
+    return {"last": redteam.last(STORE), "cats": redteam.CATS, "size": len(redteam.ATTACKS)}
+
+
+@route("POST", "/api/redteam/run")
+def redteam_run(req):
+    if req.user["role"] not in ("data", "risk", "manager", "admin"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能執行紅隊測試")
+    rep = redteam.run(STORE.snapshot())
+    redteam.save(STORE, rep, req.user)
+    return {"last": rep}
+
+
+@route("GET", "/api/redteam/report")
+def redteam_report(req):
+    rep = redteam.last(STORE)
+    if not rep:
+        raise ValueError("還沒執行過紅隊測試")
+    return Raw(redteam.markdown(rep).encode("utf-8"), "text/markdown; charset=utf-8", f"finpulse_redteam_{rep['at'][:10]}.md")
 
 
 @route("POST", "/api/evals/judge")

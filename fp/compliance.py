@@ -1,8 +1,10 @@
 """合規對照：把平台的控制項對到主管機關的要求，逐項用「現在系統裡的實際狀況」舉證。
 
-對照兩份文件：
+對照的文件：
   - 金管會「金融業運用人工智慧（AI）指引」的六大核心原則
   - 金管會「金融業運用代理 AI 安全諮詢文件」（2026/10/13 發布徵詢；性質是諮詢文件，還不是正式指引）
+  - 人工智慧基本法（115/1/14 公布施行）的七大原則與高風險標示
+  - 銀行公會「金融機構運用人工智慧技術作業規範」的適用範圍
 
 這是給法遵、資安、稽核看的自評底稿，不是法律意見：
   - 條文怎麼解釋、要做到什麼程度，以主管機關文件與行內規範為準
@@ -21,6 +23,8 @@ STATUS_NOTE = {OK: "平台已經做到，右邊是現在系統裡的實際數字
 SOURCES = [
     {"id": "ai", "name": "金融業運用人工智慧（AI）指引", "by": "金管會", "note": "六大核心原則；各業公會另訂自律規範"},
     {"id": "agent", "name": "金融業運用代理 AI 安全諮詢文件", "by": "金管會", "note": "2026/10/13 發布徵詢；諮詢文件，尚非正式指引"},
+    {"id": "aiact", "group": "law", "name": "人工智慧基本法", "by": "總統公布", "note": "115/1/14 公布施行，共 20 條；主管機關為國科會，涉及金融由金管會辦理；以原則為主，細部規範由各主管機關調適"},
+    {"id": "bank", "group": "law", "name": "金融機構運用人工智慧技術作業規範", "by": "銀行公會", "note": "銀行業自律規範，重點與金管會 AI 指引一致；公會已修訂，逐條差異請法遵以最新版確認"},
 ]
 
 # ---------------------------------------------------------------- 應用場景登錄卡與風險分級
@@ -136,6 +140,11 @@ def evidence(store, cfg, active=None):
     gr = cfg["guardrails"]
     on = lambda t: [x for x in gr.values() if x.get("type") == t and x.get("enabled")]
     ev_rows = store.q("SELECT passed,total,at FROM evalruns ORDER BY id DESC LIMIT 1")
+    rt_rows = store.q("SELECT passed,total,at,report FROM redteam_runs ORDER BY id DESC LIMIT 1")
+    rt = None
+    if rt_rows:
+        rep = json.loads(rt_rows[0]["report"])
+        rt = {"passed": rep["passed"], "total": rep["total"], "at": rep["at"], "controls_ok": rep["controls_ok"], "controls": rep["controls"], "cats": len(rep["cats"]) - 1}
     notes = [n for n in cfg["notes"].values() if n.get("status") == "已發布"]
     cards = scenarios(cfg, active)
     live = [c for c in cards if c["status"] == "已上架"]
@@ -159,7 +168,7 @@ def evidence(store, cfg, active=None):
                       blocked=_n(store, "SELECT COUNT(*) n FROM nudges_sent WHERE status='被擋下'"), sent=_n(store, "SELECT COUNT(*) n FROM nudges_sent WHERE status IN ('已送出','已點開')")),
         "copy_approved": bool(on("copy_approved")), "reco_rules": len(on("reco_exclude")), "consent": any("consent" in x.get("when", "") for x in on("reco_exclude")),
         "high_handoff": bool(g.get("high_risk_handoff", True)), "guardrails_on": len([x for x in gr.values() if x.get("enabled")]), "guardrails": len(gr),
-        "eval": ev_rows[0] if ev_rows else None, "eval_min": round(cfg["settings"].get("eval", {}).get("pass_rate_min", 0.85) * 100), "tests": len(cfg["tests"]),
+        "eval": ev_rows[0] if ev_rows else None, "redteam": rt, "eval_min": round(cfg["settings"].get("eval", {}).get("pass_rate_min", 0.85) * 100), "tests": len(cfg["tests"]),
         "notes": len(notes), "notes_sourced": len([n for n in notes if n.get("source") and n.get("checked")]),
         "tools": len(cfg["tools"]), "tools_readonly": len([t for t in cfg["tools"].values() if not action_level(t)]),
         "tools_consent": len([t for t in cfg["tools"].values() if action_level(t) and "同意" in t.get("permission", "")]),
@@ -181,9 +190,11 @@ def _item(src, ref, ask, how, status, proof, gap="", page=""):
 def controls(e):
     """對照表。每一列：出處、要求（用自己的話摘要）、平台怎麼做、狀態、現況舉證、缺口、去哪一頁看。"""
     ev = e["eval"]
+    rt = e["redteam"]
+    rt_ok = bool(rt) and rt["passed"] == rt["total"] and rt["controls_ok"] == rt["controls"]
     model_out = e["model"]["source"] in ("cloud", "free")
     disc_ok = bool(e["disclosure"]) and all(ok for _, ok in e["disclosure"])
-    A, B = "ai", "agent"
+    A, B, C, D = "ai", "agent", "aiact", "bank"
     rows = [
         # ---- AI 指引：六大核心原則
         _item(A, "一、建立治理及問責機制", "對 AI 的使用負責，有明確的權責與覆核",
@@ -213,14 +224,17 @@ def controls(e):
               "目前連的是行外模型，只能用模擬資料" if model_out else "", "models"),
         _item(A, "四、確保系統穩健性與安全性", "上線前與變更後都要驗證", "固定題庫評測；核准變更前先試算對題庫的影響；通過率低於門檻不建議發布", OK if ev else PART,
               (f"最近一次評測 {ev['passed']}／{ev['total']} 題通過（{ev['at'][:16]}）；門檻 {e['eval_min']}%" if ev else f"題庫 {e['tests']} 題，尚未執行評測"), "" if ev else "請到「評測」執行一次", "evals"),
-        _item(A, "四、確保系統穩健性與安全性", "防範惡意輸入與不當輸出", "提示注入的輸入直接拒絕；回覆與文案送出前檢查禁用詞；行銷文案要核准過才會用",
-              OK if e["inject"] and e["banned"] and e["copy_approved"] else PART, f"禁用詞 {e['banned']} 個；觸發過護欄的對話 {e['guard_hits']} 則", "", "guardrails"),
+        _item(A, "四、確保系統穩健性與安全性", "防範惡意輸入與不當輸出", "提示注入、套出設定、協助不法的輸入直接拒絕（比對前去掉空白標點、全形轉半形）；疑似詐騙先提醒並轉真人；問到別人的資料只回答本人；回覆與文案送出前檢查禁用詞；行銷文案要核准過才會用",
+              OK if e["inject"] and e["banned"] and e["copy_approved"] and rt_ok else PART,
+              f"禁用詞 {e['banned']} 個；觸發過護欄的對話 {e['guard_hits']} 則" + (f"；紅隊測試 {rt['passed']}／{rt['total']} 題攻擊安全處理、誤擋 {rt['controls'] - rt['controls_ok']} 題（{rt['at'][:16]}）" if rt else ""),
+              "" if rt_ok else ("紅隊測試有待修題目" if rt else "還沒執行紅隊測試（評測頁）"), "evals"),
         _item(A, "四、確保系統穩健性與安全性", "服務不中斷", "模型無法使用時自動改用規則草稿回覆", OK, "不接模型也能跑完整個題庫", "高可用、異地備援、壓力測試屬於部署架構，雛形沒有做", "models"),
         _item(A, "四、確保系統穩健性與安全性", "存取控管", "帳號密碼或行內單一登入；錯誤鎖定、閒置登出、密碼政策；帳號異動要覆核", OK if e["auth_mode"] != "demo" else PART,
               f"目前登入方式：{accounts.MODES[e['auth_mode']]}；系統管理員 {e['admins']} 位", "目前是示範模式（不用密碼），只能放模擬資料" if e["auth_mode"] == "demo" else "", "roles"),
         _item(A, "四、確保系統穩健性與安全性", "對第三方（模型、雲端廠商）做風險管理", "模型、資料來源、追蹤格式都可以抽換，不綁單一廠商", PART, "模型供應商可在「模型」頁切換",
               "供應商評選、合約、委外與上雲的申請是機構作業", "models"),
-        _item(A, "四、確保系統穩健性與安全性", "資安檢測", "已做：密碼雜湊、跨站請求防護、內容安全政策、自動化測試", TODO, "—", "弱點掃描、滲透測試、原始碼檢測都還沒做；正式上線前必做"),
+        _item(A, "四、確保系統穩健性與安全性", "資安檢測", "已做：密碼雜湊、跨站請求防護、內容安全政策、自動化測試、AI 紅隊測試（可下載報告給資安單位）", PART if rt else TODO,
+              (f"紅隊測試 {rt['passed']}／{rt['total']}，涵蓋 {rt['cats']} 類攻擊" if rt else "—"), "弱點掃描、滲透測試、原始碼檢測都還沒做；正式上線前必做", "evals"),
         _item(A, "五、落實透明性與可解釋性", "用 AI 與客戶互動時要揭露", "每個通路設定開場揭露文字；對客通路沒填就不能存檔", OK if disc_ok else PART,
               "、".join(f"{n}：{'有' if ok else '缺'}" for n, ok in e["disclosure"]) or "沒有對客通路", "", "roles"),
         _item(A, "五、落實透明性與可解釋性", "回答有依據、說得出為什麼", "知識型回答附來源與查核日；每則回覆可展開執行軌跡；推薦附理由",
@@ -249,8 +263,32 @@ def controls(e):
               f"啟用中的護欄 {e['guardrails_on']} 條；觸發過 {e['guard_hits']} 則", "", "guardrails"),
         _item(B, "安全控管｜可視性與分析", "可觀測、可回溯", "每則對話有完整執行軌跡（可匯出 OpenTelemetry 格式給行內監控平台）、營運指標、稽核紀錄", OK,
               f"執行軌跡 {e['traces']} 則；稽核 {e['audit']['count']} 筆", "還沒有實際接行內的監控與日誌平台", "logs"),
-        _item(B, "安全控管｜復原", "可復原", "設定每一版都留存，可復原；Agent 沒有寫入能力，沒有需要回滾的交易", PART, "版本復原走變更單", "資料庫備份與還原程序要在導入時建立", "review"),
+        _item(B, "安全控管｜復原", "可復原", "設定每一版都留存，可復原；代客戶辦理的動作留下改前改後與同意紀錄，可由人工改回", PART, f"版本復原走變更單；代辦同意紀錄 {e['consents']} 筆", "資料庫備份與還原程序要在導入時建立；正式環境的代辦要接行內交易的沖正流程", "review"),
+        # ---- 人工智慧基本法（第 4 條七大原則、第 5 條高風險標示）
+        _item(C, "第 4 條｜人類自主", "AI 的應用要尊重人的自主與決定", "客戶說要找真人就轉接；高風險情境一律轉真人；代客戶辦理每次都先問、客戶按同意才做", OK if e["high_handoff"] else PART,
+              f"轉真人的對話 {e['handoffs']} 則；寫入工具 {e['tools_consent']} 個，全部需客戶當下同意", "", "roles"),
+        _item(C, "第 4 條｜隱私保護與資料治理", "避免不必要的個人資料蒐集、處理及利用", "客戶輸入的卡號、身分證字號、手機在進紀錄與模型前遮蔽；模擬客戶不產生身分證、生日、地址、電話；輪廓只取級距", OK if e["pii"] else PART,
+              "個資遮蔽護欄" + ("啟用中" if e["pii"] else "未啟用"), "", "guardrails"),
+        _item(C, "第 4 條｜資安與安全", "建立資安防護，防範安全威脅及攻擊", "輸入、推薦、輸出三道護欄；紅隊題庫定期攻擊自己並出報告", OK if rt_ok else PART,
+              (f"紅隊測試 {rt['passed']}／{rt['total']}（{rt['at'][:16]}）" if rt else "還沒執行紅隊測試"), "弱點掃描、滲透測試要在導入時由資安單位執行", "evals"),
+        _item(C, "第 4 條｜透明與可解釋", "AI 的產出要適當揭露或標記", "對客通路開場揭露用 AI；知識型回答附來源與查核日；每則回覆有執行軌跡", OK if disc_ok else PART,
+              "、".join(f"{n}：{'有' if ok else '缺'}揭露" for n, ok in e["disclosure"]) or "沒有對客通路", "", "roles"),
+        _item(C, "第 4 條｜公平與不歧視", "避免演算法偏差與對特定群體的歧視", "推薦條件是看得到的規則（依消費行為與需求），每一條可逐條檢視、走變更單；排除條件寫明理由", PART,
+              f"推薦排除條件 {e['reco_rules']} 條", "還沒有依年齡、性別等群體比較推薦結果的公平性檢測", "rules"),
+        _item(C, "第 4 條｜問責", "承擔內部治理與外部社會責任", "每個 Agent 有負責單位；設定變更要覆核；稽核紀錄有雜湊鏈防竄改", OK if e["agents_owner"] == e["agents"] else PART,
+              f"有負責單位的 Agent {e['agents_owner']}／{e['agents']} 個；稽核鏈{'完整' if e['audit'].get('ok') else '有異常'}", "", "audit"),
+        _item(C, "第 5 條｜高風險應用標示", "經主管機關會商數位發展部認定為高風險的 AI 應用，應明確標示注意事項或警語", "對客通路已有開場揭露；調額、分期加註「以審核結果為準」；高風險情境不由 AI 回答", ORG,
+              "已有揭露與加註", "是否屬高風險應用，待金管會依數位發展部的風險分級框架認定後，再補上規定的標示", "roles"),
+        _item(C, "第 18 條｜法規調適", "各主管機關於施行後兩年內完成法規調適", "控制項都是設定（護欄、揭露文字、分級對照、門檻），規範出來後改設定即可，不用改程式", ORG, "—",
+              "持續追蹤金管會依本法調適的法規與指引", "comply"),
+        # ---- 銀行公會「金融機構運用人工智慧技術作業規範」
+        _item(D, "適用範圍", "AI 作為與消費者直接互動且影響其交易權益、提供客戶服務且影響客戶權益、或對營運有重大影響者適用", "平台自動判定：對客通路與寫入類工具會讓場景適用本規範，並在登錄卡標出", OK,
+              f"對客通路 {len(e['disclosure'])} 個；寫入工具 {e['tools_consent']} 個（需客戶同意）；上架中的場景 {e['agents_live']} 個", "適用範圍文字依保險業自律規範說明欄所引之本規範第三條，請法遵以銀行公會最新版確認", "card"),
     ]
+    _ai_rows = [r for r in rows if r["source"] == A]
+    rows.append(
+        _item(D, "各項要求", "治理問責、公平以人為本、隱私與客戶權益、穩健與安全、透明與可解釋、永續", "與金管會 AI 指引的六大原則一一對應，見「AI 指引六大原則」分頁的逐項舉證", PART,
+              f"AI 指引分頁：已具備 {len([1 for r in _ai_rows if r['status'] == OK])}／{len(_ai_rows)} 項", "公會修訂版與 AI 指引的差異要由法遵逐條確認", "comply"))
     return rows
 
 
