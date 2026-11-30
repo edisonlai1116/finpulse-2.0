@@ -2,6 +2,8 @@
 rem FinPulse Agent Platform - Windows: double-click to start
 rem (messages are in English on purpose: batch files with non-ASCII text break on some Windows setups)
 setlocal
+set "HERE=%~dp0"
+if "%HERE:~0,2%"=="\\" goto unc
 cd /d "%~dp0"
 set PYTHONUTF8=1
 
@@ -44,6 +46,16 @@ echo.
 echo Python 3.7 or newer was not found on this computer.
 echo Install Python from the company software center (or python.org), tick "Add python.exe to PATH", then run start.bat again.
 echo No extra packages and no internet access are needed.
+echo.
+pause
+exit /b 1
+
+:unc
+echo.
+echo This folder is on a network share:
+echo   "%HERE%"
+echo Please copy the whole folder to this computer first, e.g. C:\FinPulse or D:\FinPulse, then run it there.
+echo Windows cannot run from a \\server\ path, and the database must not live on a shared drive.
 echo.
 pause
 exit /b 1
