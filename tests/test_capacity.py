@@ -81,6 +81,7 @@ class HttpHardeningTest(unittest.TestCase):
         server.make_store(":memory:", reset=True)
         cls.old_timeout, server.Handler.timeout = server.Handler.timeout, 1
         cls.old_max, server.Server.max_conn = server.Server.max_conn, 8
+        cls.old_deadline, server.Handler.deadline = server.Handler.deadline, 2
         cls.srv = server.Server(("127.0.0.1", 0), server.Handler)
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -88,7 +89,7 @@ class HttpHardeningTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
-        server.Handler.timeout, server.Server.max_conn = cls.old_timeout, cls.old_max
+        server.Handler.timeout, server.Server.max_conn, server.Handler.deadline = cls.old_timeout, cls.old_max, cls.old_deadline
 
     def raw(self, length, body=b"", wait=5):
         return httpbench._raw(self.port, httpbench._post_head(self.port, length), body, wait=wait)
@@ -102,6 +103,37 @@ class HttpHardeningTest(unittest.TestCase):
         self.assertEqual(self.raw(b"7", b"[1,2,3]")[0], 400)  # 陣列不是物件
         self.assertEqual(httpbench._normal(self.port), 200)
         self.assertTrue(server.json_depth_ok(b'{"a":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["}'))  # 字串裡的括號不算
+
+    def test_smuggling_shapes_are_rejected(self):
+        head = httpbench._post_head(self.port, b"2", b"Transfer-Encoding: chunked\r\n")
+        self.assertEqual(httpbench._raw(self.port, head, b"{}")[0], 400)
+        head = httpbench._post_head(self.port, b"2", b"Content-Length: 2\r\n")
+        self.assertEqual(httpbench._raw(self.port, head, b"{}")[0], 400)
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/chat", data=json.dumps({"customer": "C001", "text": 123}).encode(),
+                                     headers={"X-User": "u_data", "Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req)
+        self.assertEqual(cm.exception.code, 400)
+
+    def test_header_drip_is_cut_by_total_deadline(self):
+        import socket
+        import time
+        sk = socket.create_connection(("127.0.0.1", self.port), timeout=8)
+        sk.sendall(b"GET /api/boot HTTP/1.1\r\n")
+        t0, closed = time.perf_counter(), False
+        for k in range(8):
+            time.sleep(0.6)  # 每次都在逐次讀取的逾時（1 秒）之內送一行
+            try:
+                sk.sendall(b"X-Slow: 1\r\n")
+            except OSError:
+                closed = True
+                break
+        else:
+            sk.settimeout(3)
+            closed = sk.recv(16) == b""
+        sk.close()
+        self.assertTrue(closed)
+        self.assertLess(time.perf_counter() - t0, 5)
 
     def test_slow_body_is_cut_and_others_still_served(self):
         holder = {}
@@ -142,7 +174,7 @@ class HttpHardeningTest(unittest.TestCase):
 
 class HttpBenchTest(unittest.TestCase):
     def test_subprocess_bench(self):
-        r = httpbench.run(levels=(5,), seconds=1.0, max_conn=64)
+        r = httpbench.run(levels=(5,), seconds=1.0, max_conn=64, force=True)
         self.assertEqual(r["rows"][0]["errors"], 0)
         self.assertGreater(r["rows"][0]["ok"], 0)
         bad = [c["what"] + "：" + c["got"] for c in r["checks"] if not c["ok"]]

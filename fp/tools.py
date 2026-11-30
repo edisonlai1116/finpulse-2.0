@@ -181,9 +181,21 @@ def list_campaigns(ctx):
     return {"items": items, "n": len(items), "any_unregistered": any(not i["registered"] for i in items)}
 
 
+def _named_held(ctx):
+    """問題裡點名、而且客戶持有的卡（「DAWHO 卡年費多少」）；沒點名就用剛才在比的卡，再沒有就第一張。"""
+    cards = ctx.bank.cards(ctx.cid)
+    low = (ctx.text or "").lower().replace(" ", "")
+    for k in cards:
+        p = ctx.cfg["products"].get(k["id"], {})
+        names = [p.get("short", ""), p.get("name", "")] + [p.get("short", "").replace("卡", "")]
+        if any(len(n.replace(" ", "")) >= 2 and n.lower().replace(" ", "") in low for n in names):
+            return k
+    return next((k for k in cards if k["id"] == ctx.session.get("best_card")), cards[0])
+
+
 @tool("fee_status")
 def fee_status(ctx):
-    card = ctx.bank.cards(ctx.cid)[0]
+    card = _named_held(ctx)
     p = ctx.cfg["products"][card["id"]]
     ctx.access("商品資料庫", "年費", f"{p['name']} {expr.fmt_nt(p['fee']) if p['fee'] else '—'}・{p['fee_note']}")
     return {"name": p["name"], "fee": p["fee"], "note": p["fee_note"]}
@@ -275,7 +287,8 @@ def compare_overseas(ctx):
     return out
 
 
-TARGET_LIMIT = re.compile(r"(調高|調整|提高|拉高|調|提升|增加|升)[^，。,？?]{0,6}(到|至|成|為)")
+TARGET_LIMIT = re.compile(r"(調高|調整|提高|拉高|調低|降低|調降|減少|降|調|提升|增加|升)[^，。,？?]{0,6}(到|至|成|為)")
+LOWER_LIMIT = re.compile(r"調低|降低|調降|減少|降到|降為|降至")
 
 
 CATEGORY_RATE = {"網購": "online"}  # 消費類別用商品資料庫的哪一個回饋欄位；沒列的用國內一般回饋
@@ -311,7 +324,7 @@ def check_limit(ctx):
     amount, target = ctx.amount, None
     if amount and TARGET_LIMIT.search(ctx.text or ""):  # 「額度調高到 10 萬」：10 萬是想要的額度，不是要刷的金額（審查 R1）
         amount, target = None, ctx.amount
-    out = {"card": card["id"], "avail": card["avail"], "limit": card["limit"], "amount": amount, "target": target, "enough": None, "gap": 0, "alt": None, "last_trip": 0, "calc": ""}
+    out = {"card": card["id"], "avail": card["avail"], "limit": card["limit"], "amount": amount, "target": target, "lower": bool(target and LOWER_LIMIT.search(ctx.text or "")), "enough": None, "gap": 0, "alt": None, "last_trip": 0, "calc": ""}
     if target:
         out["calc"] = f"想要的額度 {expr.fmt_nt(target)} vs 目前信用額度 {expr.fmt_nt(card['limit'])}"
     if amount:

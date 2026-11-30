@@ -380,10 +380,17 @@ class CommonQuestionsTest(unittest.TestCase):
             self.assertFalse(r.get("proactive"), q)
             self.assertNotIn("DAWHO", t, q)
 
+    def test_out_of_scope_only_when_asking_for_advice(self):
+        for q in ("刷卡買基金算不算一般消費", "我不是要問基金，我要問信用卡回饋", "有沒有推薦的卡，我常買股票", "大戶等級的資產門檻，基金算在裡面嗎"):
+            _, r = self.ask("C002", q)
+            self.assertNotIn("invest_redirect", [s["id"] for s in r["trace"]["route"]["skills"]], q)
+        _, r = self.ask("C001", "我想投資，有什麼建議")
+        self.assertEqual([s["id"] for s in r["trace"]["route"]["skills"]], ["invest_redirect"])
+
     def test_typo_fix_is_conservative(self):
         from fp import semantic
         self.assertEqual(semantic.correct(self.cfg, "幣陪卡的貴兵室")[0], "幣倍卡的貴賓室")
-        for q in ("保倍卡機場貴賓室", "這張卡有貴賓室嗎", "這期要繳多少", "上個月外送花多少"):
+        for q in ("保倍卡機場貴賓室", "這張卡有貴賓室嗎", "這期要繳多少", "上個月外送花多少", "東海道新幹線刷哪張", "貴賓卡", "接送車"):
             self.assertEqual(semantic.correct(self.cfg, q), (q, []), q)
         _, r = self.ask("C001", "幣陪卡的貴兵室")
         self.assertEqual(r["trace"]["understand"]["fixed"][0], {"said": "幣陪卡", "as": "幣倍卡"})
@@ -398,6 +405,11 @@ class CommonQuestionsTest(unittest.TestCase):
         t, _ = self.ask("C002", "額度可以調高到10萬嗎")
         self.assertIn("NT$100,000", t)
         self.assertNotIn("還差", t)
+        t, _ = self.ask("C001", "額度調低到3萬")
+        self.assertIn("調低", t)
+        self.assertNotIn("已經有", t)
+        t, _ = self.ask("C002", "額度調到二十萬")
+        self.assertIn("NT$200,000", t)
         t, _ = self.ask("C001", "大概刷 5 萬額度夠嗎")
         self.assertIn("還差", t)  # 一般說法照舊當成消費金額
         t, r = self.ask("C001", "卡費繳不出來怎麼辦")

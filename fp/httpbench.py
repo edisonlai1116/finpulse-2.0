@@ -25,6 +25,8 @@ QUESTIONS = ["這期卡費多少？", "上個月刷了多少？", "額度還剩�
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEVELS = (20, 50, 100)
 BENCH_TIMEOUT = 3  # 子程序的連線逾時（正式預設 20 秒；測試用 3 秒才不用等太久）
+BENCH_DEADLINE = 4  # 子程序的整個請求總時限（正式預設 30 秒）
+COOLDOWN_S = 300  # 兩次實測至少隔幾秒（會吃這台機器的 CPU，不能被一直按）
 LAST = {}
 _LOCK = threading.Lock()
 
@@ -123,11 +125,12 @@ def _normal(port):
         return None
 
 
-def abuse_checks(port, timeout=BENCH_TIMEOUT, max_conn=None):
+def abuse_checks(port, timeout=BENCH_TIMEOUT, max_conn=None, deadline=None):
+    deadline = deadline or BENCH_DEADLINE
     rows = []
 
-    def add(what, how, expect, got, ok):
-        rows.append({"what": what, "how": how, "expect": expect, "got": got, "ok": bool(ok)})
+    def add(what, how, expect, got, ok, note=""):
+        rows.append({"what": what, "how": how, "expect": expect, "got": got, "ok": bool(ok), "note": note})
 
     code, sec, _ = _raw(port, _post_head(port, b"-1"))
     add("內容長度是負數", "Content-Length: -1", "立刻拒絕（400）", f"{code or '沒有回應'}・{sec} 秒", code == 400 and sec < 2)
@@ -149,6 +152,36 @@ def abuse_checks(port, timeout=BENCH_TIMEOUT, max_conn=None):
     code, sec, closed = holder.get("r", (None, 0, False))
     add("送一半就停（慢速攻擊）", "宣告 1000 位元組、只送 2 個", f"{timeout} 秒逾時關閉；同時間正常請求照常",
         f"{'已關閉' if closed else '仍占住'}・{sec} 秒；正常請求 {normal or '失敗'}", closed and sec <= timeout + 2 and normal == 200)
+
+    # 每秒送一行標頭、永遠不送完：每次讀取都沒有逾時，要靠「整個請求的總時限」切斷
+    t0 = time.perf_counter()
+    closed = False
+    try:
+        sk = socket.create_connection(("127.0.0.1", port), timeout=deadline + 6)
+        sk.sendall(b"POST /api/chat HTTP/1.1\r\nHost: x\r\n")
+        for k in range(int(deadline) + 6):
+            time.sleep(1)
+            try:
+                sk.sendall(b"X-Slow-%d: 1\r\n" % k)
+            except OSError:
+                closed = True
+                break
+            sk.setblocking(False)
+            try:
+                if sk.recv(16) == b"":
+                    closed = True
+                    break
+            except BlockingIOError:
+                pass
+            except OSError:
+                closed = True
+                break
+            sk.setblocking(True)
+        sk.close()
+    except OSError:
+        closed = True
+    sec = round(time.perf_counter() - t0, 1)
+    add("慢慢送標頭（每秒一行）", "標頭永遠送不完", f"整個請求 {deadline:g} 秒內沒送完就切斷", f"{'已切斷' if closed else '仍占住'}・{sec} 秒", closed and sec <= deadline + 3)
 
     # 一次開很多條不送資料的連線：超過上限的立刻收到 503，逾時後釋放、服務恢復
     if max_conn:
@@ -172,8 +205,9 @@ def abuse_checks(port, timeout=BENCH_TIMEOUT, max_conn=None):
             s.close()
         time.sleep(0.3)
         after = _normal(port)
-        add("一次開很多條閒置連線", f"{n} 條連線都不送資料", f"超過上限 {max_conn} 的立刻回 503；{timeout} 秒後釋放、服務恢復",
-            f"{busy} 條收到 503；之後正常請求 {after or '失敗'}", busy >= 30 and after == 200)
+        add("一次開很多條閒置連線", f"{n} 條連線都不送資料", f"超過上限 {max_conn} 的立刻回 503（伺服器不被拖垮）；{timeout} 秒後釋放、服務恢復",
+            f"{busy} 條收到 503；之後正常請求 {after or '失敗'}", busy >= 30 and after == 200,
+            note="攻擊進行中，正常客戶也可能拿到「請稍後再試」。依來源限流要放在前端閘道或 WAF（每個 IP 的連線數與速率），應用程式本身只負責不被拖垮、能自動恢復。")
     return rows
 
 
@@ -201,16 +235,20 @@ def _wait_up(port, proc, limit=40.0):
     return False
 
 
-def run(levels=LEVELS, seconds=4.0, max_conn=256, backlog=512):
+def run(levels=LEVELS, seconds=5.0, max_conn=256, backlog=512, force=False):
     """另開一個伺服器程序實測。同一時間只跑一份。"""
     if not _LOCK.acquire(blocking=False):
         raise RuntimeError("已經有一份 HTTP 實測在跑，請稍候")
+    wait = COOLDOWN_S - (time.time() - LAST.get("ts", 0))
+    if wait > 0 and not force:
+        _LOCK.release()
+        raise RuntimeError(f"剛跑過 HTTP 實測，請 {int(wait // 60) + 1} 分鐘後再試（實測會占用這台機器的運算資源）")
     tmp = tempfile.mkdtemp(prefix="fp_httpbench_")
     proc = None
     try:
         port = _free_port()
         env = {k: v for k, v in os.environ.items() if not k.startswith("FP_") and k not in ("RENDER", "PORT")}
-        env.update(FP_POP_N="2000", FP_AUTOLEARN="0", FP_FREE_LLM="0", FP_VAULT=os.path.join(tmp, "vault"), FP_SOCKET_TIMEOUT=str(BENCH_TIMEOUT),
+        env.update(FP_POP_N="2000", FP_AUTOLEARN="0", FP_FREE_LLM="0", FP_VAULT=os.path.join(tmp, "vault"), FP_SOCKET_TIMEOUT=str(BENCH_TIMEOUT), FP_REQUEST_DEADLINE=str(BENCH_DEADLINE),
                    FP_MAX_CONN=str(max_conn), FP_BACKLOG=str(backlog), PYTHONIOENCODING="utf-8")
         proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py"), "--db", os.path.join(tmp, "bench.db"), "--reset", "--host", "127.0.0.1", "--port", str(port)],
                                 cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -222,12 +260,12 @@ def run(levels=LEVELS, seconds=4.0, max_conn=256, backlog=512):
         for i, u in enumerate(levels):
             r = http_load(base, users=u, seconds=seconds, seed=i)
             rows.append({k: r[k] for k in ("users", "rps", "p50_ms", "p95_ms", "p99_ms", "ok", "errors", "error_rate_pct", "status_codes")})
-        checks = abuse_checks(port, BENCH_TIMEOUT, max_conn)
+        checks = abuse_checks(port, BENCH_TIMEOUT, max_conn, BENCH_DEADLINE)
         alive = _normal(port) == 200 and proc.poll() is None
         res = {"rows": rows, "checks": checks, "alive": alive, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds_each": seconds, "cores": os.cpu_count(),
-               "settings": {"backlog": backlog, "max_conn": max_conn, "timeout_s": BENCH_TIMEOUT, "prod_timeout_s": 20, "body_mb": 6, "v1_body_kb": 64, "json_depth": 32},
+               "settings": {"backlog": backlog, "max_conn": max_conn, "timeout_s": BENCH_TIMEOUT, "prod_timeout_s": 20, "deadline_s": BENCH_DEADLINE, "prod_deadline_s": 30, "body_mb": 6, "v1_body_kb": 64, "json_depth": 32},
                "python": sys.version.split()[0]}
-        LAST["http"] = res
+        LAST["http"], LAST["ts"] = res, time.time()
         return res
     finally:
         if proc and proc.poll() is None:

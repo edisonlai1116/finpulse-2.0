@@ -10,6 +10,16 @@ _AMT_WAN = re.compile(r"(\d+(?:\.\d+)?)\s*萬")
 _AMT_K = re.compile(r"(\d+)\s*千")
 _AMT_N = re.compile(r"(\d{4,7})")
 _PERIODS = re.compile(r"(\d+)\s*期")
+_AMT_WAN_CN = re.compile(r"([一二兩三四五六七八九十]{1,4})\s*萬")
+_CN_N = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _cn_num(t):
+    """十、二十、三十五、兩 這類一到九十九的國字數字。"""
+    if "十" in t:
+        a, _, b = t.partition("十")
+        return (_CN_N.get(a, 1) if a else 1) * 10 + (_CN_N.get(b, 0) if b else 0)
+    return _CN_N.get(t, 0) if len(t) == 1 else 0
 
 
 def understand(cfg, text):
@@ -36,8 +46,11 @@ def understand(cfg, text):
     amount = None
     amt_text = _PERIODS.sub(" ", text)
     m = _AMT_WAN.search(amt_text)
+    mc = _AMT_WAN_CN.search(amt_text)
     if m:
         amount = float(m.group(1)) * 10000
+    elif mc and _cn_num(mc.group(1)):
+        amount = _cn_num(mc.group(1)) * 10000
     else:
         m = _AMT_K.search(amt_text)
         if m:
@@ -71,7 +84,8 @@ def suggest_concept(cfg, term):
 
 # ---------------------------------------------------------------- 錯字容錯
 # 客戶打字常用同音字（「幣陪卡的貴兵室」）。只對「名詞」做：商品名稱、活動名稱、地區與消費類別的說法、權益名稱。
-# 規則刻意保守：三個字以上、只差一個字、差的那個字不是虛詞或數字、候選只有一個、那一段本身不是詞庫裡的詞。
+# 規則刻意保守：三個字以上、只差中間的一個字、那個字不是虛詞、候選只有一個、那一段本身不是詞庫或知識庫裡的名稱。
+# 寧可改不到（「大護卡」「日笨」改不到，交給知識缺口回報）也不要改錯。
 # 問法（「繳多少」「哪張卡」）不做，避免把「這張卡」改成「哪張卡」這種誤判。
 FUZZY_CONCEPTS = ("BENEFIT", "PICKUP")
 FUZZY_KINDS = ("地區", "消費類別")
@@ -123,7 +137,7 @@ def correct(cfg, text):
             cands = []
             for w in words:
                 diff = [k for k in range(L) if w[k] != win[k]]
-                if len(diff) == 1 and win[diff[0]] not in _FUNC:
+                if len(diff) == 1 and 0 < diff[0] < L - 1 and win[diff[0]] not in _FUNC:  # 只改中間的字：頭尾不同多半是另一個真的詞（東海道≠北海道、貴賓卡≠貴賓室）
                     cands.append(w)
             if len(set(cands)) == 1:
                 fixes.append((win, cands[0]))

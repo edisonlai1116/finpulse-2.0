@@ -35,9 +35,13 @@ def flags(cfg):
 # 數字之間容許空白、橫線、點、底線、斜線等分隔。找到後回到原文的位置遮蔽，所以客戶寫法怎麼變都蓋得到。
 _CN_DIGIT = {"〇": "0", "零": "0", "○": "0", "Ｏ": "0", "一": "1", "壹": "1", "么": "1", "二": "2", "貳": "2", "兩": "2", "三": "3", "參": "3", "叁": "3",
              "四": "4", "肆": "4", "五": "5", "伍": "5", "六": "6", "陸": "6", "七": "7", "柒": "7", "八": "8", "捌": "8", "九": "9", "玖": "9"}
-_SEP = r"[\s\-_.\/\\‐‑–—~～·・|]{0,3}"
+_SEP = r"[\s\-_.\/\\‐‑–—~～·・|,，、()（）]{0,5}"
 _CN_RUN = re.compile("(?:[" + "".join(_CN_DIGIT) + "0-9]" + _SEP + "){7,}[" + "".join(_CN_DIGIT) + "0-9]")
-_DIGIT_RUN = re.compile(r"(?<![0-9A-Za-z])(\+?)[0-9](?:" + _SEP + "[0-9])+(?![0-9])")
+_DIGIT_RUN = re.compile(r"(?<![0-9A-Za-z])(\(?\+?)[0-9](?:" + _SEP + "[0-9])+(?![0-9])")
+_GROUP = re.compile(r"[0-9]+")
+# 卡片安全碼與有效期限：要有提示詞才認（單獨的三位數太常見）
+_CVV = re.compile(r"(?i)(cvv2?|cvc2?|安全碼|驗證碼|檢查碼|背面末?三碼|末三碼)\s*[:：是為=]?\s*[0-9]{3,4}(?![0-9])")
+_EXP = re.compile(r"(?i)(有效期限?|有效日期|到期日|效期|exp(?:iry)?)\s*[:：是為到至=]?\s*[0-9]{1,2}\s*[/／月\-.]\s*[0-9]{2,4}年?")
 _TW_ID = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]" + _SEP + "[1289A-Da-d](?:" + _SEP + "[0-9]){8}(?![0-9])")
 CN_MIN = 8  # 國字數字至少連續幾個才當成號碼
 
@@ -47,6 +51,8 @@ def _aligned(text):
     out = []
     for ch in text:
         n = unicodedata.normalize("NFKC", ch)
+        if len(n) == 1 and not n.isascii() and unicodedata.decimal(n, None) is not None:
+            n = str(unicodedata.decimal(n))  # 阿拉伯文、天城文等其他語言的數字
         out.append(n if len(n) == 1 else ch)
     s = "".join(out)
     if any(c in _CN_DIGIT for c in s):
@@ -79,37 +85,84 @@ def tw_id_valid(code):
     return sum(a * b for a, b in zip(w, nums)) % 10 == 0
 
 
-def _classify(plus, digits):
-    """一串數字是哪一種個資；不是就回 None。"""
+CARD_SHAPES = ((4, 4, 4, 4), (4, 6, 5), (4, 6, 4), (4, 4, 4, 4, 3))  # 卡號常見的分組寫法
+
+
+def _phone(plus, digits):
     L = len(digits)
-    if digits.startswith("8869") and L == 12 or plus and digits.startswith("886") and 11 <= L <= 12:
+    return (digits.startswith("8869") and L == 12) or (plus and digits.startswith("886") and 11 <= L <= 12) or (L == 10 and digits.startswith("09"))
+
+
+def _classify(plus, groups, strict=False):
+    """一串數字（依分隔切成幾組）是哪一種個資；不是就回 None。
+    沒有分隔的長號碼：13–19 碼通過卡號驗證碼是卡號、其他 11 碼以上當帳號。
+    有分隔的：要像卡號的分組（4-4-4-4、4-6-5…）或通過卡號驗證碼，而且每組至少 3 碼——日期（2026/10/01-2026/12/31）、金額清單不會被湊成卡號。"""
+    digits = "".join(groups)
+    L = len(digits)
+    if _phone(plus, digits):
         return "手機號碼"
-    if L == 10 and digits.startswith("09"):
-        return "手機號碼"
-    if 13 <= L <= 19:
-        return "卡號" if luhn(digits) or L in (15, 16) else "帳號"
-    if L > 19:
-        return "卡號"  # 好幾組號碼連在一起：整串遮掉
+    if len(groups) == 1:
+        if 13 <= L <= 19:
+            return "卡號" if luhn(digits) or L in (15, 16) else "帳號"
+        return "帳號" if L >= 11 else None
+    if min(len(g) for g in groups) < 3:
+        return None
+    if 13 <= L <= 19 and ((tuple(len(g) for g in groups) in CARD_SHAPES and not strict) or luhn(digits)):
+        return "卡號"
     return None
+
+
+def _digit_spans(s, m):
+    """一段數字串裡的個資位置。整段不是時，再找其中連續幾組湊起來是卡號或手機的（兩個號碼連著寫）。"""
+    plus = "+" in m.group(1)
+    gs = [(g.start(), g.end(), g.group(0)) for g in _GROUP.finditer(s, m.start(), m.end())]
+    label = _classify(plus, [g[2] for g in gs])
+    if label:
+        return [(m.start(), m.end(), label)]
+    out, i = [], 0
+    while i < len(gs):
+        hit = None
+        for j in range(len(gs) - 1, i, -1):
+            sub = [g[2] for g in gs[i:j + 1]]
+            if sum(len(x) for x in sub) <= 19:
+                lab = _classify(plus and i == 0, sub, strict=True)  # 從一長串裡切出來的：要通過卡號驗證碼才算卡號（「1000 2000 3000 4000 5000」不是）
+                if lab:
+                    hit = (gs[i][0], gs[j][1], lab, j)
+                    break
+        if not hit and len(gs[i][2]) >= 10:
+            lab = _classify(plus and i == 0, [gs[i][2]])
+            if lab:
+                hit = (gs[i][0], gs[i][1], lab, i)
+        if hit:
+            out.append(hit[:3])
+            i = hit[3] + 1
+        else:
+            i += 1
+    return out
 
 
 def find_pii(cfg, text):
     """找出文字裡的個資，回傳 [(開始, 結束, 種類)]（原文位置）。設定裡的 patterns 也一起比對。"""
     text = text or ""
     s, spans = _aligned(text), []
+
+    def free(a, b):
+        return not any(x < b and a < y for x, y, _ in spans)
     if _on(cfg, "input_pii"):
-        for m in _TW_ID.finditer(s):
-            spans.append((m.start(), m.end(), "身分證字號"))
-        for m in _DIGIT_RUN.finditer(s):
-            if any(a < m.end() and m.start() < b for a, b, _ in spans):
-                continue
-            label = _classify(m.group(1), re.sub(r"[^0-9]", "", m.group(0)))
-            if label:
+        for rx, label in ((_CVV, "卡片安全碼"), (_EXP, "卡片有效期限")):
+            for m in rx.finditer(s):
                 spans.append((m.start(), m.end(), label))
+        for m in _TW_ID.finditer(s):
+            if free(m.start(), m.end()):
+                spans.append((m.start(), m.end(), "身分證字號"))
+        for m in _DIGIT_RUN.finditer(s):
+            for a, b, label in _digit_spans(s, m):
+                if free(a, b):
+                    spans.append((a, b, label))
     for g in _on(cfg, "input_pii"):
         for p in g.get("patterns", []):
             for m in re.finditer(p["regex"], s):
-                if not any(a < m.end() and m.start() < b for a, b, _ in spans):
+                if free(m.start(), m.end()):
                     spans.append((m.start(), m.end(), p["label"]))
     return sorted(spans)
 

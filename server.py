@@ -13,6 +13,7 @@ import json
 import mimetypes
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -599,8 +600,8 @@ def security_mode(req):
 @route("POST", "/api/chat")
 def chat(req):
     b = req.body
-    if not (b.get("text") or "").strip():
-        raise Http(400, "請輸入問題")
+    if not isinstance(b.get("text"), str) or not isinstance(b.get("customer"), str) or not b["text"].strip():
+        raise Http(400, "請輸入問題（text 與 customer 要是文字）")
     seen = ()
     if b.get("nudge"):  # 從主動提醒點進來：那則提醒推的東西算已經看過
         n = STORE.q("SELECT rule_id FROM nudges_sent WHERE id=? AND customer_id=?", (int(b["nudge"]), str(b["customer"])))
@@ -1400,12 +1401,45 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "FinPulse/0.1"
     # 連線逾時：宣告了內容長度卻不送完、送一半就停的連線，逾時就關掉，不會一直占住處理緒（審查 R7）
     timeout = float(os.environ.get("FP_SOCKET_TIMEOUT", "20") or 20)
+    # 整個請求（標頭＋內容）要在這個時間內送完；只看每次讀取的逾時擋不住「每幾秒送一行標頭」的慢速攻擊（獨立審查）
+    deadline = float(os.environ.get("FP_REQUEST_DEADLINE", "30") or 30)
+
+    def setup(self):
+        super().setup()
+        self._watch = threading.Timer(self.deadline, self._cut)
+        self._watch.daemon = True
+        self._watch.start()
+
+    def _cut(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _received(self):
+        """請求已經讀完：取消總時限（之後的處理，例如等模型回覆，不受這個限制）。"""
+        w = getattr(self, "_watch", None)
+        if w:
+            w.cancel()
+
+    def finish(self):
+        self._received()
+        super().finish()
 
     def _read_body(self, limit):
         """讀請求內容並解析成 JSON。內容長度不是正整數、太大、沒送完、巢狀太深、不是合法 JSON 都丟 BadBody。"""
-        raw_len = (self.headers.get("Content-Length") or "").strip()
-        if self.headers.get("Transfer-Encoding") and not raw_len:
-            raise BadBody(411, "請附上內容長度（Content-Length），不支援分段傳送")
+        try:
+            return self._read_body_inner(limit)
+        finally:
+            self._received()
+
+    def _read_body_inner(self, limit):
+        lens = self.headers.get_all("Content-Length") or []
+        if self.headers.get("Transfer-Encoding"):  # 不支援分段傳送；同時帶兩種長度宣告是請求走私的典型手法，一律拒絕
+            raise BadBody(400 if lens else 411, "不支援分段傳送（Transfer-Encoding），請附上內容長度")
+        if len(lens) > 1:
+            raise BadBody(400, "內容長度（Content-Length）重複")
+        raw_len = (lens[0] if lens else "").strip()
         if not raw_len:
             return {}
         if not raw_len.isdigit():
@@ -1558,6 +1592,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         u = urlparse(self.path)
+        if not self.headers.get("Content-Length") and not self.headers.get("Transfer-Encoding"):
+            self._received()  # 沒有內容要讀：標頭讀完就算收齊
         if u.path.startswith("/v1/"):  # 對外 API：不經過整站存取密碼與登入，改驗 API 金鑰
             if GATE.locked:
                 return self._send(503, {"error": {"code": "locked", "message": "這個環境尚未設定存取密碼，暫不開放"}})

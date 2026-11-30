@@ -28,7 +28,11 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
             s = cfg["skills"].get(sid)
             if s and s.get("enabled", True) and sid not in owner:
                 owner[sid] = a
-    triggered = [s for s in cfg["skills"].values() if set(U["ids"]) & set(s["triggers"])]
+    low = (text or "").lower()
+    # 情境可以要求「問題裡還要有這些字之一」（need_words）或「有這些字就不是」（unless_words）：
+    # 例如投資婉拒只在「推薦／要買／建議」這類請教時才攔，「刷卡買基金算不算一般消費」是信用卡問題，不攔
+    word_ok = lambda s: (not s.get("need_words") or any(w.lower() in low for w in s["need_words"])) and not any(w.lower() in low for w in s.get("unless_words", []))
+    triggered = [s for s in cfg["skills"].values() if set(U["ids"]) & set(s["triggers"]) and word_ok(s)]
     matched = [s for s in triggered if s["id"] in owner]
     keep = {}
     for concept in U["ids"]:
