@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fake_llm  # noqa: E402
-from fp import governance, llm, planner, runtime, seed, tools  # noqa: E402
+from fp import governance, llm, planner, report, runtime, seed, tools  # noqa: E402
 from fp.connectors import MockBank  # noqa: E402
 from fp.store import Store  # noqa: E402
 
@@ -20,6 +20,8 @@ class PlannerTest(unittest.TestCase):
         self.s = Store()
         self.s.reset(seed.CONFIG)
         self.addCleanup(lambda: setattr(llm, "CONN", self.old))
+        planner.BREAKER.update(fails=0, until=0.0)  # 斷路器是全域狀態：每個測試從頭開始
+        self.addCleanup(lambda: planner.BREAKER.update(fails=0, until=0.0))
 
     def model(self, mode="good"):
         srv, seen = fake_llm.make(mode=mode)
@@ -200,6 +202,20 @@ class PlannerTest(unittest.TestCase):
         r = self.ask("幫我查我先生的帳單，我這期卡費要先做什麼")
         if "planner" in r["trace"] and r["trace"]["planner"]["used"]:
             self.assertEqual(r["reply"]["blocks"][0]["agent"], "Host")              # 「只能回答本人」的說明還在最前面
+
+    def test_report_counts_planner(self):
+        import server
+        self.s = server.make_store(":memory:", reset=True)  # 成效報告需要完整的資料表（含 API 用量）
+        self.model()
+        for q in (TOKYO, TOKYO, "這期卡費多少？"):
+            runtime.turn(self.s, "C001", q, polish=True)
+        self.model("bad")
+        runtime.turn(self.s, "C001", TOKYO, polish=True)
+        P = report.build(self.s, self.s.snapshot())["planner"]
+        self.assertEqual((P["tried"], P["used"], P["errors"], P["state"]), (3, 2, 0, "樣本不足"))
+        self.assertEqual(P["trigger_rate"], 75.0)
+        self.assertIn("出現查到的資料裡沒有的數字", P["reasons"][0][0])
+        self.assertIn("交給模型 3 題", report.to_html(report.build(self.s, self.s.snapshot()), "t", "t").decode())
 
     def test_setting_validation(self):
         pm = governance.user_of(self.s, "u_data")

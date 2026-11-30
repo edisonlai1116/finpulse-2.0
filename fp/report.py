@@ -10,6 +10,7 @@ import json
 from .store import now
 
 MIN_SAMPLE = 30
+PLAN_MIN = 20  # 模型規劃：至少嘗試這麼多題才下「採用率」的結論
 TARGETS = [  # 代號、名稱、方向、預設門檻、單位
     ("answer_rate", "回答率", ">=", 80, "%"), ("handoff_rate", "轉真人率", "<=", 20, "%"), ("satisfaction", "滿意度（按讚占比）", ">=", 80, "%"),
     ("fcr", "線上一次解決率", ">=", 80, "%"), ("eval_pass", "題庫通過率", ">=", 85, "%"), ("p95_latency_ms", "回覆時間（95% 的對話在這之內）", "<=", 5000, "毫秒"), ("review_backlog", "待審回覆", "<=", 30, "則"),
@@ -58,6 +59,7 @@ def build(store, cfg, scope="all"):
     pct = lambda k, d=None: round(k / (n if d is None else d) * 100, 1) if (n if d is None else d) else 0
     up = down = shown = clicked = 0
     downs = set()
+    plans = []
     for e in store.q("SELECT conv_id,type,data FROM events"):
         if e["conv_id"] not in ids:
             continue
@@ -71,6 +73,8 @@ def build(store, cfg, scope="all"):
             shown += 1
         elif e["type"] == "cta_click" and d.get("offer"):
             clicked += 1
+        elif e["type"] == "planner":
+            plans.append(d)
     lat = sorted(c["latency_ms"] for c in rows)
     ev = store.q("SELECT passed,total,at FROM evalruns ORDER BY id DESC LIMIT 1")
     ch_names = {c["id"]: c["name"] for c in cfg["channels"].values()}
@@ -127,14 +131,48 @@ def build(store, cfg, scope="all"):
         "by_skill": [dict(d, answer_rate=round(d["ok"] / d["n"] * 100, 1)) for d in sorted(by_sk.values(), key=lambda d: -d["n"])[:12]],
         "by_day": [{"day": k, "n": v} for k, v in sorted(by_day.items())][-31:],
         "api": [{"name": names.get(a["client_id"], a["client_id"]), "calls": a["calls"] or 0, "errors": a["errors"] or 0, "limited": a["limited"] or 0} for a in api],
+        "planner": _plan_stats(plans, n),
         "backlog": {"kb_gaps": len(store.q("SELECT 1 FROM kb_gaps WHERE status='待處理'")), "unmatched": len(store.q("SELECT 1 FROM unmatched")),
                     "changes": len(store.q("SELECT 1 FROM changes WHERE status='待覆核'"))},
         "cost_note": "成本與 token 數在沒有接模型時是依字數估的模擬值。",
     }
 
 
+def _plan_stats(plans, n):
+    """模型規劃模式：多少題交給模型、採用幾題、沒採用的原因、等待時間（p95）與 tokens。不設驗收門檻，只有樣本夠才寫結論。"""
+    t = len(plans)
+    used = [p for p in plans if p.get("used")]
+    ms = sorted(p.get("ms", 0) for p in plans if not p.get("error"))
+    why = {}
+    for p in plans:
+        if not p.get("used"):
+            k = p.get("why") or "其他"
+            k = k.split("（")[0]
+            why[k] = why.get(k, 0) + 1
+    out = {"tried": t, "used": len(used), "errors": sum(1 for p in plans if p.get("error")), "trigger_rate": round(t / n * 100, 1) if n else 0,
+           "adoption": round(len(used) / t * 100, 1) if t else None, "p95_ms": ms[max(0, int(len(ms) * 0.95) - 1)] if ms else None,
+           "avg_tokens": round(sum(p.get("tokens", 0) for p in used) / len(used)) if used else 0, "avg_steps": round(sum(p.get("steps", 0) for p in used) / len(used), 1) if used else 0,
+           "reasons": sorted(([k, v] for k, v in why.items()), key=lambda x: -x[1])[:5], "min": PLAN_MIN}
+    out["state"] = "尚無資料" if not t else ("樣本不足" if t < PLAN_MIN else "可判讀")
+    return out
+
+
 def _fmt(c):
     return "—" if c["value"] is None else f"{c['value']:,}{'%' if c['unit'] == '%' else ' ' + c['unit']}"
+
+
+def _plan_line(p):
+    if not p["tried"]:
+        return "這段期間沒有交給模型規劃的題目（沒接模型，或沒有需要安排步驟的問題）。"
+    s = f"交給模型 {p['tried']} 題（占 {p['trigger_rate']}%），採用 {p['used']} 題"
+    if p["adoption"] is not None:
+        s += f"（{p['adoption']}%）"
+    s += f"、模型失敗 {p['errors']} 題；等待時間 p95 {p['p95_ms'] or 0:,} 毫秒；採用的平均 {p['avg_tokens']:,} tokens、查 {p['avg_steps']} 次。"
+    if p["reasons"]:
+        s += "沒採用的原因：" + "、".join(f"{k} {v}" for k, v in p["reasons"]) + "。"
+    if p["state"] == "樣本不足":
+        s += f"（不到 {p['min']} 題，先不下結論）"
+    return s
 
 
 def to_csv(d):
@@ -161,6 +199,8 @@ def to_csv(d):
         w.writerow([r["day"], r["n"]])
     w.writerow([])
     u = d["usage"]
+    w.writerow(["模型規劃模式", _plan_line(d["planner"])])
+    w.writerow([])
     w.writerow(["平均回覆毫秒", u["avg_latency_ms"], "token", u["tokens"], "成本 NT$", u["cost"], "每則成本", u["cost_per_conv"], d["cost_note"]])
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
@@ -186,4 +226,5 @@ table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #E2E6EC;padd
 <h2>用量與成本</h2><table><tr><th>平均回覆時間</th><th>token</th><th>成本</th><th>每則成本</th><th>觸發護欄</th><th>推薦曝光／點擊</th><th>評價 讚／倒讚</th></tr>
 <tr><td>{u['avg_latency_ms']:,} 毫秒</td><td>{u['tokens']:,}</td><td>NT${u['cost']:,}</td><td>NT${u['cost_per_conv']}</td><td>{u['guard_hits']} 則</td><td>{d['reco']['shown']}／{d['reco']['clicked']}（{d['reco']['ctr']}%）</td><td>{d['feedback']['up']}／{d['feedback']['down']}</td></tr></table>
 <div class="m">{q(d['cost_note'])}</div>
+<h2>模型規劃模式</h2><div>{_plan_line(d['planner'])}</div>
 <h2>待處理</h2><div>知識缺口 {d['backlog']['kb_gaps']} 題、沒聽懂的說法 {d['backlog']['unmatched']} 個、待覆核變更 {d['backlog']['changes']} 張。</div></body></html>""".encode("utf-8")

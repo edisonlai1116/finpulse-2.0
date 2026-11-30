@@ -480,6 +480,11 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             store.x("UPDATE conversations SET review_reason=?, review_status='待審' WHERE id=?", ("、".join(reasons), conv_id))
         store.x("INSERT INTO traces VALUES(?,?)", (conv_id, json.dumps({"trace": trace, "spans": spans, "wall_ms": total_ms}, ensure_ascii=False)))
         store.x("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)", (session_id, cid, channel, json.dumps(session, ensure_ascii=False), now()))
+        if trace.get("planner"):  # 模型規劃的結果：成效報告算觸發率、採用率、等待時間與 tokens（不另存全文）
+            P = trace["planner"]
+            store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "planner", json.dumps(
+                {"used": P["used"], "error": bool(P.get("error")), "ms": P.get("ms") or 0, "tokens": P.get("tokens") or 0, "steps": len(P.get("steps") or []),
+                 "why": (P.get("why_not") or ("模型無法使用" if P.get("error") else ""))[:40]}, ensure_ascii=False)))
         if proactive:
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "reco_shown", json.dumps({"offer": proactive["offer"], "rule": proactive["rule"]}, ensure_ascii=False)))
             if arms:
