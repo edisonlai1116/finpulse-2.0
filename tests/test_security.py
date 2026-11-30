@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
-from fp import accounts, apigw, compliance, governance, llm, runtime, seed  # noqa: E402
+from fp import accounts, apigw, compliance, governance, identity, llm, runtime, seed  # noqa: E402
 from fp.store import Store  # noqa: E402
 
 accounts.ITER = 1200  # 測試用：正式值是 600,000 次
@@ -410,6 +410,13 @@ class DemoModeTest(LoginApiTest):
 
     def test_unknown_user_and_account_actions_are_refused_in_demo_mode(self):
         a = self.client()
+        # 帳號類變更單不能在示範模式核准、也不能用「復原舊版」改帳號（獨立審查找到的兩條路）
+        st = server.STORE
+        ch = governance.submit(st, governance.user_of(st, "u_admin"), "users", "u_test", dict(st.snapshot()["users"]["u_test"], role="admin"))
+        self.assertEqual(self.call(a, "POST", f"/api/changes/{ch['id']}/approve", {}, user="u_risk")[0], 403)
+        self.assertEqual(st.snapshot()["users"]["u_test"]["role"], "tester")
+        self.assertEqual(self.call(a, "POST", "/api/rollback", {"coll": "users", "id": "u_test", "version": 1}, user="u_admin")[0], 403)
+        self.assertEqual(self.call(a, "POST", "/api/rollback", {"coll": "settings", "id": "security", "version": 1}, user="u_admin")[0], 403)
         self.assertEqual(self.call(a, "GET", "/api/bootstrap", user="u_nobody")[0], 401)  # 不認得的代號不再當成第一位使用者
         self.assertEqual(self.call(a, "GET", "/api/bootstrap", user="")[0], 200)
         self.assertEqual(self.call(a, "POST", "/api/accounts/u_pm/temp", {}, user="u_admin")[0], 403)
@@ -418,13 +425,20 @@ class DemoModeTest(LoginApiTest):
         self.assertEqual(self.call(a, "PUT", "/api/cfg/settings/security", {"body": {}}, user="u_admin")[0], 403)
 
     def test_on_server_means_this_computer(self):
-        self.assertFalse(server.on_server(type("R", (), {"client_address": ("10.1.2.3", 5000)})()))
-        self.assertTrue(server.on_server(type("R", (), {"client_address": ("127.0.0.1", 5000)})()))
+        R = lambda ip, h=None: type("R", (), {"client_address": (ip, 5000), "headers": h or {}})()
+        self.assertFalse(server.on_server(R("10.1.2.3")))
+        self.assertTrue(server.on_server(R("127.0.0.1")))
+        self.assertFalse(server.on_server(R("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"})))  # 同機反向代理轉進來的不算本機
 
     def test_switching_back_to_demo_needs_risk_approval_off_the_server(self):
         a, r_ = self.client(), self.client()
         accounts._ip_fails.clear()
         self.assertEqual(self.call(a, "POST", "/api/security/mode", {"mode": "accounts", "password": "Quiet-Meadow-5150!"}, user="u_admin")[0], 200)
+        pw = self.call(a, "POST", "/api/accounts/u_risk/temp", {})[1]["password"]  # 風控法遵先有自己的密碼
+        self.call(r_, "POST", "/api/auth/login", {"user": "u_risk", "password": pw})
+        self.assertEqual(self.call(r_, "POST", "/api/auth/password", {"old": pw, "new": "Copper-Willow-7731"})[0], 200)
+        import time as _t
+        _t.sleep(1.1)
         old = server.on_server
         try:
             server.on_server = lambda req: False  # 模擬：管理員從自己的電腦連進來，不是在伺服器上
@@ -432,10 +446,17 @@ class DemoModeTest(LoginApiTest):
             self.assertEqual((code, r.get("pending")), (200, True))
             self.assertEqual(accounts.mode(server.STORE), "accounts")  # 還沒生效
             self.assertEqual(self.call(a, "POST", "/api/security/mode/decide", {"decision": "approve"})[0], 403)  # 申請人自己不能核准
-            pw = self.call(a, "POST", "/api/accounts/u_risk/temp", {})[1]["password"]
-            self.call(r_, "POST", "/api/auth/login", {"user": "u_risk", "password": pw})
-            self.assertEqual(self.call(r_, "POST", "/api/auth/password", {"old": pw, "new": "Copper-Willow-7731"})[0], 200)
             self.assertEqual(self.call(r_, "GET", "/api/accounts")[1]["mode_req"]["by"], "u_admin")
+            # 申請之後才被重設密碼的核准人不能核准（防止申請人自己發臨時密碼、登入核准）
+            c3 = self.client()
+            _t.sleep(1.1)
+            pw2 = self.call(a, "POST", "/api/accounts/u_mgr/temp", {})[1]["password"]
+            server.STORE.put("roles", "manager", dict(server.STORE.snapshot()["roles"]["manager"], approve=["中", "高"]), "測試")
+            self.call(c3, "POST", "/api/auth/login", {"user": "u_mgr", "password": pw2})
+            self.call(c3, "POST", "/api/auth/password", {"old": pw2, "new": "Amber-Falcon-2468"})
+            code, r, _ = self.call(c3, "POST", "/api/security/mode/decide", {"decision": "approve"})
+            self.assertEqual(code, 403, r)
+            self.assertIn("重設", r["error"])
             code, r, _ = self.call(r_, "POST", "/api/security/mode/decide", {"decision": "approve"})
             self.assertEqual((code, r["mode"]), (200, "demo"))
             self.assertEqual(accounts.mode(server.STORE), "demo")
@@ -446,6 +467,17 @@ class DemoModeTest(LoginApiTest):
             server.on_server = old
             if accounts.mode(server.STORE) != "demo":
                 accounts.set_mode(server.STORE, "demo")
+
+    def test_demo_customer_token_only_without_real_secret(self):
+        a = self.client()
+        code, r, _ = self.call(a, "POST", "/api/customer-token", {"customer": "C002"}, user="u_data")
+        self.assertEqual((code, identity.verify(r["token"])), (200, "C002"))
+        self.assertEqual(self.call(a, "POST", "/api/customer-token", {"customer": "C002"}, user="u_pm")[0], 403)
+        os.environ["FP_CUSTOMER_TOKEN_SECRET"] = "from-app-login-system"
+        self.addCleanup(os.environ.pop, "FP_CUSTOMER_TOKEN_SECRET", None)
+        self.assertEqual(self.call(a, "POST", "/api/customer-token", {"customer": "C002"}, user="u_data")[0], 403)  # 正式金鑰：平台不代簽
+        with self.assertRaises(identity.TokenError):
+            identity.verify(r["token"])  # 示範金鑰簽的權杖在正式金鑰下無效
 
     def test_no_api_keys_in_demo_mode_but_can_try(self):
         a = self.client()
@@ -492,7 +524,8 @@ class ApiGatewayTest(unittest.TestCase):
         self.assertEqual(self.call("GET", "/v1/health")[1]["api"], "v1")
         spec = self.call("GET", "/v1/openapi.json")[1]
         self.assertIn("/v1/chat", spec["paths"])
-        ask = {"customer_id": "C001", "text": "幣倍卡機場貴賓室可以用幾次"}
+        T = lambda c: identity.sign(c)  # 模擬 App 登入系統替客戶簽的身分權杖
+        ask = {"customer_token": T("C001"), "text": "幣倍卡機場貴賓室可以用幾次"}
         self.assertEqual(self.call("POST", "/v1/chat", ask)[0], 401)
         self.assertEqual(self.call("POST", "/v1/chat", ask, key="fp_deadbeef_nope")[0], 401)
         # 金鑰：業務角色不能產生；數據團隊可以；只顯示一次，資料庫與稽核都沒有完整金鑰
@@ -505,26 +538,39 @@ class ApiGatewayTest(unittest.TestCase):
         self.assertNotIn(key.split("_", 2)[2], dump)
         st = next(i for i in self.call("GET", "/api/apiclients", user="u_data")[1]["items"] if i["id"] == "app_backend")
         self.assertTrue(st["has_key"] and st["key_hint"].endswith("_…"))
+        # 審查 R4：App 後端只帶 customer_id 不行，客戶以簽章權杖為準；權杖竄改、過期、和 customer_id 不同都拒絕
+        self.assertEqual(self.call("POST", "/v1/chat", {"customer_id": "C001", "text": "年費"}, key=key)[1]["error"]["code"], "customer_token_required")
+        self.assertEqual(self.call("POST", "/v1/chat", dict(ask, customer_token=T("C001")[:-4] + "AAAA"), key=key)[1]["error"]["code"], "customer_token_invalid")
+        self.assertEqual(self.call("POST", "/v1/chat", dict(ask, customer_token=identity.sign("C001", ttl=1, now=1000)), key=key)[1]["error"]["code"], "customer_token_invalid")
+        self.assertEqual(self.call("POST", "/v1/chat", dict(ask, customer_id="C002"), key=key)[1]["error"]["code"], "customer_mismatch")
         # 對話：對外格式不含執行軌跡；帶 session_id 可以接續
         code, r, _ = self.call("POST", "/v1/chat", ask, key=key)
         self.assertEqual((code, r["answered"], r["handoff"]), (200, True, False))
         self.assertIn("4 次", " ".join(m["text"] for m in r["messages"]))
         self.assertIn("AI", r["disclosure"])
         self.assertFalse({"trace", "spans", "meta", "customer_insight"} & set(r))
-        code, r1, _ = self.call("POST", "/v1/chat", {"customer_id": "C001", "text": "下週去東京，刷哪張卡最划算？額度夠嗎？"}, key=key)
-        code, r2, _ = self.call("POST", "/v1/chat", {"customer_id": "C001", "text": "大概 5 萬", "session_id": r1["session_id"]}, key=key)
+        code, r1, _ = self.call("POST", "/v1/chat", {"customer_token": T("C001"), "text": "下週去東京，刷哪張卡最划算？額度夠嗎？"}, key=key)
+        code, r2, _ = self.call("POST", "/v1/chat", {"customer_token": T("C001"), "text": "大概 5 萬", "session_id": r1["session_id"]}, key=key)
         self.assertIn("還差", json.dumps(r2["messages"], ensure_ascii=False))
+        code, r, _ = self.call("POST", "/v1/chat", {"customer_token": T("C002"), "text": "大概 5 萬", "session_id": r1["session_id"]}, key=key)
+        self.assertEqual((code, r["error"]["code"]), (409, "session_mismatch"))  # 別人的對話接不上
         # 權限邊界：通路、客戶、別人的對話
         self.assertEqual(self.call("POST", "/v1/chat", dict(ask, channel="staff"), key=key)[1]["error"]["code"], "channel_not_allowed")
-        self.assertEqual(self.call("POST", "/v1/chat", dict(ask, customer_id="NOPE"), key=key)[1]["error"]["code"], "customer_not_found")
-        self.assertEqual(self.call("POST", "/v1/chat", {"customer_id": "C001", "text": " "}, key=key)[0], 400)
-        # 轉真人：交接內容帶整段對話；另一個用戶端（客服系統只開行員通路）拿不到客戶通路的對話
-        code, h, _ = self.call("POST", "/v1/chat", {"customer_id": "C003", "text": "這筆不是我刷的"}, key=key)
-        self.assertTrue(h["handoff"])
-        code, ctx, _ = self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=key)
+        self.assertEqual(self.call("POST", "/v1/chat", dict(ask, customer_token=T("NOPE")), key=key)[1]["error"]["code"], "customer_not_found")
+        self.assertEqual(self.call("POST", "/v1/chat", {"customer_token": T("C001"), "text": " "}, key=key)[0], 400)
+        # 轉真人：回覆帶一次性交接代碼；客服系統要拿代碼才讀得到，而且只能讀一次；沒有代碼讀不到
+        code, h, _ = self.call("POST", "/v1/chat", {"customer_token": T("C003"), "text": "這筆不是我刷的"}, key=key)
+        self.assertTrue(h["handoff"] and h["handoff_code"].startswith("ho_"))
+        code, ctx, _ = self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=key)  # 建立對話的 App 後端自己讀得到
         self.assertEqual((code, ctx["customer_id"], ctx["transcript"][0]["customer"]), (200, "C003", "這筆不是我刷的"))
         desk = self.call("POST", "/api/apiclients/cc_desk/key", {}, user="u_admin")[1]["key"]
-        self.assertEqual(self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=desk)[0], 404)
+        hp = f"/v1/conversations/{h['conversation_id']}/handoff"
+        self.assertEqual(self.call("GET", hp, key=desk)[0], 404)
+        self.assertEqual(self.call("GET", hp + "?code=ho_guess", key=desk)[0], 404)
+        self.assertEqual(self.call("GET", hp + "?code=" + h["handoff_code"], key=desk)[1]["customer_id"], "C003")
+        self.assertEqual(self.call("GET", hp + "?code=" + h["handoff_code"], key=desk)[0], 404)  # 只能用一次
+        web = runtime.turn(self.s, "C001", "這筆不是我刷的", channel="cust")["conv_id"]  # 網頁前台的對話：App 後端讀不到
+        self.assertEqual(self.call("GET", f"/v1/conversations/{web}/handoff", key=key)[0], 404)
         code, r, _ = self.call("POST", "/v1/chat", {"customer_id": "C002", "text": "有沒有適合網購的卡？"}, key=desk)
         self.assertIn("segment", r["customer_insight"])  # 行員通路才有客戶重點
         # 評價：按不滿意會進回覆審核

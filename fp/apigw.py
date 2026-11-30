@@ -6,18 +6,26 @@
 
 誰能呼叫（API 用戶端）是設定庫的 api_clients 集合：名稱、負責單位、可用通路、每分鐘上限、每日配額。
 新增或調整屬高風險變更，要覆核；金鑰另外由管理員產生，只顯示一次，資料庫只存雜湊。
+
+客戶身分（審查 R4）：用戶端設定 identity="token" 時，客戶是誰由 App 登入系統簽的權杖（customer_token，見 fp/identity.py）決定，
+不信任 body 裡的 customer_id；identity="trusted"（例如客服系統）才沿用呼叫端帶來的客戶代號，信任由呼叫端負責。
+轉真人交接：回覆轉真人時發一次性交接代碼（handoff_code），只有設定裡指定的客服用戶端（handoff_to）能用它讀一次交接內容；
+其他情況只能讀「自己這個用戶端建立的」對話。
 """
 import collections
 import hashlib
+import json
 import hmac
 import secrets
 import threading
 import time
 
+from . import identity
 from .store import now
 
 DDL = """
 CREATE TABLE IF NOT EXISTS api_keys(client_id TEXT PRIMARY KEY, prefix TEXT, hash TEXT, created TEXT, created_by TEXT, last_used TEXT);
+CREATE TABLE IF NOT EXISTS handoff_codes(hash TEXT PRIMARY KEY, conv_id INTEGER, from_client TEXT, to_client TEXT, at TEXT, exp REAL, used_at TEXT);
 CREATE TABLE IF NOT EXISTS api_usage(client_id TEXT, day TEXT, calls INTEGER DEFAULT 0, errors INTEGER DEFAULT 0, limited INTEGER DEFAULT 0, PRIMARY KEY(client_id, day));
 """
 _hits, _lock = {}, threading.Lock()
@@ -39,6 +47,51 @@ def attach(store):
 
 def clients(cfg):
     return cfg.get("api_clients") or {}
+
+
+HANDOFF_TTL = 1800  # 交接代碼幾秒內有效
+
+
+def customer_of(client, body, headers):
+    """這次呼叫代表哪位客戶。identity=token 時只認簽章權杖裡的客戶代號（審查 R4）。"""
+    given = str(body.get("customer_id") or "")
+    if client.get("identity", "trusted") != "token":
+        return given
+    tok = body.get("customer_token") or headers.get("X-Customer-Token") or ""
+    if not tok:
+        raise ApiError(401, "customer_token_required", "這個用戶端要帶 App 登入系統簽發的客戶身分權杖（customer_token），不接受只給 customer_id")
+    try:
+        cid = identity.verify(tok)
+    except identity.TokenError as e:
+        raise ApiError(401, "customer_token_invalid", str(e))
+    if given and given != cid:
+        raise ApiError(403, "customer_mismatch", "customer_id 和客戶身分權杖不是同一位")
+    return cid
+
+
+def handoff_issue(store, cfg, conv_id, client):
+    """轉真人時發一次性交接代碼，給設定裡指定的客服用戶端。只存雜湊。"""
+    to = client.get("handoff_to")
+    if not to or to not in clients(cfg):
+        return None
+    code = "ho_" + secrets.token_urlsafe(18)
+    store.x("INSERT INTO handoff_codes(hash,conv_id,from_client,to_client,at,exp,used_at) VALUES(?,?,?,?,?,?,NULL)",
+            (hashlib.sha256(code.encode()).hexdigest(), int(conv_id), client["id"], to, now(), time.time() + HANDOFF_TTL))
+    return code
+
+
+def _own(store, conv_id, client):
+    return bool(store.q("SELECT 1 FROM events WHERE conv_id=? AND type='api' AND data=?", (int(conv_id), json.dumps({"client": client["id"]}, ensure_ascii=False))))
+
+
+def _use_code(store, conv_id, client, code):
+    """交接代碼：對話、收件的用戶端都要對，沒過期，只能用一次（兩個請求同時用也只有一個成功）。"""
+    h = hashlib.sha256(str(code).encode()).hexdigest()
+    with store.lock:
+        cur = store.db.execute("UPDATE handoff_codes SET used_at=? WHERE hash=? AND conv_id=? AND to_client=? AND used_at IS NULL AND exp>=?",
+                               (now(), h, int(conv_id), client["id"], time.time()))
+        store.db.commit()
+        return cur.rowcount == 1
 
 
 # ---------------------------------------------------------------- 金鑰
@@ -153,12 +206,16 @@ def public_reply(res, channel):
     return out
 
 
-def handoff_context(store, cfg, conv_id, client):
-    """轉真人時交給客服系統的內容：這段對話的來回、轉接原因、觸發的護欄。專員不用請客戶再說一次。"""
-    import json
-    rows = store.q("SELECT * FROM conversations WHERE id=?", (int(conv_id),))
-    if not rows or rows[0]["channel"] not in client.get("channels", []):
+def handoff_context(store, cfg, conv_id, client, code=None):
+    """轉真人時交給客服系統的內容：這段對話的來回、轉接原因、觸發的護欄。專員不用請客戶再說一次。
+    只有兩種人讀得到：建立這段對話的用戶端本身，或拿著一次性交接代碼、而且是指定收件的客服用戶端。"""
+    try:
+        conv_id = int(conv_id)
+    except (TypeError, ValueError):
         raise ApiError(404, "not_found", "找不到這則對話")
+    rows = store.q("SELECT * FROM conversations WHERE id=?", (conv_id,))
+    if not rows or not (_own(store, conv_id, client) or (code and _use_code(store, conv_id, client, code))):
+        raise ApiError(404, "not_found", "找不到這則對話（或交接代碼無效、已用過、已過期）")
     c = rows[0]
     turns = store.q("SELECT id,at,text,reply,risk,handoff,guards FROM conversations WHERE session_id=? ORDER BY id", (c["session_id"],))
 
@@ -191,32 +248,37 @@ def openapi(version, channels):
             "/v1/chat": {"post": {"summary": "送出一則客戶訊息，取得回覆",
                                   "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatRequest"}}}},
                                   "responses": {"200": {"description": "回覆", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatResponse"}}}},
-                                                "400": err, "401": err, "403": err, "404": err, "429": err}}},
+                                                "400": err, "401": err, "403": err, "404": err, "409": err, "429": err}}},
             "/v1/feedback": {"post": {"summary": "回報客戶對某則回覆的評價",
                                       "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["conversation_id", "value"], "properties": {
                                           "conversation_id": {"type": "integer"}, "value": {"type": "string", "enum": ["up", "down"]}}}}}},
                                       "responses": {"200": {"description": "已記錄"}, "401": err, "404": err}}},
             "/v1/recommendation": {"get": {"summary": "App 首頁要顯示的個人化推薦（已套用分批上線的分組；沒有合適或客戶未同意行銷時為 null）",
-                                           "parameters": [{"name": "customer_id", "in": "query", "required": True, "schema": {"type": "string"}}],
+                                           "parameters": [{"name": "customer_id", "in": "query", "required": False, "schema": {"type": "string"}, "description": "identity=trusted 的用戶端才用"},
+                                                          {"name": "customer_token", "in": "query", "required": False, "schema": {"type": "string"}, "description": "建議改放標頭 X-Customer-Token，避免被代理記進網址日誌"}, {"name": "X-Customer-Token", "in": "header", "required": False, "schema": {"type": "string"}, "description": "客戶身分權杖（也可放 body 的 customer_token）"}],
                                            "responses": {"200": {"description": "推薦", "content": {"application/json": {"schema": {"type": "object", "properties": {
-                                               "recommendation": {"$ref": "#/components/schemas/Recommendation"}}}}}}, "401": err, "404": err}}},
+                                               "recommendation": {"$ref": "#/components/schemas/Recommendation"}}}}}}, "401": err, "403": err, "404": err}}},
             "/v1/events": {"post": {"summary": "回報推薦被看到（impression）或被點擊（click）；分批上線用來比較新舊兩版。同一位客戶重複回報只算一次",
-                                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["customer_id", "offer_id", "type"], "properties": {
-                                        "customer_id": {"type": "string"}, "offer_id": {"type": "string", "description": "推薦裡的 offer_id"}, "type": {"type": "string", "enum": ["impression", "click"]}}}}}},
-                                    "responses": {"200": {"description": "已記錄（recorded＝記進幾項比較；沒有在試用中的推薦是 0）"}, "400": err, "401": err}}},
-            "/v1/conversations/{id}/handoff": {"get": {"summary": "轉真人時取得交接內容（對話來回、轉接原因）", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+                                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["offer_id", "type"], "properties": {
+                                        "customer_id": {"type": "string"}, "customer_token": {"type": "string", "description": "identity=token 的用戶端必填"}, "offer_id": {"type": "string", "description": "推薦裡的 offer_id"}, "type": {"type": "string", "enum": ["impression", "click"]}}}}}},
+                                    "responses": {"200": {"description": "已記錄（recorded＝記進幾項比較；沒有在試用中的推薦是 0）"}, "400": err, "401": err, "403": err}}},
+            "/v1/conversations/{id}/handoff": {"get": {"summary": "轉真人時取得交接內容（對話來回、轉接原因）。建立這段對話的用戶端可以直接讀；指定的客服用戶端要帶一次性交接代碼（30 分鐘內、只能用一次）",
+                                                       "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}},
+                                                                      {"name": "code", "in": "query", "required": False, "schema": {"type": "string"}, "description": "/v1/chat 回應裡的 handoff_code（也可放標頭 X-Handoff-Code）"}],
                                                        "responses": {"200": {"description": "交接內容"}, "401": err, "404": err}}},
         },
         "components": {
-            "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer", "description": "管理平台「對外 API」頁產生的金鑰"}},
+            "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer", "description": "管理平台「對外 API」頁產生的金鑰（識別呼叫的系統）。客戶是誰另由 customer_token 決定"}},
             "schemas": {
-                "ChatRequest": {"type": "object", "required": ["customer_id", "text"], "properties": {
-                    "customer_id": {"type": "string", "description": "呼叫端已驗證身分的客戶代號"}, "text": {"type": "string", "maxLength": 500},
+                "ChatRequest": {"type": "object", "required": ["text"], "properties": {
+                    "customer_token": {"type": "string", "description": "App 登入系統簽發的客戶身分權杖（JWT HS256：sub＝客戶代號、aud＝finpulse、exp 最長 1 小時）。identity=token 的用戶端必填，客戶以權杖為準"},
+                    "customer_id": {"type": "string", "description": "identity=trusted 的用戶端（例如客服系統）才用：呼叫端已驗證身分的客戶代號。和權杖一起帶時必須相同"}, "text": {"type": "string", "maxLength": 500},
                     "channel": {"type": "string", "enum": channels, "description": "不填就用這個用戶端的第一個可用通路"},
                     "session_id": {"type": "string", "description": "同一段對話請帶回上一次回應的 session_id，才能接續追問"}}},
                 "ChatResponse": {"type": "object", "properties": {
                     "conversation_id": {"type": "integer"}, "session_id": {"type": "string"}, "answered": {"type": "boolean", "description": "false＝這題答不了，已給預設說明"},
-                    "handoff": {"type": "boolean", "description": "true＝請轉接真人；可再呼叫 /v1/conversations/{id}/handoff 取交接內容"}, "risk": {"type": "string", "enum": ["低", "中", "高"]},
+                    "handoff": {"type": "boolean", "description": "true＝請轉接真人；可再呼叫 /v1/conversations/{id}/handoff 取交接內容"},
+                    "handoff_code": {"type": "string", "description": "轉真人時才有：一次性交接代碼，交給客服系統（設定裡的 handoff_to）讀交接內容用"}, "risk": {"type": "string", "enum": ["低", "中", "高"]},
                     "format": {"type": "string", "description": "messages 內文字的格式，目前固定 markdown（只會出現 **粗體**）"},
                     "messages": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["greeting", "text", "note", "offer"]}, "text": {"type": "string"}}}},
                     "actions": {"type": "array", "items": {"type": "string"}, "description": "建議顯示的按鈕文字"}, "sources": {"type": "array", "items": {"type": "string"}},

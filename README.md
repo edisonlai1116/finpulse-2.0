@@ -147,7 +147,9 @@
 - **用戶端**（誰能呼叫）是設定：名稱、負責單位、可用通路、每分鐘上限、每日配額。新增或調整是高風險變更單。金鑰另外產生，只顯示一次，資料庫只存雜湊；可重新產生（舊的立刻失效）與撤銷。示範模式不發金鑰（任何人都能切換身分），改成「試打一次（不發金鑰）」：跑同一套 `/v1/chat` 流程、回同樣格式，不產生任何憑證。
 - **端點**：`POST /v1/chat`、`POST /v1/feedback`、`GET /v1/recommendation`（App 首頁推薦）、`POST /v1/events`（推薦被看到／被點擊，分批上線比較用）、`GET /v1/conversations/{id}/handoff`（轉真人時的交接內容）、`GET /v1/health`、`GET /v1/openapi.json`（OpenAPI 3 規格）。
 - 回應只有回覆內容與必要欄位，不含執行軌跡、成本、內部規則代號。超過上限回 429 與 `Retry-After`。
-- 客戶身分由呼叫端負責驗證，平台只認呼叫端帶來的客戶代號。限流計數在單一主機的記憶體。
+- **客戶身分**（審查 R4）：金鑰只證明「是哪個系統」，「是哪位客戶」由 App 的登入系統簽章決定。用戶端設定 `identity: "token"`（App 後端預設）時，呼叫要帶 `customer_token`（JWT HS256：`sub`＝客戶代號、`aud`＝`finpulse`、最長 1 小時；也可放標頭 `X-Customer-Token`），平台驗簽章與到期、客戶以權杖為準；只帶 `customer_id`、竄改、過期、和 `customer_id` 不同都拒絕。簽章金鑰放環境變數 `FP_CUSTOMER_TOKEN_SECRET`（與 App 登入系統共用）；沒設定時平台用每次啟動隨機產生的示範金鑰，管理畫面可替模擬客戶代簽 10 分鐘的示範權杖讓 IT 用 curl 試；設定之後平台一律不代簽。正式環境建議換成非對稱簽章或接行內 OIDC（只要換 `fp/identity.py` 的 `verify()`）。`identity: "trusted"`（例如客服系統，專員身分由客服系統驗證）才沿用 `customer_id`。
+- **對話與交接綁人**：`session_id` 綁客戶與通路，拿別人的 `session_id` 接續回 409 `session_mismatch`。交接內容只有「建立這段對話的用戶端」讀得到；轉真人時回應帶一次性 `handoff_code`（30 分鐘、只能用一次、只存雜湊），只有設定裡 `handoff_to` 指定的客服用戶端能用它讀交接內容（`GET /v1/conversations/{id}/handoff?code=…`）。
+- 限流計數在單一主機的記憶體。壓測 `/v1`：`tools/loadtest.py --key … --token-secret <與伺服器相同>`，會像 App 登入系統一樣替每位客戶簽權杖。
 
 ```
 curl -X POST http://localhost:8080/v1/chat -H "Authorization: Bearer <金鑰>" -H "Content-Type: application/json" \

@@ -162,9 +162,11 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     if session is None:
         session = {}
         if log and session_id:
-            rows = store.q("SELECT state FROM sessions WHERE id=?", (session_id,))
-            if rows:
+            rows = store.q("SELECT state, customer_id, channel FROM sessions WHERE id=?", (session_id,))
+            if rows and (rows[0]["customer_id"], rows[0]["channel"]) == (cid, channel):
                 session = json.loads(rows[0]["state"])
+            elif rows:  # 對話編號綁客戶與通路：別人的對話接不上，改開新的（審查 R4）
+                session_id = None
     session_id = session_id or uuid.uuid4().hex[:12]
     session.setdefault("shown", [])
     session["shown"] += [o for o in seen_offers if o and o not in session["shown"]]  # 客戶是點主動提醒進來的：同一件事不要在回覆後又推一次

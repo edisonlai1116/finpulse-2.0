@@ -193,6 +193,22 @@ class ModelUrlSafetyTest(Api):
         self.addCleanup(os.environ.pop, "FP_LLM_ALLOW", None)
         self.assertIn("不在允許", self.call("POST", "/api/llm/models", {"base_url": "https://evil.example/v1"})[1]["error"])
 
+    def test_env_key_not_paired_with_changed_url_after_restart(self):
+        d = tempfile.mkdtemp()
+        path, env = os.path.join(d, "llm.json"), {"FP_LLM_BASE_URL": "http://127.0.0.1:9/v1", "FP_LLM_MODEL": "m", "FP_LLM_API_KEY": "sk-ENV-KEY-9999"}
+        c = llm.Connection(path, env=env)
+        self.assertTrue(c.key)
+        c.update({"cloud": {"base_url": "http://127.0.0.1:9901/v1", "model": "m"}})  # 換網址、沒輸入金鑰 → 清掉
+        self.assertEqual(c.key, "")
+        c2 = llm.Connection(path, env=env)  # 模擬重啟：環境變數的金鑰不能配給換過的網址
+        self.assertEqual((c2.key, c2.state["cloud"]["base_url"]), ("", "http://127.0.0.1:9901/v1"))
+
+    def test_shared_address_space_and_unresolvable_names(self):
+        with self.assertRaises(ValueError):
+            llm.check_url("http://100.100.100.200/v1", public_only=True)  # 雲端中繼資料常用的 100.64/10
+        with self.assertRaises(ValueError):
+            llm.check_url("http://no-such-host.invalid/v1")
+
     def test_only_admin_or_data_team_outside_demo_mode(self):
         from fp import accounts
         os.environ["FP_AUTH"] = "sso"  # 單一登入：員工代號由反向代理帶入

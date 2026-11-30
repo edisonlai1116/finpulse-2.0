@@ -58,7 +58,8 @@ class _SameHost(urllib.request.HTTPRedirectHandler):
     """只跟著同一台主機的轉址（例如 http 轉 https）；轉到別台主機一律不跟，金鑰不會被帶到別的地方。"""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+        a, b = urllib.parse.urlsplit(newurl), urllib.parse.urlsplit(req.full_url)
+        if (a.scheme, a.hostname, a.port) != (b.scheme, b.hostname, b.port) and not (b.scheme == "http" and a.scheme == "https" and a.hostname == b.hostname):
             raise urllib.error.HTTPError(req.full_url, code, "端點要求轉到其他主機，為了保護金鑰不跟隨", headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -92,11 +93,14 @@ def check_url(url, public_only=None):
     try:
         ips = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
     except (socket.gaierror, UnicodeError, ValueError):
-        return  # 解析不到：交給實際連線時回報「連不到」
+        if allow:
+            return  # 已在允許清單：交給實際連線（可能經 Proxy 解析）
+        raise ValueError(f"這台伺服器解析不到「{host}」，不能確認它不是內部位址；請改用 IP，或由系統管理員把它加進 FP_LLM_ALLOW")
     for ip in ips:
+        ip = getattr(ip, "ipv4_mapped", None) or ip
         if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
             raise ValueError("這個網址指向主機內部的保留位址，不能當作模型端點")
-        if public_only and (ip.is_private or ip.is_loopback or ip.is_reserved):
+        if public_only and not ip.is_global:  # 包含 10.x、192.168.x、127.x、100.64.x（雲端中繼資料）等非公開位址
             raise ValueError("雲端示範站只能連公開的模型端點，不能連內部網址")
 
 
@@ -380,8 +384,12 @@ class Connection:
         for k in ("mode", "timeout", "mask_name"):
             if k in saved:
                 self.state[k] = saved[k]
+        env_url = clean_base(self.state["cloud"]["base_url"]) if self.from_env else ""
         for part in ("cloud", "local", "free", "embed"):
             self.state[part].update(saved.get(part) or {})
+        if self.from_env and clean_base(self.state["cloud"]["base_url"]) != env_url:
+            # 畫面上換過網址（當時已清掉金鑰）：重啟後環境變數的金鑰也不能配給換過的網址（獨立審查找到）
+            self.key, self.from_env = "", False
         if saved.get("api_key"):
             self.key, self.remember, self.from_env = saved["api_key"], True, False
 

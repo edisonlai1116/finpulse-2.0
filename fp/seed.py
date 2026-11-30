@@ -551,9 +551,11 @@ POLICIES = [
 # 可以用程式呼叫平台的系統（對外 API /v1）。金鑰不在這裡，由管理員在「對外 API」頁產生。
 API_CLIENTS = [
     {"id": "app_backend", "name": "行動銀行 App 後端（示意）", "owner": "數位金融處", "channels": ["cust"], "rate_per_min": 120, "daily_quota": 50000, "enabled": True,
-     "note": "客戶在 App 內發問，由 App 後端帶已驗證的客戶代號呼叫"},
+     "identity": "token", "handoff_to": "cc_desk",
+     "note": "客戶在 App 內發問，由 App 後端帶 App 登入系統簽發的客戶身分權杖呼叫；轉真人時把交接代碼交給客服系統"},
     {"id": "cc_desk", "name": "客服系統（示意）", "owner": "客服中心", "channels": ["staff"], "rate_per_min": 60, "daily_quota": 20000, "enabled": True,
-     "note": "客服專員的輔助話術，以及轉真人時取得交接內容"},
+     "identity": "trusted",
+     "note": "客服專員的輔助話術（專員身分由客服系統驗證），以及用交接代碼取得轉真人的交接內容"},
 ]
 
 TESTS = [

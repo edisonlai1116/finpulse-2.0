@@ -440,7 +440,7 @@ async function collPage(o) {
   const all = D[o.coll], items = o.filter ? all.filter(o.filter) : all, isNew = S.sel[o.coll] === '__new';
   const doc = isNew ? (o.blank || {}) : (all.find(x => x.id === S.sel[o.coll]) || items[0] || {});
   const pol = S.boot.policies.find(p => p.id === o.coll) || {risk: '—', editors: []};
-  const canEdit = pol.editors.includes(me().role);
+  const canEdit = pol.editors.includes(me().role) && !(o.coll === 'users' && demoMode());  // 示範模式任何人都能冒充：帳號唯讀
   const spec = (o.spec || SPECS[o.coll]).concat(o.extraSpec ? o.extraSpec(doc) : []);
   SPECS['_' + o.coll] = spec; SPECS['_blank_' + o.coll] = o.blank || {};
   return (o.bare ? '' : head(o.title, o.desc, `<span class="mut sm">變更風險 ${riskTag(pol.risk)}</span><button class="b g" onclick="A.sel('${o.coll}','__new')">＋ 新增</button>`))
@@ -1150,13 +1150,17 @@ const P = {
 
   async api() {
     await need('channels');
-    const st = Object.fromEntries((await api('GET', '/api/apiclients')).items.map(x => [x.id, x])), canKey = ['admin', 'data'].includes(me().role), key = S.tab.apiKey;
-    const origin = location.origin, sample = `curl -X POST ${origin}/v1/chat \\\n  -H "Authorization: Bearer <金鑰>" -H "Content-Type: application/json" \\\n  -d '{"customer_id":"C001","text":"幣倍卡機場貴賓室可以用幾次"}'`;
+    const ac = await api('GET', '/api/apiclients'), st = Object.fromEntries(ac.items.map(x => [x.id, x])), canKey = ['admin', 'data'].includes(me().role), key = S.tab.apiKey;
+    const origin = location.origin, sample = `curl -X POST ${origin}/v1/chat \\\n  -H "Authorization: Bearer <金鑰>" -H "Content-Type: application/json" \\\n  -d '{"customer_token":"${S.tab.ctok ? S.tab.ctok.token : '<App 登入系統簽發的客戶身分權杖>'}","text":"幣倍卡機場貴賓室可以用幾次"}'`;
+    const idName = {token: 'App 簽章權杖', trusted: '呼叫端負責驗證'};
     const list = await collPage({coll: 'api_clients', title: '', desc: '', del: true, wide: true, bare: true,
       spec: [['name', '名稱', 'text'], ['owner', '負責單位', 'text'], ['channels', '可用通路', 'multi', () => D.channels.map(c => [c.id, c.name])], ['rate_per_min', '每分鐘上限', 'number', null, '超過回 429，並告知幾秒後再試'],
-        ['daily_quota', '每日配額', 'number'], ['enabled', '狀態', 'bool', '啟用（取消勾選＝立刻拒絕這個用戶端的所有呼叫）'], ['note', '用途說明', 'textarea', 2]],
-      blank: {name: '', owner: '', channels: ['staff'], rate_per_min: 60, daily_quota: 10000, enabled: true, note: ''},
-      cols: [['用戶端', c => `<b>${esc(c.name)}</b><div class="mut sm">${c.id}・${esc(c.owner || '')}</div>`], ['通路', c => (c.channels || []).map(x => esc(byId('channels', x)?.name || x)).join('、')],
+        ['daily_quota', '每日配額', 'number'], ['enabled', '狀態', 'bool', '啟用（取消勾選＝立刻拒絕這個用戶端的所有呼叫）'],
+        ['identity', '客戶身分', 'select', [['token', 'App 登入系統簽章的權杖（對客通路建議）'], ['trusted', '呼叫端負責驗證（例如客服系統）']], '選「權杖」時，客戶是誰以權杖為準，不接受只帶 customer_id'],
+        ['handoff_to', '轉真人交給', 'select', () => [['', '（不發交接代碼）']].concat((D.api_clients || []).map(c => [c.id, c.name])), '轉真人時發一次性交接代碼，只有這個用戶端能用它讀交接內容'],
+        ['note', '用途說明', 'textarea', 2]],
+      blank: {name: '', owner: '', channels: ['staff'], rate_per_min: 60, daily_quota: 10000, enabled: true, identity: 'trusted', handoff_to: '', note: ''},
+      cols: [['用戶端', c => `<b>${esc(c.name)}</b><div class="mut sm">${c.id}・${esc(c.owner || '')}</div>`], ['通路', c => (c.channels || []).map(x => esc(byId('channels', x)?.name || x)).join('、') + `<div class="mut sm">客戶身分：${idName[c.identity || 'trusted']}</div>`],
         ['狀態', c => c.enabled === false ? '<span class="tag bad">停用</span>' : (st[c.id] || {}).has_key ? '<span class="tag ok">可呼叫</span>' : '<span class="tag g">尚未發金鑰</span>'],
         ['今日用量', c => { const u = st[c.id] || {}; return `${(u.today || 0).toLocaleString('en-US')}<span class="mut">／${(c.daily_quota || 0).toLocaleString('en-US')}</span>${u.today_limited ? ` <span class="tag bad">被擋 ${u.today_limited}</span>` : ''}`; }],
         ['最近呼叫', c => (st[c.id] || {}).last_used ? `<span class="sm">${st[c.id].last_used.slice(5, 16)}</span>` : '<span class="mut">—</span>']],
@@ -1169,12 +1173,19 @@ const P = {
         ${demoMode() ? `<div class="note b">示範模式下任何人都能切換身分，所以不發 API 金鑰（切換為帳號密碼或單一登入後才能產生）。可以先按下方按鈕試打，看對方系統會收到什麼（不產生任何憑證）。</div><div class="syn"><button class="b l" onclick="A.apiTryDemo('${doc.id}')">試打一次（不發金鑰）</button>${u.has_key ? `<button class="b bad" onclick="A.apiKey('${doc.id}','revoke',true)">撤銷金鑰</button>` : ''}</div>${S.tab.apiOut && S.tab.apiOutId === doc.id ? `<pre class="apipre" id="apiout">${esc(S.tab.apiOut)}</pre>` : ''}`
           : canKey ? `<div class="syn"><button class="b" onclick="A.apiKey('${doc.id}','key',${u.has_key})">${u.has_key ? '重新產生金鑰' : '產生金鑰'}</button><button class="b bad" onclick="A.apiKey('${doc.id}','revoke',true)"${u.has_key ? '' : ' disabled'}>撤銷金鑰</button></div>` : '<div class="note b">產生與撤銷金鑰需要系統管理員或數據團隊。</div>'}</div>`; }});
     const ep = [['POST', '/v1/chat', '送出一則客戶訊息，取得回覆、是否轉真人、建議按鈕、來源'], ['POST', '/v1/feedback', '回報客戶按了滿意或不滿意；不滿意的會進回覆審核'],
-      ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因），專員不用請客戶再說一次'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
+      ['GET', '/v1/recommendation', 'App 首頁要顯示的個人化推薦（已套用分批上線的分組）'], ['POST', '/v1/events', '回報推薦被看到或被點擊（比較新舊兩版用）'],
+      ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因）；客服系統要帶一次性交接代碼'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
     return head('對外 API', '讓行內的 App 後端、客服系統用程式呼叫 Agent。每個系統一把金鑰、限定通路、有流量上限；和管理畫面的登入分開', `<span class="mut sm">變更風險 ${riskTag('高')}</span><a class="b l" href="/v1/openapi.json" target="_blank" rel="noopener">OpenAPI 規格</a><button class="b g" onclick="A.sel('api_clients','__new')">＋ 新增用戶端</button>`)
       + list + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">端點<small>版本 v1；格式有不相容的變動會出 v2</small></div></div><table>${ep.map(e => `<tr><td><span class="tag ${e[0] === 'GET' ? 'ok' : 'n'}">${e[0]}</span></td><td><code>${e[1]}</code></td><td class="sm">${e[2]}</td></tr>`).join('')}</table></div>
         <div class="card dt"><div class="h2">呼叫範例</div><pre class="apipre">${esc(sample)}</pre>
-          <div class="note b">回應只有回覆內容與必要欄位，不含執行軌跡、成本與內部規則代號。同一段對話請帶回 <code>session_id</code> 才能接續追問。客戶身分由呼叫端負責驗證，平台只認呼叫端帶來的客戶代號。</div>
-          <div class="note">PoC 的限制：限流計數在單一主機的記憶體；正式環境建議放在行內 API 管理平台後面，再加 mTLS 或來源 IP 白名單。</div></div></div>`;
+          <div class="note b">回應只有回覆內容與必要欄位，不含執行軌跡、成本與內部規則代號。同一段對話請帶回 <code>session_id</code> 才能接續追問（session 綁客戶，換人接不上）。轉真人時回應帶一次性 <code>handoff_code</code>，交給客服系統讀交接內容。</div>
+          <div class="note">PoC 的限制：限流計數在單一主機的記憶體；正式環境建議放在行內 API 管理平台後面，再加 mTLS 或來源 IP 白名單。</div></div></div>
+      <div class="card dt" id="ctokcard"><div class="h2">客戶身分怎麼確認<small>金鑰只證明「是哪個系統」；「是哪位客戶」由 App 登入系統簽章決定</small></div>
+        <div class="flow2"><div><b>1　客戶登入 App</b><span>App 的登入系統（行內 IdP）確認本人</span></div><div><b>2　簽一張短效權杖</b><span>內含客戶代號、給哪個系統用、幾點到期，最長 1 小時（技術格式：JWT）</span></div><div><b>3　App 後端呼叫 /v1</b><span>帶系統金鑰＋客戶權杖；平台核對簽章與到期，客戶以權杖為準</span></div></div>
+        <table class="kgp"><tr><td>簽章金鑰</td><td>${ac.token_configured ? '<span class="tag ok">已設定</span> 由環境變數 FP_CUSTOMER_TOKEN_SECRET 提供，與 App 登入系統共用；平台不代簽' : '<span class="tag g">示範金鑰</span> 沒有設定 FP_CUSTOMER_TOKEN_SECRET，平台每次啟動隨機產生一把、只放記憶體。正式環境請設定（或改接行內 OIDC），設定後平台就不能代簽'}</td></tr>
+          <tr><td>擋下什麼</td><td>只帶 customer_id、權杖被竄改、過期、有效期太長、和 customer_id 不同、拿別人的 session_id 接續，都會被拒絕</td></tr></table>
+        ${demoMode() && !ac.token_configured ? '<div class="note b">切換為帳號密碼或單一登入、產生金鑰之後，這裡可以替模擬客戶簽示範權杖，用 curl 實際試打。</div>' : ''}
+        ${!demoMode() && !ac.token_configured && canKey ? `<div class="syn"><button class="b l" onclick="A.ctokSign()">替 林先生（C001）簽一張示範權杖</button><span class="mut sm">10 分鐘有效；上方呼叫範例會自動帶入</span></div>${S.tab.ctok ? `<pre class="apipre" id="ctok">${esc(S.tab.ctok.token)}</pre>` : ''}` : ''}</div>`;
   },
 
   async comply() {
@@ -1320,8 +1331,10 @@ const A = {
     const r = await api('POST', `/api/apiclients/${id}/${act}`, {}); S.tab.apiKey = act === 'key' ? {id, key: r.key} : null; S.tab.apiOut = ''; toast(act === 'key' ? '✓ 金鑰已產生，請立刻複製' : '已撤銷', act === 'key' ? '' : 'w'); await renderBack(); }); },
   async apiTryDemo(id) { await guard(async () => { const r = await api('POST', `/api/apiclients/${id}/try`, {});
     S.tab.apiOutId = id; S.tab.apiOut = `${r.request.method} ${r.request.path}\n${JSON.stringify(r.request.body)}\n\nHTTP ${r.status}\n` + JSON.stringify(r.body, null, 2); await renderBack(); }); },
+  async ctokSign() { await guard(async () => { S.tab.ctok = await api('POST', '/api/customer-token', {customer: 'C001'}); toast('✓ 已簽一張示範權杖（10 分鐘有效）'); await renderBack(); $('ctokcard') && $('ctokcard').scrollIntoView({block: 'center'}); }); },
   async apiTry() { await guard(async () => { const k = S.tab.apiKey, c = byId('api_clients', k.id), staff = (c.channels || [])[0] === 'staff';
-    const r = await fetch('/v1/chat', {method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + k.key}, body: JSON.stringify({customer_id: 'C001', text: staff ? '有沒有更適合我的卡？' : '幣倍卡機場貴賓室可以用幾次'})});
+    const who = c.identity === 'token' ? {customer_token: (await api('POST', '/api/customer-token', {customer: 'C001'}).catch(() => ({}))).token || ''} : {customer_id: 'C001'};
+    const r = await fetch('/v1/chat', {method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + k.key}, body: JSON.stringify(Object.assign(who, {text: staff ? '有沒有更適合我的卡？' : '幣倍卡機場貴賓室可以用幾次'}))});
     S.tab.apiOut = 'HTTP ' + r.status + '\n' + JSON.stringify(await r.json(), null, 2); await renderBack(); }); },
   async rpExport(fmt) { await guard(async () => { await dl(`/api/report/export?fmt=${fmt}&scope=${S.tab.rpScope || 'all'}`, 'report.' + fmt); toast(fmt === 'csv' ? '✓ 已匯出 CSV' : '✓ 已下載；用瀏覽器開啟後可列印或另存 PDF'); }); },
   async rpTargets() { await guard(async () => { const cur = byId('settings', 'poc') || {id: 'poc', targets: {}}, t = Object.assign({}, cur.targets);

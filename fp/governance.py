@@ -92,6 +92,10 @@ def validate(cfg, coll, body):
                 raise Invalid(f"角色 {body['role']} 不存在")
             if not isinstance(body.get("enabled", True), bool):
                 raise Invalid("「啟用」只能是 是／否")
+            if body.get("identity", "trusted") not in ("token", "trusted"):
+                raise Invalid("「客戶身分」只能是 token（App 簽章權杖）或 trusted（呼叫端負責驗證）")
+            if body.get("handoff_to") and body["handoff_to"] not in cfg.get("api_clients", {}):
+                raise Invalid(f"交接對象 {body['handoff_to']} 不是已登錄的 API 用戶端")
             others = [u for u in cfg["users"].values() if u["id"] != body["id"] and u.get("enabled", True) and cfg["roles"][u["role"]].get("admin")]
             if not others and not (body.get("enabled", True) and cfg["roles"][body["role"]].get("admin")):
                 raise Invalid("至少要保留一位啟用中的系統管理員，否則沒有人能管理帳號")
@@ -120,6 +124,10 @@ def validate(cfg, coll, body):
                     raise Invalid(f"「{label}」要是 {lo}～{hi} 的整數")
             if not isinstance(body.get("enabled", True), bool):
                 raise Invalid("「啟用」只能是 是／否")
+            if body.get("identity", "trusted") not in ("token", "trusted"):
+                raise Invalid("「客戶身分」只能是 token（App 簽章權杖）或 trusted（呼叫端負責驗證）")
+            if body.get("handoff_to") and body["handoff_to"] not in cfg.get("api_clients", {}):
+                raise Invalid(f"交接對象 {body['handoff_to']} 不是已登錄的 API 用戶端")
         elif coll == "channels":
             _need(body, "name", "audience")
             if body.get("external") and not str(body.get("disclosure", "")).strip():

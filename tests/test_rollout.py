@@ -205,12 +205,15 @@ class RolloutV1Test(unittest.TestCase):
                 return e.code, json.loads(e.read())
         try:
             cid = next(population.cid_of(n) for n in range(1, 4000) if (runtime.home(s, population.cid_of(n))["top"] or {}).get("offer_id") == "O6")
-            code, o = v1("GET", f"/v1/recommendation?customer_id={cid}")
+            from fp import identity
+            tok = identity.sign(cid)  # App 登入系統簽的客戶身分權杖（審查 R4）
+            self.assertEqual(v1("GET", f"/v1/recommendation?customer_id={cid}")[1]["error"]["code"], "customer_token_required")
+            code, o = v1("GET", f"/v1/recommendation?customer_token={tok}")
             self.assertEqual((code, o["recommendation"]["offer_id"]), (200, "O6"))
-            self.assertEqual(v1("POST", "/v1/events", {"customer_id": cid, "offer_id": "O6", "type": "click"})[1]["recorded"], 0)
-            self.assertEqual(v1("POST", "/v1/events", {"customer_id": cid, "offer_id": "O6", "type": "impression"})[1]["recorded"], 1)
-            self.assertEqual(v1("POST", "/v1/events", {"customer_id": cid, "offer_id": "O6", "type": "click"})[1]["recorded"], 1)
-            self.assertEqual(v1("POST", "/v1/events", {"customer_id": cid, "offer_id": "O6", "type": "view"})[0], 400)
+            self.assertEqual(v1("POST", "/v1/events", {"customer_token": tok, "offer_id": "O6", "type": "click"})[1]["recorded"], 0)
+            self.assertEqual(v1("POST", "/v1/events", {"customer_token": tok, "offer_id": "O6", "type": "impression"})[1]["recorded"], 1)
+            self.assertEqual(v1("POST", "/v1/events", {"customer_token": tok, "offer_id": "O6", "type": "click"})[1]["recorded"], 1)
+            self.assertEqual(v1("POST", "/v1/events", {"customer_token": tok, "offer_id": "O6", "type": "view"})[0], 400)
             spec = v1("GET", "/v1/openapi.json")[1]
             self.assertIn("/v1/events", spec["paths"])
             self.assertIn("offer_id", spec["components"]["schemas"]["Recommendation"]["properties"])

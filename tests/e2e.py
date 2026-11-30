@@ -547,12 +547,14 @@ async def main():
         await settle()
         body = await pg.inner_text("#main")
         assert "尚未發金鑰" in body and "不發 API 金鑰" in body, body[:300]
-        assert not await pg.is_visible("text=產生金鑰"), "示範模式不應該有產生金鑰的按鈕"
+        assert not await pg.is_visible("button:has-text('產生金鑰')"), "示範模式不應該有產生金鑰的按鈕"
         await pg.click("button:has-text('試打一次（不發金鑰）')")
         await pg.wait_for_selector("#apiout")
         out = await pg.inner_text("#apiout")
         assert "HTTP 200" in out and '"messages"' in out and "4 次" in out and "trace" not in out, out[:300]
         assert "/v1/chat" in await pg.inner_text("#main")
+        assert "App 簽章權杖" in await pg.inner_text("#main")  # 客戶身分由 App 登入系統簽章決定（審查 R4）
+        assert "簽示範權杖" in await pg.inner_text("#ctokcard")  # 示範模式不發金鑰：說明切換登入後才能用
         await shot("api")
         await pg.evaluate("A.sel('api_clients','cc_desk')")
         await settle()

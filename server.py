@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -61,7 +61,8 @@ def demo_only(what):
 
 def on_server(req):
     """請求是否來自執行伺服器的這台電腦本身（等同有部署權限的人）。雲端示範站一律不算。"""
-    return req.client_address[0] in ("127.0.0.1", "::1") and not GATE.hosted
+    fwd = req.headers.get("X-Forwarded-For") or req.headers.get("X-Real-IP") or req.headers.get("Forwarded")
+    return req.client_address[0] in ("127.0.0.1", "::1") and not GATE.hosted and not fwd  # 經過同機反向代理的請求不算本機
 
 
 def not_in_demo(req, what):
@@ -128,6 +129,7 @@ def versions(req, coll, doc_id):
 
 @route("POST", "/api/rollback")
 def rollback(req):
+    _account_coll(req, req.body.get("coll"), req.body.get("id"))  # 復原舊版也算改帳號（審查後補：示範模式不能用復原繞過）
     return _to_vault(governance.rollback(STORE, req.user, req.body["coll"], req.body["id"], req.body["version"]))
 
 
@@ -152,6 +154,8 @@ def changes(req):
 
 @route("POST", "/api/changes/(\\d+)/(approve|reject)")
 def decide(req, cid, action):
+    ch = governance.get_change(STORE, int(cid))
+    _account_coll(req, ch.get("coll"), ch.get("doc_id"))  # 示範模式任何人都能冒充核准人：帳號類變更單不能在示範模式決定
     return _to_vault(governance.decide(STORE, req.user, int(cid), action == "approve", req.body.get("note", "")))
 
 
@@ -289,25 +293,36 @@ def _v1(h, method, path):
             chan = b.get("channel") or (client.get("channels") or [""])[0]
             if chan not in cfg["channels"] or chan not in client.get("channels", []):
                 raise apigw.ApiError(403, "channel_not_allowed", f"這個用戶端不能使用通路 {chan}")
+            cid = apigw.customer_of(client, b, h.headers)
+            sid = b.get("session_id")
+            if sid:  # 對話編號綁客戶與通路：拿別人的 session_id 接不上（審查 R4）
+                own = STORE.q("SELECT customer_id, channel FROM sessions WHERE id=?", (str(sid),))
+                if own and (own[0]["customer_id"], own[0]["channel"]) != (cid, chan):
+                    raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不屬於這位客戶或這個通路，請開新的對話")
             try:
-                res = runtime.turn(STORE, str(b.get("customer_id") or ""), text[:500], channel=chan, session_id=b.get("session_id"), polish=True)
+                res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=True)
             except KeyError:
                 raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
             STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "api", json.dumps({"client": client["id"]}, ensure_ascii=False)))
             if AUTOLEARN:
                 learn.maybe_run_async(STORE)
             rollout.maybe_guard(STORE)
-            return 200, apigw.public_reply(res, cfg["channels"][chan]), []
+            out = apigw.public_reply(res, cfg["channels"][chan])
+            if out["handoff"]:
+                code = apigw.handoff_issue(STORE, cfg, res["conv_id"], client)
+                if code:
+                    out["handoff_code"] = code
+            return 200, out, []
         if method == "GET" and path == "/v1/recommendation":  # App 首頁要顯示的推薦（已套用分批上線的分組）
             q = h.query
             try:
-                top = runtime.home(STORE, str(q.get("customer_id") or ""), "cust")["top"]
+                top = runtime.home(STORE, apigw.customer_of(client, q, h.headers), "cust")["top"]
             except KeyError:
                 raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
             return 200, {"recommendation": apigw.public_reco(top)}, []
         if method == "POST" and path == "/v1/events":  # App 回報推薦被看到或被點擊（分批上線比較兩組用）
             kind = {"impression": "shown", "click": "click"}.get(b.get("type"))
-            cid, oid = str(b.get("customer_id") or ""), str(b.get("offer_id") or "")
+            cid, oid = apigw.customer_of(client, b, h.headers), str(b.get("offer_id") or "")
             if not kind or not cid or oid not in cfg.get("offers", {}):
                 raise apigw.ApiError(400, "bad_request", "需要 customer_id、offer_id，type 為 impression 或 click")
             n = rollout.log(STORE, cfg, cid, "offers", oid, kind)
@@ -320,7 +335,7 @@ def _v1(h, method, path):
             return 200, {"ok": True}, []
         m = re.match(r"^/v1/conversations/(\d+)/handoff$", path)
         if method == "GET" and m:
-            return 200, apigw.handoff_context(STORE, cfg, m.group(1), client), []
+            return 200, apigw.handoff_context(STORE, cfg, m.group(1), client, code=h.query.get("code") or h.headers.get("X-Handoff-Code")), []
         raise apigw.ApiError(404, "not_found", "沒有這個 API")
     except apigw.ApiError as e:
         if e.status not in (401, 429):
@@ -336,7 +351,8 @@ def _v1(h, method, path):
 @route("GET", "/api/apiclients")
 def apiclients(req):
     cfg = STORE.snapshot()
-    return {"items": apigw.status(STORE, cfg), "can_key": req.auth_mode == "demo" or req.user["role"] in ("admin", "data")}
+    return {"items": apigw.status(STORE, cfg), "can_key": req.auth_mode == "demo" or req.user["role"] in ("admin", "data"),
+            "token_configured": identity.configured()}
 
 
 @route("POST", "/api/apiclients/([A-Za-z0-9_\\-]+)/(key|revoke)")
@@ -370,9 +386,26 @@ def apiclients_try(req, cid):
     if not chan:
         raise Http(400, "這個用戶端沒有可用的通路")
     text = "有沒有更適合我的卡？" if chan == "staff" else "幣倍卡機場貴賓室可以用幾次"
-    res = runtime.turn(STORE, "C001", text, channel=chan, polish=True)
-    return {"request": {"method": "POST", "path": "/v1/chat", "body": {"customer_id": "C001", "text": text}}, "status": 200,
+    res = runtime.turn(STORE, "C001", text, channel=chan, polish=True, simulated=True)  # 試打不算進成效數字
+    who = {"customer_token": "<App 登入系統簽發的客戶身分權杖>"} if c.get("identity") == "token" else {"customer_id": "C001"}
+    return {"request": {"method": "POST", "path": "/v1/chat", "body": dict(who, text=text)}, "status": 200,
             "body": apigw.public_reply(res, cfg["channels"][chan])}
+
+
+@route("POST", "/api/customer-token")
+def customer_token(req):
+    """示範用：替模擬客戶簽一張短效身分權杖，讓 IT 用 curl 試 /v1。正式環境由 App 登入系統簽發，
+    設了 FP_CUSTOMER_TOKEN_SECRET 之後平台一律不代簽（平台不該能冒充客戶）。"""
+    if identity.configured():
+        raise governance.Forbidden("已設定正式的客戶身分簽章金鑰：權杖只能由 App 登入系統簽發，平台不代簽")
+    if req.user["role"] not in ("admin", "data"):
+        raise governance.Forbidden(f"需要系統管理員或數據團隊，{req.user['role_name']}沒有這個權限")
+    cid = str(req.body.get("customer") or "C001")
+    if cid not in STORE.snapshot().get("mock_customers", {}) and not population.valid(cid):
+        raise Http(404, "沒有這位模擬客戶")
+    tok = identity.sign(cid, ttl=600)
+    STORE.audit(req.user, "代簽示範客戶身分權杖", cid, "示範金鑰（每次啟動隨機產生、只在記憶體），10 分鐘有效")
+    return {"token": tok, "customer": cid, "ttl_s": 600}
 
 
 # ---------------------------------------------------------------- 合規對照
@@ -513,6 +546,13 @@ def security_mode_decide(req):
         raise governance.Forbidden(f"切回示範模式屬高風險，需要風控法遵核准，{req.user['role_name']}沒有這個權限")
     if req.user["id"] == ask["by"]:
         raise governance.Forbidden("申請人不能核准自己的申請")
+    if time.time() - ask.get("ts", 0) > 86400:
+        STORE.x("DELETE FROM sysmeta WHERE k='auth_mode_req'")
+        raise Http(410, "這個申請已超過 24 小時，請重新申請")
+    cr = STORE.q("SELECT changed_at FROM credentials WHERE user_id=?", (req.user["id"],))
+    if req.body.get("decision") == "approve" and cr and (cr[0]["changed_at"] or 0) > ask.get("ts", 0):
+        # 防止申請人替核准人發臨時密碼、自己登入核准（獨立審查找到的路徑）
+        raise governance.Forbidden("您的密碼在這個申請之後才設定或被重設，為了避免由申請人代為核准，這次不能核准；請另一位風控法遵核准，或請申請人重新申請")
     ok = req.body.get("decision") == "approve"
     STORE.x("DELETE FROM sysmeta WHERE k='auth_mode_req'")
     if ok:
@@ -533,7 +573,7 @@ def security_mode(req):
         raise Http(400, "已經是這個登入方式")
     if want == "demo" and not on_server(req):
         # 切回示範模式＝之後任何人都能切換身分：屬高風險，要另一位有高風險核准權的人（風控法遵）核准（審查 R6）
-        STORE.x("INSERT OR REPLACE INTO sysmeta(k,v) VALUES('auth_mode_req',?)", (json.dumps({"by": req.user["id"], "by_name": req.user["name"], "at": now()}, ensure_ascii=False),))
+        STORE.x("INSERT OR REPLACE INTO sysmeta(k,v) VALUES('auth_mode_req',?)", (json.dumps({"by": req.user["id"], "by_name": req.user["name"], "at": now(), "ts": int(time.time())}, ensure_ascii=False),))
         STORE.audit(req.user, "申請切回示範模式", "登入方式", f"目前為{accounts.MODES[req.auth_mode]}；待風控法遵核准")
         return {"ok": True, "pending": True, "mode": req.auth_mode}
     try:
