@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, compliance, diagnose, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -859,6 +859,19 @@ def graph_view(req):
         return graph.view(cfg, bank, cid) if cid else graph.view(cfg)
     except (KeyError, TypeError):
         return graph.view(cfg)
+
+
+@route("GET", "/api/graph-bench")
+def graph_bench_last(req):
+    return {"last": graph_bench.LAST.get("run"), "methods": graph_bench.METHODS}
+
+
+@route("POST", "/api/graph-bench/run")
+def graph_bench_run(req):
+    """評分方式擂台：在模擬母體上藏卡、比較各方法猜不猜得回來。只讀、不改任何設定。"""
+    rep = graph_bench.run(STORE.snapshot())
+    STORE.audit(req.user, "執行評分方式擂台", f"{rep['tested']} 位客戶", rep["verdict"])
+    return {"last": rep}
 
 
 # ---------------------------------------------------------------- 個人化

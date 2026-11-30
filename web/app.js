@@ -869,6 +869,7 @@ const P = {
   },
 
   async graph() {
+    const GB = await api('GET', '/api/graph-bench');
     const cust = S.tab.gcust === undefined ? S.cust : S.tab.gcust;  // '' ＝ 不放客戶，只看商品與知識
     const G = await api('GET', '/api/graph' + (cust ? '?customer=' + cust : ''));
     const hide = S.tab.ghide || {}, iso = !!S.tab.giso, mob = innerWidth <= 820;
@@ -920,9 +921,14 @@ const P = {
       <div class="grid kg3">
         <div class="card dt"><div class="h2">這張圖怎麼來的</div><div>共 <b>${G.nodes.length}</b> 個節點、<b>${G.edges.length}</b> 條關係，全部由平台已有的資料導出：商品、活動、知識筆記、詞庫、Persona 規則、推薦規則與客戶 360。</div><div class="mut sm">不用另外維護。那些資料改了（都要走覆核），圖就跟著變。之後資料量大了，可以原樣放進圖資料庫。</div></div>
         <div class="card dt"><div class="h2">Agent 怎麼用這張圖</div><div class="sm">客戶問的是「關係」時，先在圖上找到該看哪裡，再引用那一段並附來源：</div><div class="syn">${['幣倍卡有什麼活動', '精選通路加碼適用哪張卡', 'DAWHO卡和幣倍卡差在哪', '大戶Plus刷DAWHO卡回饋多少'].map(q => `<button class="b l s" onclick="A.kgAsk('${q}')">${q}</button>`).join('')}</div><div class="mut sm">按一題會到對話體驗實際問一次；「對話與追蹤」看得到走過哪些關係。</div></div>
-        <div class="card dt"><div class="h2">GNN 的位置<span class="tag m">規劃中，尚未訓練</span></div><div class="sm">圖上的「接近程度」目前用${esc(G.scorer)}，不需要訓練。</div><div class="mut sm">之後由數據團隊用行內真實交易訓練圖神經網路（GNN），分數從同一個接口換進來，規則、文案與覆核都不用動。模擬資料訓練出來的模型沒有意義，所以這裡沒有訓練。</div></div></div>
+        <div class="card dt"><div class="h2">GNN 的位置<span class="tag m">規劃中，尚未訓練</span></div><div class="sm">圖上的「接近程度」目前用${esc(G.scorer)}，不需要訓練。</div><div class="mut sm">之後由數據團隊用行內真實交易訓練圖神經網路（GNN），分數從同一個接口換進來，規則、文案與覆核都不用動。模擬資料訓練出來的模型沒有意義，所以這裡沒有訓練。換進來之前，要先在下方「評分方式擂台」贏過熱門度基準。</div></div></div>
       <div class="card dt"><div class="h2">圖上最接近這位客戶的商品與活動<small>示範</small></div>${aff}
         <div class="note b">只看圖上的距離，沒有納入核准規則與文案裡的判斷，不會直接變成對客推薦。推薦規則可以用 <span class="mono">affinity('卡片代號')</span> 取用這個分數。客戶資料為模擬。</div></div>
+      <div class="card dt" id="gbcard"><div class="h2">評分方式擂台：要不要換掉圖上的評分<small>藏起客戶的一張卡，看各方法猜不猜得回來；換評分方式（例如接 GNN）之前要先在這裡贏過基準</small><span class="r"><button class="b${GB.last ? ' l' : ''}" onclick="A.gbRun()">${GB.last ? '重新比較' : '執行比較（約數秒）'}</button></span></div>
+        ${GB.last ? (r => `<table class="kgp"><tr><th>方法</th><th>第 1 名猜中</th><th>平均名次</th><th>MRR</th><th>和熱門度基準比</th></tr>${r.rows.map(x => `<tr${x.id === 'ppr' ? ' class="hl"' : ''}><td><b>${esc(x.name)}</b><div class="mut sm">${esc(x.how)}</div></td><td>${x.hit1}%</td><td>${x.avg_rank}</td><td><b>${x.mrr}</b></td><td>${x.id === 'pop' ? '—' : `<span class="tag ${x.sig === '較好' ? 'ok' : x.sig === '較差' ? 'bad' : ''}">${esc(x.sig)}</span> <span class="mut sm">${x.vs_base > 0 ? '+' : ''}${x.vs_base}（${x.ci[0]}～${x.ci[1]}）</span>`}</td></tr>`).join('')}</table>
+          <div class="note ${r.rows.find(x => x.id === 'ppr').sig === '較好' ? 'b' : ''}" style="margin-top:6px">${esc(r.verdict)}</div>
+          <details class="sgd"><summary>怎麼比的、限制</summary><div class="mut sm">抽 ${r.sampled} 位模擬客戶，其中 ${r.tested} 位持有兩張以上；候選卡 ${r.cands} 張。${esc(r.at.slice(0, 16))}・${r.secs} 秒。</div>${r.method.map(m => `<div class="sgv">${esc(m)}</div>`).join('')}<div class="note r" style="margin-top:6px">${esc(r.caveat)}</div></details>`)(GB.last)
+        : '<div class="mut">還沒比較過。按右上角「執行比較」：從模擬母體抽客戶，每人藏一張卡，比較熱門度、規則推薦、圖的隨機漫步、相似客戶、混合五種方法。不會改任何設定。</div>'}</div>
       ${G.hidden_auto ? `<div class="note b">另有 ${G.hidden_auto} 篇從官網擷取的筆記和圖上的東西沒有關聯，沒有畫出來；它們仍可用關鍵字找到（知識庫頁看得到全部）。</div>` : ''}
       ${G.orphans.length ? `<div class="note">沒有連到任何東西的項目：${G.orphans.map(esc).join('、')}。商品資料庫沒有對應的卡片、筆記裡也沒有連結，Agent 無法沿著關係找到它們，只能靠關鍵字。</div>` : ''}`;
   },
@@ -1388,6 +1394,7 @@ const A = {
   async actDo(mi, yes) { const m = S.msgs[mi]; if (!m || m.c.state !== 'ask') return;
     if (!yes) { m.c.state = 'no'; renderFront(); return; }
     await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token}); m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; await loadFront(); renderFront(); }); },
+  async gbRun() { await guard(async () => { toast('比較中…', 'w'); const r = await api('POST', '/api/graph-bench/run', {}); toast('✓ ' + r.last.verdict.split('。')[0]); await renderBack(); $('gbcard') && $('gbcard').scrollIntoView({block: 'start'}); }); },
   async capRun() { await guard(async () => { toast('實測中，大約 15 秒…', 'w'); await api('POST', '/api/capacity/run', {}); toast('✓ 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
   async capAssume() { const q = [...document.querySelectorAll('[id^=cap_]')].map(i => i.id.slice(4) + '=' + encodeURIComponent(i.value)).join('&'); S.tab.capq = '?' + q; await guard(renderBack); },
   async nudgeSim(kind) { await guard(async () => { S.simRes = await api('POST', '/api/nudge-sim', {customer: S.cust, event: kind, hour: S.evNight ? 23 : 10}); S.pushHidden = 0; await loadFront(); renderFront(); }); },
