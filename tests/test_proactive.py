@@ -115,24 +115,49 @@ class ProactiveApiTest(unittest.TestCase):
         code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "日本加碼要登錄嗎？", "channel": "cust"})
         self.assertIn("幫我改成電子帳單", t["reply"]["actions"])
         self.assertIn("✗ 電子或行動帳單", t["reply"]["blocks"][1]["text"])
-        code, p = self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單"}, user="u_test")
+        act = {"customer": "C001", "action": "幫我改成電子帳單", "conv_id": t["conv_id"]}
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單"}, user="u_test")[0], 400)  # 沒有對話編號不發代碼
+        code, p = self.call("POST", "/api/act", act, user="u_test")
         self.assertEqual(code, 200)
-        self.assertIn("幣倍卡", p["confirm"])  # 只回確認文字，還沒執行
+        self.assertIn("幣倍卡", p["confirm"])  # 只回確認文字與同意代碼，還沒執行
+        self.assertTrue(len(p["token"]) >= 24)
         self.assertFalse(server.STORE.snapshot()["mock_customers"]["C001"]["ebill"])
-        code, r = self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "confirm": True, "conv_id": t["conv_id"]}, user="u_test")
+        self.assertFalse(server.STORE.q("SELECT 1 FROM consent_asks WHERE hash=?", (p["token"],)))  # 只存雜湊
+        # 審查 R3：沒有代碼、偽造代碼、別人的代碼、換客戶，都不能辦
+        self.assertEqual(self.call("POST", "/api/act", dict(act, confirm=True), user="u_test")[0], 400)
+        self.assertEqual(self.call("POST", "/api/act", dict(act, confirm=True, token="x" * 32), user="u_test")[0], 400)
+        self.assertEqual(self.call("POST", "/api/act", dict(act, confirm=True, token=p["token"]))[0], 400)  # 顯示確認的不是同一位
+        self.assertEqual(self.call("POST", "/api/act", dict(act, confirm=True, token=p["token"], customer="C002"), user="u_test")[0], 400)
+        self.assertFalse(server.STORE.snapshot()["mock_customers"]["C001"]["ebill"])
+        self.assertTrue(server.STORE.q("SELECT 1 FROM audit WHERE action='代辦同意驗證失敗'"))
+        code, r = self.call("POST", "/api/act", dict(act, confirm=True, token=p["token"]), user="u_test")
         self.assertEqual(code, 200)
         self.assertIn("已經改成電子帳單", r["done"])
         self.assertTrue(server.STORE.snapshot()["mock_customers"]["C001"]["ebill"])
+        self.assertEqual(self.call("POST", "/api/act", dict(act, confirm=True, token=p["token"]), user="u_test")[0], 400)  # 只能用一次
         rec = server.STORE.q("SELECT * FROM consents WHERE customer_id='C001'")
         self.assertEqual((len(rec), rec[0]["result"], rec[0]["conv_id"]), (1, "完成", t["conv_id"]))
+        self.assertTrue(rec[0]["asked_at"] and rec[0]["ask_id"])  # 顯示確認與按同意兩個時間都留
         self.assertIn("幣倍卡", rec[0]["shown"])
         self.assertTrue(server.STORE.q("SELECT 1 FROM audit WHERE action='代客戶辦理'"))
         code, t2 = self.call("POST", "/api/chat", {"customer": "C001", "text": "日本加碼要登錄嗎？", "channel": "cust"})
         self.assertIn("✓ 電子或行動帳單", t2["reply"]["blocks"][1]["text"])
         self.assertNotIn("幫我改成電子帳單", t2["reply"]["actions"])
-        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "confirm": True})[0], 400)  # 已經改過
-        self.assertEqual(self.call("POST", "/api/act", {"customer": "S0000001", "action": "幫我改成電子帳單", "confirm": True})[0], 400)
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "conv_id": t2["conv_id"]})[0], 400)  # 已經改過：回覆不再提出這個動作
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "S0000001", "action": "幫我改成電子帳單", "conv_id": t["conv_id"]})[0], 400)
         self.assertEqual(self.call("POST", "/api/act", {"customer": "C002", "action": "幫我轉帳", "confirm": True})[0], 400)
+
+    def test_act_token_expires(self):
+        from fp import actions
+        c = dict(server.STORE.snapshot()["mock_customers"]["C001"], ebill=False)
+        server.STORE.put("mock_customers", "C001", c, "測試", note="還原")
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "日本加碼要登錄嗎？", "channel": "cust"})
+        p = self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "conv_id": t["conv_id"]})[1]
+        server.STORE.x("UPDATE consent_asks SET exp=0 WHERE hash=?", (actions._h(p["token"]),))
+        code, r = self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "conv_id": t["conv_id"], "confirm": True, "token": p["token"]})
+        self.assertEqual(code, 400)
+        self.assertIn("重新", r["error"])
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "conv_id": t["conv_id"], "channel": "web"})[0], 400)  # 通路不符
 
 
 if __name__ == "__main__":

@@ -1,10 +1,20 @@
 """代客戶辦理：寫入類動作一律要客戶「當下」同意，同意的文字、時間、通路都留紀錄。
 
-流程：回覆帶出「幫我改成電子帳單」這類按鈕 → 畫面先顯示確認文字（設定裡的 confirm）→ 客戶按同意
-→ 這裡檢查（動作存在、對應工具啟用而且授權給上架中的 Agent、客戶是示範客戶）→ 寫入 → 同意紀錄＋稽核。
-PoC 的「寫入」是改模擬客戶資料（代表帳務系統）；正式環境換成呼叫行內 API，並加上交易驗證（OTP／裝置綁定）。
+流程：回覆帶出「幫我改成電子帳單」這類按鈕 → 畫面先顯示確認文字（設定裡的 confirm），同時發一次性「同意代碼」
+→ 客戶按同意，畫面把代碼送回 → 這裡檢查代碼（綁客戶、動作、通路、對話、顯示確認的人，幾分鐘內有效，只能用一次）
+與授權（動作存在、對應工具啟用而且授權給上架中的 Agent、客戶是示範客戶）→ 寫入 → 同意紀錄（顯示與同意兩個時間）＋稽核。
+
+為什麼要代碼：沒有代碼時，任何人送一次「confirm=true」就能代辦，稽核卻記成「客戶同意」（2026-11-30 審查 R3）。
+代碼只存雜湊；確認文字是伺服器在發代碼時記下的，客戶同意的就是他看到的那段字。
+發代碼前還要確認：這個動作確實是 Agent 在這位客戶、這個通路的某一則回覆裡提出的（對話編號），而且那則回覆不太舊。
+
+PoC 的「寫入」是改模擬客戶資料（代表帳務系統）；正式環境換成呼叫行內 API，代碼再綁 App 登入身分，
+並加上交易驗證（OTP／裝置綁定）。
 """
+import hashlib
 import json
+import secrets
+import time
 
 from . import expr
 from .connectors import MockBank
@@ -24,6 +34,22 @@ def _card(cfg, cid):
     return expr.fmt_card(c.get("bill", {}).get("card", ""))
 
 
+TTL_S = 300        # 同意代碼幾秒內有效（settings/actions 的 consent_ttl_s 可改）
+CONV_MAX_S = 1800  # 提出這個動作的回覆最多多久以前（超過就要客戶重新問一次）
+BAD = "這次確認已失效或與辦理內容不符，請重新按一次按鈕確認"
+
+
+def _h(token):
+    return hashlib.sha256(("fp-consent:" + str(token)).encode()).hexdigest()
+
+
+def _age_s(at):
+    try:
+        return time.time() - time.mktime(time.strptime(at, "%Y-%m-%d %H:%M:%S"))
+    except (TypeError, ValueError):
+        return 1e9
+
+
 def preview(cfg, cid, name):
     """顯示給客戶確認的文字（還沒執行）。"""
     a = catalog(cfg).get(name)
@@ -33,12 +59,59 @@ def preview(cfg, cid, name):
     return {"action": name, "confirm": a["confirm"].replace("{card}", card), "undo": a.get("undo", "")}
 
 
-def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, consent=False):
+def ask(store, cfg, user, cid, name, channel="cust", conv_id=None):
+    """顯示確認文字並發一次性同意代碼。代碼只回給畫面一次，伺服器只存雜湊。"""
+    shown = preview(cfg, cid, name)
+    try:
+        conv_id = int(conv_id)
+    except (TypeError, ValueError):
+        raise ActionError("要從對話裡的按鈕發起，才能代為辦理")
+    row = store.q("SELECT customer_id, channel, reply, at FROM conversations WHERE id=?", (conv_id,))
+    if not row or row[0]["customer_id"] != cid or row[0]["channel"] != channel:
+        raise ActionError("這段對話不是這位客戶的，不能代為辦理")
+    try:
+        offered = json.loads(row[0]["reply"] or "{}").get("actions") or []
+    except ValueError:
+        offered = []
+    if name not in offered:
+        raise ActionError("這個動作不是助理在這段對話裡提出的，不能代為辦理")
+    if _age_s(row[0]["at"]) > CONV_MAX_S:
+        raise ActionError("這段對話太久了，請重新問一次再辦理")
+    ttl = int((cfg.get("settings", {}).get("actions") or {}).get("consent_ttl_s") or TTL_S)
+    token = secrets.token_urlsafe(24)
+    store.x("INSERT INTO consent_asks(hash,at,exp,customer_id,action,channel,conv_id,by,shown,used_at) VALUES(?,?,?,?,?,?,?,?,?,NULL)",
+            (_h(token), now(), time.time() + ttl, cid, name, channel, conv_id, user.get("id", ""), shown["confirm"]))
+    return dict(shown, token=token, ttl_s=ttl)
+
+
+def _check_token(store, user, cid, name, channel, conv_id, token):
+    if not token:
+        raise ActionError("需要客戶當下同意才能代為辦理（要先顯示確認內容，客戶按同意）")
+    r = store.q("SELECT * FROM consent_asks WHERE hash=?", (_h(token),))
+    r = r and r[0]
+    why = ("找不到這次確認" if not r else "已經用過" if r["used_at"] else "已過期" if r["exp"] < time.time()
+           else "客戶、動作或通路不符" if (r["customer_id"], r["action"], r["channel"]) != (cid, name, channel)
+           else "對話不符" if conv_id not in (None, "", r["conv_id"]) and str(conv_id) != str(r["conv_id"])
+           else "確認與同意不是同一位操作者" if r["by"] != user.get("id", "") else "")
+    if why:
+        store.audit(user, "代辦同意驗證失敗", f"{cid}：{name}", why)
+        raise ActionError(BAD)
+    return r
+
+
+def _consume(store, ask_id):
+    """作廢代碼；兩個請求同時用同一個代碼時只有一個成功。"""
+    with store.lock:
+        cur = store.db.execute("UPDATE consent_asks SET used_at=? WHERE id=? AND used_at IS NULL", (now(), ask_id))
+        store.db.commit()
+        return cur.rowcount == 1
+
+
+def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=None):
     a = catalog(cfg).get(name)
     if not a:
         raise ActionError(f"沒有這個動作：{name}")
-    if not consent:
-        raise ActionError("需要客戶當下同意才能代為辦理")
+    asked = _check_token(store, user, cid, name, channel, conv_id, token)
     tool = cfg.get("tools", {}).get(a["tool"])
     if not tool or not tool.get("enabled", True):
         raise ActionError("這個動作的工具目前停用")
@@ -48,7 +121,6 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, consent=F
     c = cfg.get("mock_customers", {}).get(cid)
     if not c:
         raise ActionError("PoC 只開放三位示範客戶代為辦理")
-    shown = preview(cfg, cid, name)
     before, after = dict(c), dict(c)
     if a["tool"] == "set_ebill":
         if c.get("ebill"):
@@ -56,13 +128,17 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, consent=F
         after["ebill"] = True
     else:
         raise ActionError("這個動作還沒有實作")
+    if not _consume(store, asked["id"]):
+        store.audit(user, "代辦同意驗證失敗", f"{cid}：{name}", "已經用過（同時送出）")
+        raise ActionError(BAD)
     store.put("mock_customers", cid, after, "代客戶辦理", note=f"{name}（客戶同意）")  # 模擬帳務系統的寫入
     done = a["done"].replace("{card}", _card(cfg, cid))
-    store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result) VALUES(?,?,?,?,?,?,?,?,?)",
-            (now(), cid, name, a["tool"], shown["confirm"], channel, conv_id, user.get("id", ""), "完成"))
-    store.audit(user, "代客戶辦理", f"{cid}：{name}", f"客戶當下同意（{channel}）；確認文字：{shown['confirm']}；結果：完成")
+    store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (now(), cid, name, a["tool"], asked["shown"], channel, asked["conv_id"], user.get("id", ""), "完成", asked["at"], asked["id"]))
+    store.audit(user, "代客戶辦理", f"{cid}：{name}",
+                f"客戶當下同意（{channel}，對話 #{asked['conv_id']}）；顯示確認 {asked['at']}、按同意 {now()}；確認文字：{asked['shown']}；結果：完成")
     return {"done": done, "undo": a.get("undo", ""), "agent": agents[0]["name"], "changed": {k: after[k] for k in after if before.get(k) != after.get(k)}}
 
 
 def recent(store, limit=20):
-    return store.q("SELECT id,at,customer_id,action,channel,result FROM consents ORDER BY id DESC LIMIT ?", (limit,))
+    return store.q("SELECT id,asked_at,at,customer_id,action,channel,conv_id,result FROM consents ORDER BY id DESC LIMIT ?", (limit,))

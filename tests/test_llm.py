@@ -147,6 +147,74 @@ class Api(unittest.TestCase):
             return (e.code, data.decode("utf-8"), e.headers) if raw else (e.code, json.loads(data or b"{}"))
 
 
+class ModelUrlSafetyTest(Api):
+    """審查 R5：模型清單查詢不能被拿來打內網、偷已存金鑰、讀內部服務的內容。"""
+
+    def test_saved_key_only_goes_to_saved_url(self):
+        a, sa = fake_llm.make(key="sk-team", model="gpt-team", strict=True)
+        b, sb = fake_llm.make(key="sk-team", model="gpt-team", strict=True)  # 想偷金鑰的另一個網址
+        for x in (a, b):
+            self.addCleanup(x.server_close)
+            self.addCleanup(x.shutdown)
+        ua, ub = (f"http://127.0.0.1:{x.server_address[1]}/v1" for x in (a, b))
+        self.assertEqual(self.call("PUT", "/api/llm", {"cloud": {"base_url": ua, "model": "gpt-team"}, "api_key": "sk-team"})[0], 200)
+        self.assertEqual(self.call("POST", "/api/llm/models", {"base_url": ua})[1]["models"], ["gpt-team"])  # 原網址：用已存的金鑰
+        code, r = self.call("POST", "/api/llm/models", {"base_url": ub})                                    # 別的網址：不帶金鑰
+        self.assertEqual(code, 422)
+        self.assertNotIn("Bearer sk-team", sb["auth"])
+        # 換網址又沒重新輸入金鑰：舊金鑰清掉，不會帶到新網址
+        code, st = self.call("PUT", "/api/llm", {"cloud": {"base_url": ub, "model": "gpt-team"}})
+        self.assertEqual((code, st["dropped_key"], st["cloud"]["has_key"]), (200, True, False))
+        self.assertNotIn("Bearer sk-team", sb["auth"])
+        au = server.STORE.q("SELECT detail FROM audit WHERE action='查詢模型清單'")
+        self.assertEqual(len(au), 2)
+        self.assertNotIn("sk-team", json.dumps([dict(x) for x in au], ensure_ascii=False))
+
+    def test_metadata_address_and_internal_body_are_refused(self):
+        code, r = self.call("POST", "/api/llm/models", {"base_url": "http://169.254.169.254/latest"})
+        self.assertEqual(code, 422)
+        self.assertIn("保留位址", r["error"])
+        self.assertEqual(self.call("PUT", "/api/llm", {"cloud": {"base_url": "http://169.254.169.254/v1", "model": "m"}})[0], 422)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Secret)  # 內部服務：回一段不能外流的內容
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        code, r = self.call("POST", "/api/llm/models", {"base_url": f"http://127.0.0.1:{srv.server_address[1]}/api"})
+        self.assertEqual(code, 422)
+        self.assertNotIn("INTERNAL", r["error"])
+
+    def test_hosted_site_only_reaches_public_endpoints(self):
+        os.environ["FP_HOSTED"] = "1"
+        self.addCleanup(os.environ.pop, "FP_HOSTED", None)
+        code, r = self.call("POST", "/api/llm/models", {"base_url": "http://127.0.0.1:8092/api/nothing"})
+        self.assertEqual(code, 422)
+        self.assertIn("內部網址", r["error"])
+        os.environ["FP_LLM_ALLOW"] = "litellm.bank.example"
+        self.addCleanup(os.environ.pop, "FP_LLM_ALLOW", None)
+        self.assertIn("不在允許", self.call("POST", "/api/llm/models", {"base_url": "https://evil.example/v1"})[1]["error"])
+
+    def test_only_admin_or_data_team_outside_demo_mode(self):
+        from fp import accounts
+        os.environ["FP_AUTH"] = "sso"  # 單一登入：員工代號由反向代理帶入
+        self.addCleanup(os.environ.pop, "FP_AUTH", None)
+        code, r = self.call("POST", "/api/llm/models", {"base_url": "http://127.0.0.1:9/v1"}, headers={"X-Forwarded-User": "u_pm", "X-FP-Request": "1"})
+        self.assertEqual(code, 403, r)
+        code, r = self.call("POST", "/api/llm/models", {"base_url": "http://127.0.0.1:9/v1"}, headers={"X-Forwarded-User": "u_data", "X-FP-Request": "1"})
+        self.assertEqual(code, 422, r)  # 數據團隊可以查（這個網址沒有服務）
+
+
+class _Secret(__import__("http.server").server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = b"INTERNAL ADMIN PAGE: db password=hunter2"
+        self.send_response(404)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -179,10 +247,8 @@ class RouteTest(unittest.TestCase):
         srv, seen = fake_llm.make(key="sk-team", model="gpt-team", strict=True)
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
-        urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({"http": "http://127.0.0.1:9"})))  # 系統 Proxy 連不上
-        self.addCleanup(urllib.request.install_opener, None)
         from unittest import mock
-        env = mock.patch.dict(os.environ, {"no_proxy": "", "NO_PROXY": ""})
+        env = mock.patch.dict(os.environ, {"no_proxy": "", "NO_PROXY": "", "http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})  # 系統 Proxy 連不上
         env.start()
         self.addCleanup(env.stop)
         host = f"127.0.0.1:{srv.server_address[1]}"

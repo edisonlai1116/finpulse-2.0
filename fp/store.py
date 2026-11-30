@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS suggestions(id INTEGER PRIMARY KEY AUTOINCREMENT, kin
 CREATE TABLE IF NOT EXISTS learn_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, conv_max INTEGER, summary TEXT);
 CREATE TABLE IF NOT EXISTS nudges_sent(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, rule_id TEXT, event TEXT, status TEXT, reason TEXT, text TEXT, ask TEXT, cta TEXT,
   opened_at TEXT, simulated INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, action TEXT, tool TEXT, shown TEXT, channel TEXT, conv_id INTEGER, by TEXT, result TEXT);
+CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, action TEXT, tool TEXT, shown TEXT, channel TEXT, conv_id INTEGER, by TEXT, result TEXT, asked_at TEXT, ask_id INTEGER);
+CREATE TABLE IF NOT EXISTS consent_asks(id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT UNIQUE, at TEXT, exp REAL, customer_id TEXT, action TEXT, channel TEXT, conv_id INTEGER, by TEXT, shown TEXT, used_at TEXT);
 CREATE TABLE IF NOT EXISTS redteam_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, report TEXT);
 CREATE TABLE IF NOT EXISTS ab_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, exp TEXT, arm TEXT, customer_id TEXT, kind TEXT, conv_id INTEGER, simulated INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ab_log_cust ON ab_log(exp, customer_id, kind);
@@ -61,6 +62,9 @@ class Store:
             if "hash" not in [r["name"] for r in self.db.execute("PRAGMA table_info(audit)")]:  # 舊版資料庫：補上雜湊鏈欄位並回填
                 self.db.execute("ALTER TABLE audit ADD COLUMN prev TEXT")
                 self.db.execute("ALTER TABLE audit ADD COLUMN hash TEXT")
+            if "asked_at" not in [r["name"] for r in self.db.execute("PRAGMA table_info(consents)")]:  # 舊版資料庫：同意紀錄補上「顯示確認的時間」
+                self.db.execute("ALTER TABLE consents ADD COLUMN asked_at TEXT")
+                self.db.execute("ALTER TABLE consents ADD COLUMN ask_id INTEGER")
             if "ab" not in [r["name"] for r in self.db.execute("PRAGMA table_info(conversations)")]:  # 舊版資料庫：補上灰度分組欄位
                 self.db.execute("ALTER TABLE conversations ADD COLUMN ab TEXT DEFAULT ''")
             self.db.commit()
@@ -87,7 +91,7 @@ class Store:
     def reset(self, config, wipe=True):
         """載入初始設定。wipe=True 會清掉所有營運資料（對話、變更、稽核）。"""
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "redteam_runs", "ab_log", "ab_conv"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

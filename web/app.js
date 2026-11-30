@@ -105,7 +105,7 @@ function renderFront() {
   const msgs = S.msgs.map((m, mi) => {
     if (m.u) return `<div class="m u">${esc(m.u)}</div>`;
     if (m.n) return `<div class="m a pr"><span class="lb">App 主動提醒</span><p>${esc(m.n.text)}</p></div>`;
-    if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'ask' ? `<div class="ac"><button class="cta" onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
+    if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'ask' ? `<div class="ac"><button class="cta" onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出（${Math.round((m.c.ttl_s || 300) / 60)} 分鐘內有效、只能用一次）；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
     const r = m.a, rp = r.reply;
     let h = `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => `<button class="cta" data-a="${esc(a)}" onclick="A.cta(${r.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>` : ''}
@@ -1384,10 +1384,10 @@ const A = {
     toast(r.status === '已生效' ? '✓ 已加進題庫；到「評測題庫」執行評測就會檢查' : '✓ 已送出覆核，核准後加進題庫'); await A.kbDiag(d.question); }); },
   kbDiagCopy() { const d = S.tab.diag; if (!d) return; const t = `「${d.question}」答不出來，需要確認：\n` + d.asks.map((a, i) => `${i + 1}. ${a}`).join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('✓ 已複製'), () => toast('無法自動複製，請手動選取', 'w')); },
-  async actAsk(conv, a) { await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: a, channel: S.chan}); S.msgs.push({c: Object.assign(r, {conv, state: 'ask'})}); renderFront(); }); },
+  async actAsk(conv, a) { await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: a, channel: S.chan, conv_id: conv}); S.msgs.push({c: Object.assign(r, {conv, state: 'ask'})}); renderFront(); }); },
   async actDo(mi, yes) { const m = S.msgs[mi]; if (!m || m.c.state !== 'ask') return;
     if (!yes) { m.c.state = 'no'; renderFront(); return; }
-    await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true}); m.c.state = 'done'; m.c.done = r.done; await loadFront(); renderFront(); }); },
+    await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token}); m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; await loadFront(); renderFront(); }); },
   async capRun() { await guard(async () => { toast('實測中，大約 15 秒…', 'w'); await api('POST', '/api/capacity/run', {}); toast('✓ 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
   async capAssume() { const q = [...document.querySelectorAll('[id^=cap_]')].map(i => i.id.slice(4) + '=' + encodeURIComponent(i.value)).join('&'); S.tab.capq = '?' + q; await guard(renderBack); },
   async nudgeSim(kind) { await guard(async () => { S.simRes = await api('POST', '/api/nudge-sim', {customer: S.cust, event: kind, hour: S.evNight ? 23 : 10}); S.pushHidden = 0; await loadFront(); renderFront(); }); },
@@ -1450,6 +1450,7 @@ const A = {
     const body = {mode: 'auto', remember: $('lq_rem').checked, cloud: {kind: 'openai_compat', base_url: $('lq_url').value, model: model || $('lq_model').value}, embed: {model: $('lq_embed').value}};
     if (clear) body.clear_key = true; else if ($('lq_key').value) body.api_key = $('lq_key').value;
     const L = await api('PUT', '/api/llm', body); S.boot.llm = L.active; llmChip();
+    if (L.dropped_key) return A.llmQuick('<div class="note r">網址換了，原本存的金鑰已經清除（金鑰只會送往原本的網址）。請在上面重新輸入新網址的金鑰再按一次。</div>');
     if (L.active.source === 'rules') return A.llmQuick('<div class="note">已儲存。目前沒有可用的模型，回覆使用規則草稿。</div>');
     await A.llmQuick('<div class="note b">已儲存，正在測試連線…</div>');
     const r = await api('POST', '/api/llm/test', {});
@@ -1459,7 +1460,8 @@ const A = {
       cloud: {kind: $('lm_kind').value, base_url: $('lm_url').value, model: $('lm_model').value}, local: {base_url: $('lm_lurl').value, model: $('lm_lmodel').value}};
     if (clear) body.clear_key = true; else if ($('lm_key').value) body.api_key = $('lm_key').value;
     const L = await api('PUT', '/api/llm', body); S.boot.llm = L.active; llmChip();
-    toast(L.active.source === 'rules' ? '已儲存。目前沒有可用的模型，回覆使用規則草稿' : `✓ 已儲存。回覆生成改用 ${L.active.label} ${L.active.model}`, L.active.source === 'rules' ? 'w' : ''); await renderBack(); }); },
+    if (L.dropped_key) toast('網址換了，原本存的金鑰已清除（金鑰只會送往原本的網址），請重新輸入', 'w');
+    else toast(L.active.source === 'rules' ? '已儲存。目前沒有可用的模型，回覆使用規則草稿' : `✓ 已儲存。回覆生成改用 ${L.active.label} ${L.active.model}`, L.active.source === 'rules' ? 'w' : ''); await renderBack(); }); },
   async llmTest() { await guard(async () => { drawer(closeBtn('測試連線') + '<div class="mut">正在呼叫模型…（地端模型第一次載入可能要等幾十秒）</div>'); const r = await api('POST', '/api/llm/test', {});
     drawer(closeBtn('測試連線') + (r.ok ? `<div class="grid" style="grid-template-columns:1fr 1fr 1fr"><div class="card kpi"><b style="font-size:17px;line-height:32px">${esc(r.model)}</b><span>${esc(r.label)}</span></div><div class="card kpi"><b>${(r.ms / 1000).toFixed(1)}s</b><span>回應時間${r.tokens != null ? '・' + r.tokens + ' tokens' : ''}</span></div><div class="card kpi"><b style="color:${r.accepted === r.total ? 'var(--ok)' : 'var(--bad)'}">${r.accepted}／${r.total}</b><span>改寫通過檢查</span></div></div>
       <div class="note ${r.accepted === r.total ? 'b' : ''}">${r.accepted === r.total ? '連線正常，改寫都通過檢查。' : '連線正常，但有幾段改寫沒通過檢查；實際對話時這些段落會保留規則草稿。採用率太低代表這個模型不適合，可以換一個或調低溫度。'}</div>

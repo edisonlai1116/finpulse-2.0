@@ -995,8 +995,7 @@ def llm_get(req):
 
 @route("PUT", "/api/llm")
 def llm_put(req):
-    if req.auth_mode != "demo" and req.user["role"] not in ("admin", "data"):
-        raise governance.Forbidden(f"模型連線只有系統管理員或數據團隊能設定，{req.user['role_name']}沒有這個權限")
+    _llm_admin(req)
     # PoC：模型連線是環境設定，通過存取密碼的人都能設定，稽核會記下是誰改的。行內正式環境由 AI 閘道統一管理金鑰。
     if req.body.get("api_key") and not req.secret_ok:
         raise governance.Forbidden("金鑰只能在執行伺服器的這台電腦上輸入，或在已設定存取密碼的 HTTPS 環境輸入")
@@ -1004,20 +1003,32 @@ def llm_put(req):
         llm.CONN.update(req.body)
     except ValueError as e:
         raise governance.Invalid(str(e))
-    STORE.audit(req.user, "更新模型連線", "模型連線", llm.CONN.summary())
+    STORE.audit(req.user, "更新模型連線", "模型連線", llm.CONN.summary() + ("；換了網址，原本的金鑰已清除" if llm.CONN.dropped_key else ""))
     vectors.sync_async(STORE)  # 有設定向量模型時，背景把索引補齊
-    return dict(llm.CONN.public(probe=True), can_enter_key=req.secret_ok)
+    return dict(llm.CONN.public(probe=True), can_enter_key=req.secret_ok, dropped_key=llm.CONN.dropped_key)
+
+
+def _llm_admin(req):
+    """模型連線只有系統管理員或數據團隊能設定（示範模式例外：示範模式只在本機或部署時明確指定才會啟用）。"""
+    if req.auth_mode != "demo" and req.user["role"] not in ("admin", "data"):
+        raise governance.Forbidden(f"模型連線只有系統管理員或數據團隊能設定，{req.user['role_name']}沒有這個權限")
 
 
 @route("POST", "/api/llm/models")
 def llm_models(req):
+    """用剛填的網址問端點有哪些模型。審查 R5：限有權限的角色、網址做出站檢查、已存金鑰只送往已存網址、
+    不回顯對方原文、每次都寫稽核（只記主機，不記金鑰）。"""
+    _llm_admin(req)
     if req.body.get("api_key") and not req.secret_ok:
         raise governance.Forbidden("金鑰只能在執行伺服器的這台電腦上輸入，或在已設定存取密碼的 HTTPS 環境輸入")
+    host = urlparse(llm.clean_base(req.body.get("base_url") or llm.CONN.state["cloud"]["base_url"] or "")).netloc[:80] or "（未填）"
     try:
         ms = llm.CONN.list_models(req.body)
-        return {"models": ms, "suggested": llm.pick_default(ms)}
     except (ValueError, llm.LLMError) as e:
+        STORE.audit(req.user, "查詢模型清單", host, "失敗：" + str(e)[:120])
         raise governance.Invalid(str(e))
+    STORE.audit(req.user, "查詢模型清單", host, f"成功，{len(ms)} 個模型" + ("（新輸入的金鑰）" if req.body.get("api_key") else ""))
+    return {"models": ms, "suggested": llm.pick_default(ms)}
 
 
 @route("POST", "/api/llm/test")
@@ -1089,14 +1100,15 @@ def nudges_open(req, nid):
 
 @route("POST", "/api/act")
 def act(req):
-    """代客戶辦理（寫入類）。confirm=false 時只回確認文字；客戶按同意後再送 confirm=true 才執行。"""
+    """代客戶辦理（寫入類）。confirm=false 時回確認文字與一次性同意代碼（token）；客戶按同意後送 confirm=true＋token 才執行。
+    代碼綁客戶、動作、通路、對話與顯示確認的人，幾分鐘內有效、只能用一次；沒有代碼一律不辦。"""
     b = req.body
     cfg = STORE.snapshot()
+    cid, name, chan = str(b.get("customer", "")), str(b.get("action", "")), str(b.get("channel") or "cust")
     try:
         if not b.get("confirm"):
-            return actions.preview(cfg, str(b.get("customer", "")), str(b.get("action", "")))
-        return actions.perform(STORE, cfg, req.user, str(b.get("customer", "")), str(b.get("action", "")), channel=b.get("channel", "cust"),
-                               conv_id=b.get("conv_id"), consent=True)
+            return actions.ask(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"))
+        return actions.perform(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"), token=str(b.get("token") or ""))
     except actions.ActionError as e:
         raise Http(400, str(e))
 

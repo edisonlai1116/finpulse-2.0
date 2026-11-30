@@ -12,9 +12,11 @@
 金鑰處理：只放在記憶體；使用者勾選「記在這台電腦」才寫進 var/ 下的本機檔案（已排除在版本庫
 之外）。金鑰不進設定庫、不進稽核紀錄、不出現在任何 API 回應或匯出檔。
 """
+import ipaddress
 import json
 import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -52,7 +54,68 @@ _COOLDOWN = {}  # 免費端點網址 → 可以再呼叫的時間
 _NEEDS_V1 = set()  # 使用者少填 /v1 的網址：試過一次就記住，之後直接補上，不必每次多繞一趟
 
 
-_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class _SameHost(urllib.request.HTTPRedirectHandler):
+    """只跟著同一台主機的轉址（例如 http 轉 https）；轉到別台主機一律不跟，金鑰不會被帶到別的地方。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+            raise urllib.error.HTTPError(req.full_url, code, "端點要求轉到其他主機，為了保護金鑰不跟隨", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _SameHost())
+
+
+def _proxied():
+    """走系統 Proxy（每次重讀設定，Proxy 改了不用重啟）。"""
+    return urllib.request.build_opener(urllib.request.ProxyHandler(), _SameHost())
+
+
+def hosted():
+    return bool(os.environ.get("RENDER") or os.environ.get("FP_HOSTED"))
+
+
+def check_url(url, public_only=None):
+    """模型網址的出站檢查（審查 R5：不能被拿來打內網或雲端主機的中繼資料服務）。
+    - 一律不准：169.254.x.x 這類連結本地位址（雲端主機的中繼資料服務就在這裡）、0.0.0.0、多播。
+    - 雲端示範站（或 public_only=True）：只准公開網址，不准 127.0.0.1、10.x、192.168.x 等內部位址。
+    - 設了 FP_LLM_ALLOW（逗號分隔，例如 litellm.bank.local,.openai.azure.com）：主機名稱一定要在清單裡；正式環境建議設定。
+    不合格丟 ValueError（白話）。"""
+    u = urllib.parse.urlsplit(str(url or ""))
+    host = (u.hostname or "").lower()
+    if u.scheme not in ("http", "https") or not host:
+        raise ValueError("網址必須以 http:// 或 https:// 開頭")
+    allow = [a.strip().lower() for a in os.environ.get("FP_LLM_ALLOW", "").split(",") if a.strip()]
+    if allow and not any(host == a or (a.startswith(".") and host.endswith(a)) for a in allow):
+        raise ValueError(f"「{host}」不在允許的模型主機清單（FP_LLM_ALLOW）裡，請洽系統管理員")
+    public_only = hosted() if public_only is None else public_only
+    try:
+        ips = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
+    except (socket.gaierror, UnicodeError, ValueError):
+        return  # 解析不到：交給實際連線時回報「連不到」
+    for ip in ips:
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            raise ValueError("這個網址指向主機內部的保留位址，不能當作模型端點")
+        if public_only and (ip.is_private or ip.is_loopback or ip.is_reserved):
+            raise ValueError("雲端示範站只能連公開的模型端點，不能連內部網址")
+
+
+def _api_error(detail, code):
+    """只轉述 OpenAI 格式的錯誤訊息（{"error": {"message": …}}）；其他內容（例如內部網頁）不回顯。"""
+    try:
+        e = json.loads(detail).get("error")
+        msg = e.get("message") if isinstance(e, dict) else e if isinstance(e, str) else ""
+        if msg:
+            return str(msg)[:200]
+    except (ValueError, AttributeError):
+        pass
+    return _http_why(code)
+
+
+def _http_why(code):
+    """端點回的錯誤只給白話分類，不回顯對方的原文（避免被拿來讀內部服務的內容）。"""
+    return {401: "金鑰不對或沒有權限", 403: "金鑰沒有權限", 404: "這個網址沒有模型清單（路徑可能不對）", 429: "對方忙碌或額度用完"}.get(
+        code, "端點暫時有問題" if code >= 500 else "端點不接受這個請求")
 
 
 _ROUTE = {}  # 主機 → "direct"／"proxy"：哪一條路連得上，試過就記住
@@ -72,7 +135,7 @@ def _open(req, timeout):
     for i, way in enumerate(order):
         try:  # 每次用新的請求物件：走過 Proxy 的請求會被改寫目的地，不能直接拿來直連
             fresh = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-            r = (_DIRECT.open if way == "direct" else urllib.request.urlopen)(fresh, timeout=timeout)
+            r = (_DIRECT if way == "direct" else _proxied()).open(fresh, timeout=timeout)
             _ROUTE[host] = way
             return r
         except urllib.error.HTTPError:
@@ -158,7 +221,7 @@ class Provider:
             with _open(req, self.timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")[:300]
+            detail = e.read().decode("utf-8", "replace")[:2000]
             if e.code == 404 and self.kind != "azure_openai" and not self.base_url.endswith("/v1") and not _retry:
                 _NEEDS_V1.add(self.base_url)
                 self.base_url += "/v1"  # 網址少填 /v1（LiteLLM、OpenAI 都常見）：補上再試一次
@@ -168,7 +231,7 @@ class Provider:
                 secs = int(m.group(1)) if m else int(e.headers.get("Retry-After") or 45) if str(e.headers.get("Retry-After") or "45").isdigit() else 45
                 _COOLDOWN[self.base_url] = time.time() + min(max(secs, 5), 300)
                 raise RateLimited(f"免費額度用完了（匿名每隔一段時間才能用一次），約 {min(max(secs, 5), 300)} 秒後可再使用")
-            raise LLMError(f"模型回應 HTTP {e.code}：{self._redact(detail)}")
+            raise LLMError(f"模型回應 HTTP {e.code}：{self._redact(_api_error(detail, e.code))}")
         except (urllib.error.URLError, OSError) as e:
             r = self._redact(str(getattr(e, 'reason', e)))
             raise LLMError(f"連不到模型（{r}）" + ("。" + why(r) if why(r) else ""))
@@ -200,7 +263,7 @@ class Provider:
                 _NEEDS_V1.add(self.base_url)
                 self.base_url += "/v1"
                 return self.embed(texts, model)
-            raise LLMError(f"向量模型回應 HTTP {e.code}：{self._redact(e.read().decode('utf-8', 'replace')[:200])}")
+            raise LLMError(f"向量模型回應 HTTP {e.code}：{self._redact(_api_error(e.read().decode('utf-8', 'replace')[:2000], e.code))}")
         except (urllib.error.URLError, OSError) as e:
             raise LLMError(f"連不到向量模型（{self._redact(str(getattr(e, 'reason', e)))}）")
         except (ValueError, KeyError, TypeError):
@@ -218,7 +281,7 @@ class Provider:
                     data = json.loads(r.read().decode("utf-8"))
                 return sorted({m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")})
             except urllib.error.HTTPError as e:
-                last = LLMError(f"讀不到模型清單（HTTP {e.code}）：{self._redact(e.read().decode('utf-8', 'replace')[:200])}")
+                last = LLMError(f"讀不到模型清單（HTTP {e.code}：{_http_why(e.code)}）")
             except (urllib.error.URLError, OSError) as e:
                 r = self._redact(str(getattr(e, 'reason', e)))
                 last = LLMError(f"連不到端點（{r}）" + ("。" + why(r) if why(r) else ""))
@@ -301,6 +364,7 @@ class Connection:
             self.state["free"]["model"] = env["FP_FREE_LLM_MODEL"]
         if env.get("FP_EMBED_MODEL"):
             self.state["embed"]["model"] = env["FP_EMBED_MODEL"]
+        self.dropped_key = False  # 上一次更新是否因為換了網址而清掉已存的金鑰（畫面要提醒重新輸入）
         self.health = None  # 最近一次實際呼叫模型的結果（給 /healthz 與畫面看）
         self._load()
 
@@ -365,12 +429,17 @@ class Connection:
                 url = st[part]["base_url"]
                 if url and not re.match(r"^https?://[^\s/]+", url):
                     raise ValueError("網址必須以 http:// 或 https:// 開頭")
+                if url and url != clean_base(self.state[part]["base_url"]):
+                    check_url(url, public_only=hosted() and part != "local")
+            moved = clean_base(st["cloud"]["base_url"]) != clean_base(self.state["cloud"]["base_url"])
+            new_key = str(body.get("api_key") or "").strip()
+            keep_key = self.key if not moved or new_key else ""  # 換了網址又沒重新輸入金鑰：舊金鑰不帶過去
             if st["cloud"]["kind"] not in KINDS:
                 raise ValueError("端點類型不正確")
             if st["cloud"]["base_url"] and not st["cloud"]["model"]:
                 if st["cloud"]["kind"] == "azure_openai":
                     raise ValueError("Azure OpenAI 請填部署名稱")
-                key = str(body.get("api_key") or "").strip() or self.key
+                key = new_key or keep_key
                 try:  # 只給網址與金鑰：去問端點有哪些模型，自動挑一個（之後可以在畫面上改選）
                     st["cloud"]["model"] = pick_default(Provider("cloud", "openai_compat", st["cloud"]["base_url"], "", key, timeout=st["timeout"]).models())
                 except LLMError as e:
@@ -384,10 +453,11 @@ class Connection:
             st["free"]["base_url"] = st["free"]["base_url"] or DEFAULT_FREE_URL
             st["free"]["model"] = st["free"]["model"] or DEFAULT_FREE_MODEL
             self.state = st
-            if body.get("clear_key"):
+            self.dropped_key = bool(self.key) and not keep_key and not new_key and not body.get("clear_key")
+            if body.get("clear_key") or self.dropped_key:
                 self.key, self.remember, self.from_env = "", False, False
-            elif body.get("api_key"):
-                self.key, self.from_env = str(body["api_key"]).strip(), False
+            elif new_key:
+                self.key, self.from_env = new_key, False
             if "remember" in body:
                 self.remember = bool(body["remember"]) and bool(self.key)
             self._probe = (0.0, None, False, [])
@@ -418,13 +488,18 @@ class Connection:
         return None
 
     def list_models(self, body=None):
-        """用畫面上剛填的網址與金鑰（沒填金鑰就用已存的）去問端點有哪些模型。不改變任何設定。"""
+        """用畫面上剛填的網址與金鑰去問端點有哪些模型。不改變任何設定。
+        已存的金鑰只會送往「已存的那個網址」；換了網址就要重新輸入金鑰（審查 R5：不能把金鑰導到別的網址）。"""
         body = body or {}
         c = self.state["cloud"]
         url = clean_base(body.get("base_url") or c["base_url"] or "")
         if not re.match(r"^https?://[^\s/]+", url):
             raise ValueError("請先填網址（http:// 或 https:// 開頭）")
-        return Provider("cloud", body.get("kind") or c["kind"], url, "", str(body.get("api_key") or "").strip() or self.key, timeout=self.state["timeout"]).models()
+        check_url(url)
+        key = str(body.get("api_key") or "").strip()
+        if not key and self.key and url == clean_base(c["base_url"]):
+            key = self.key
+        return Provider("cloud", body.get("kind") or c["kind"], url, "", key, timeout=self.state["timeout"]).models()
 
     def _local(self, force=False):
         ok, models = self.probe_local(force)
