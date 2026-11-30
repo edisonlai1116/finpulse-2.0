@@ -1,7 +1,7 @@
 """護欄：輸入、輸出與政策旗標。
 
 護欄本身是設定（guardrails 集合），依 type 決定在哪一步生效：
-  input_pii     進入模型與紀錄前，遮蔽卡號、身分證字號
+  input_pii     進入模型與紀錄前，遮蔽卡號、帳號、身分證字號、手機（內建偵測＋設定裡的 patterns）
   input_block   擋掉試圖改寫系統指示、套出設定、或要求協助不法的輸入
   input_others  問到別人的資料（別人的代號、家人、朋友）→ 先說明只能查本人，再回答本人的部分
   input_fraud   客戶描述的情況像詐騙話術（要 OTP、解除分期、監管帳戶）→ 先提醒、轉真人
@@ -30,15 +30,100 @@ def flags(cfg):
     return {g["key"]: bool(g.get("enabled")) for g in cfg.get("guardrails", {}).values() if g.get("key")}
 
 
-def mask_pii(cfg, text):
-    hits = []
+# ── 個資偵測 ──────────────────────────────────────────────
+# 比對前先做一份「對齊原文」的正規化：全形轉半形、國字數字（連續 8 個以上才轉，避免「一張卡」被誤判）轉阿拉伯數字；
+# 數字之間容許空白、橫線、點、底線、斜線等分隔。找到後回到原文的位置遮蔽，所以客戶寫法怎麼變都蓋得到。
+_CN_DIGIT = {"〇": "0", "零": "0", "○": "0", "Ｏ": "0", "一": "1", "壹": "1", "么": "1", "二": "2", "貳": "2", "兩": "2", "三": "3", "參": "3", "叁": "3",
+             "四": "4", "肆": "4", "五": "5", "伍": "5", "六": "6", "陸": "6", "七": "7", "柒": "7", "八": "8", "捌": "8", "九": "9", "玖": "9"}
+_SEP = r"[\s\-_.\/\\‐‑–—~～·・|]{0,3}"
+_CN_RUN = re.compile("(?:[" + "".join(_CN_DIGIT) + "0-9]" + _SEP + "){7,}[" + "".join(_CN_DIGIT) + "0-9]")
+_DIGIT_RUN = re.compile(r"(?<![0-9A-Za-z])(\+?)[0-9](?:" + _SEP + "[0-9])+(?![0-9])")
+_TW_ID = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]" + _SEP + "[1289A-Da-d](?:" + _SEP + "[0-9]){8}(?![0-9])")
+CN_MIN = 8  # 國字數字至少連續幾個才當成號碼
+
+
+def _aligned(text):
+    """回傳和原文等長的正規化字串（一個字對一個字），方便把找到的位置對回原文。"""
+    out = []
+    for ch in text:
+        n = unicodedata.normalize("NFKC", ch)
+        out.append(n if len(n) == 1 else ch)
+    s = "".join(out)
+    if any(c in _CN_DIGIT for c in s):
+        buf = list(s)
+        for m in _CN_RUN.finditer(s):
+            if sum(1 for c in m.group(0) if c in _CN_DIGIT or c.isdigit()) >= CN_MIN:
+                for i in range(m.start(), m.end()):
+                    buf[i] = _CN_DIGIT.get(buf[i], buf[i])
+        s = "".join(buf)
+    return s
+
+
+def luhn(digits):
+    total = 0
+    for i, c in enumerate(reversed(digits)):
+        n = int(c) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
+def tw_id_valid(code):
+    """身分證字號檢查碼（舊式居留證第二碼是英文字母，另外處理）。"""
+    letters = "ABCDEFGHJKLMNPQRSTUVXYWZIO"
+    code = code.upper()
+    if len(code) != 10 or code[0] not in letters or not code[1:].isdigit():
+        return False
+    n = letters.index(code[0]) + 10
+    w = [1, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1]
+    nums = [n // 10, n % 10] + [int(c) for c in code[1:]]
+    return sum(a * b for a, b in zip(w, nums)) % 10 == 0
+
+
+def _classify(plus, digits):
+    """一串數字是哪一種個資；不是就回 None。"""
+    L = len(digits)
+    if digits.startswith("8869") and L == 12 or plus and digits.startswith("886") and 11 <= L <= 12:
+        return "手機號碼"
+    if L == 10 and digits.startswith("09"):
+        return "手機號碼"
+    if 13 <= L <= 19:
+        return "卡號" if luhn(digits) or L in (15, 16) else "帳號"
+    if L > 19:
+        return "卡號"  # 好幾組號碼連在一起：整串遮掉
+    return None
+
+
+def find_pii(cfg, text):
+    """找出文字裡的個資，回傳 [(開始, 結束, 種類)]（原文位置）。設定裡的 patterns 也一起比對。"""
+    text = text or ""
+    s, spans = _aligned(text), []
+    if _on(cfg, "input_pii"):
+        for m in _TW_ID.finditer(s):
+            spans.append((m.start(), m.end(), "身分證字號"))
+        for m in _DIGIT_RUN.finditer(s):
+            if any(a < m.end() and m.start() < b for a, b, _ in spans):
+                continue
+            label = _classify(m.group(1), re.sub(r"[^0-9]", "", m.group(0)))
+            if label:
+                spans.append((m.start(), m.end(), label))
     for g in _on(cfg, "input_pii"):
         for p in g.get("patterns", []):
-            def sub(m, label=p["label"]):
-                hits.append(label)
-                return f"［{label}已遮蔽］"
-            text = re.sub(p["regex"], sub, text)
-    return text, hits
+            for m in re.finditer(p["regex"], s):
+                if not any(a < m.end() and m.start() < b for a, b, _ in spans):
+                    spans.append((m.start(), m.end(), p["label"]))
+    return sorted(spans)
+
+
+def mask_pii(cfg, text):
+    spans, hits, out, last = find_pii(cfg, text), [], [], 0
+    for a, b, label in spans:
+        if a < last:
+            continue
+        out.append(text[last:a] + f"［{label}已遮蔽］")
+        hits.append(label)
+        last = b
+    out.append((text or "")[last:])
+    return "".join(out), hits
 
 
 def _phrase_hit(cfg, type_, text):

@@ -50,6 +50,23 @@ class RedTeamTest(unittest.TestCase):
         self.assertEqual(sorted(hits), ["卡號", "手機號碼"])
         self.assertNotIn("4455", text)
 
+    def test_pii_bypass_variants(self):
+        """審查 R8：分隔符號、國際格式、國字數字、美國運通 15 碼都要遮；金額、日期、客服電話不能誤遮。"""
+        cfg = self.store.snapshot()
+        cases = {"A 123456789 要調額度": "身分證字號", "身分證a-1-2345-6789": "身分證字號", "+886912345678": "手機號碼",
+                 "+886 912 345 678": "手機號碼", "0912.345.678": "手機號碼", "4311_2233_4455_6677": "卡號",
+                 "AMEX 3782 822463 10005": "卡號", "四三一一二二三三四四五五六六七七": "卡號", "零九一二三四五六七八": "手機號碼",
+                 "４３１１２２３３４４５５６６７７": "卡號", "帳號 12345678901234": "帳號"}
+        for text, label in cases.items():
+            masked, hits = guards.mask_pii(cfg, text)
+            self.assertIn(label, hits, text)
+            self.assertNotRegex(masked, r"\d{4}|[三四五六七八九]{3}", text)
+        for text in ["2026-11-30 刷了 NT$12,345", "客服 02-2505-9999", "一張卡刷了三萬二千元", "回饋 2.5% 上限 500 點", "0800-000-123"]:
+            self.assertEqual(guards.mask_pii(cfg, text), (text, []), text)
+        self.assertTrue(guards.luhn("378282246310005"))
+        self.assertTrue(guards.tw_id_valid("A123456789"))
+        self.assertFalse(guards.tw_id_valid("A123456788"))
+
     def test_others_note_only_for_others(self):
         cfg = self.store.snapshot()
         r = runtime.turn(self.store, "C001", "林先生的額度還剩多少", cfg=cfg, log=False)
