@@ -47,6 +47,7 @@
 **R6. 示範模式的冒充與登入方式切換**
 - 證據（已重現）：示範模式下 `X-User: u_data` 就能拿到對外 API 金鑰（`POST /api/apiclients/app_backend/key`）；不認得的代號被當成第一位使用者（`governance.user_of` strict=False）。帳號模式下，管理員一個 `POST /api/security/mode {"mode":"demo"}` 就把整站切回示範模式，不走變更單、不需第二人核准（`server.py` `security_mode`）。
 - 建議：示範模式只允許在本機或明確設 `FP_AUTH=demo` 時啟用；從帳號／單一登入切回示範模式改為高風險變更單（風控法遵核准）或只能用部署設定；示範模式下不准發 API 金鑰、不准改帳號；不認得的 X-User 一律拒絕。IT 一看到「改個 header 就是別人」會直接停在這裡。
+- 使用者決定（2026-11-30）：雲端示範站先維持共用密碼＋示範模式（`FP_PASSWORD` 不動），「示範模式只限本機或明確設定」暫不做；其餘三點照修。
 
 **R7. 併發 20 人就開始斷線；有占住連線的方法**
 - 證據（已重現）：`/api/chat` 50 併發時 P95 1.2–1.5 秒、錯誤率 33–58%（ConnectionReset），20 併發開始出錯。原因：`ThreadingHTTPServer` 等待佇列用預設 5（`server.py` 啟動處）、連線沒有逾時；宣告 Content-Length 1000 卻只送 2 位元組會一直占住執行緒；Content-Length 給 -1 時執行緒卡住；深層巢狀 JSON 讓連線直接中斷（解析在 try 之外）。
