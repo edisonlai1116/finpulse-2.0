@@ -390,6 +390,7 @@ table.kgp tr.hl td{background:var(--goldbg)}
 .rocp{border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:13px;line-height:1.6;background:#fff}
 .rocp b{display:block;color:var(--mut);font-size:12px;margin-bottom:2px}.rocp div{margin-top:3px}
 .rocp.nw{border-color:var(--goldln);background:var(--goldbg)}
+.slot{display:inline-block;padding:0 6px;margin:0 1px;border-radius:4px;background:#e8eef7;color:var(--navy);font-size:12px;line-height:18px;border:1px dashed #9fb3cf}
 .ro table.rot td:nth-child(n+2),.ro table.rot th:nth-child(n+2){text-align:right;width:22%}
 .ro .rov{display:flex;flex-direction:column;gap:6px;margin:8px 0}
 /* 模型規劃：每一步查什麼、為什麼 */

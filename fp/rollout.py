@@ -382,9 +382,14 @@ def next_id(store, cfg):
 
 # ---------------------------------------------------------------- 示範用：模擬客戶來訪
 
-def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chats_per_arm=40):
-    """模擬 n 位「會看到這則內容」的客戶來訪：看到 → 有些人點 → 每組再挑幾位接著問問題（看服務有沒有變差）。
-    lift 是示範用的假設（新版點擊機率多幾個百分點），預設 0：兩組相同。每組挑一樣多人發問，比較的是「比例」，不受人數影響。"""
+SIM_EXTRA = ("我要找真人客服", "這筆不是我刷的", "房貸利率現在多少")  # 模擬發問裡會轉真人或答不出的題目
+
+
+def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chat_rate=0.06, max_chats=300):
+    """模擬 n 位「會看到這則內容」的客戶來訪：看到 → 有些人點 → 有些人接著問問題（看服務有沒有變差）。
+    lift 是示範用的假設（新版點擊機率多幾個百分點），預設 0：兩組相同。
+    接著發問的人數與該組人數成比例（約 6%，每組至少夠判斷的筆數）；兩組問的題目組成相同（含少數會轉真人、答不出的題目），
+    所以轉真人率、回答率、不滿意比例會有實際數字，而且除了 lift 之外沒有刻意製造差異。"""
     import random
     import time
 
@@ -418,10 +423,15 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chats_pe
         store.db.executemany("INSERT INTO ab_log(at,exp,arm,customer_id,kind,conv_id,simulated) VALUES(?,?,?,?,?,?,?)", rows)
         store.db.commit()
     chats = 0
+    need = int(ab_settings(cfg)["conv_min_per_arm"]) + 5
+    pool = list(population.QUESTIONS) * 3 + list(SIM_EXTRA)  # 約一成會轉真人、約 5% 知識庫答不出
     for a, people in by_arm.items():
-        for cid in rnd.sample(people, min(chats_per_arm, len(people))):
-            res = runtime.turn(store, cid, rnd.choice(population.QUESTIONS), channel="cust", simulated=True)
+        k = min(len(people), max_chats, max(need, round(len(people) * chat_rate)))
+        off = rnd.randrange(len(pool))
+        for j, cid in enumerate(rnd.sample(people, k)):
+            res = runtime.turn(store, cid, pool[(j + off) % len(pool)], channel="cust", simulated=True)
             chats += 1
-            if rnd.random() < 0.2:
-                store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "feedback", '{"value": "' + ("up" if res["meta"]["ok"] else "down") + '"}'))
+            if j % 4 == 0:  # 約四分之一的人按讚或倒讚：答不出或轉真人的多半倒讚，答得出的少數也會不滿意
+                down = not res["meta"]["ok"] or (j // 4) % 8 == 3
+                store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "feedback", '{"value": "' + ("down" if down else "up") + '"}'))
     return {"visitors": len(picked), "new": len(by_arm["B"]), "old": len(by_arm["A"]), "chats": chats, "lift": lift}

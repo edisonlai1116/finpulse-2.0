@@ -90,6 +90,9 @@ class RolloutTest(unittest.TestCase):
         self.assertTrue(st["caveat"])  # 模擬流量一定標示，不能當成果
         self.assertIn(st["effect"]["state"], ("還分不出來", "新版較好", "新版較差"))
         self.assertTrue(all(x["state"] in ("沒有變差", "變差") for x in st["safety"]))
+        # 接著發問的人數與該組人數成比例；轉真人與答不出有實際數字（審查 R9：兩組都 40 則、都是 0% 看不出什麼）
+        self.assertGreater(a["conv"], b["conv"])
+        self.assertTrue(a["handoff"] > 0 and a["ok"] < a["conv"] and a["down"] > 0, a)
         # 全量：一張變更單，核准後原本的文案換成新版，舊的留在版本紀錄
         ch = governance.submit(self.s, self.pm, "rollouts", "G1", dict(r, status="已全量"))
         self.assertEqual(ch["status"], "待覆核")

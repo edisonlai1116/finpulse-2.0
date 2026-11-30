@@ -11,6 +11,7 @@ def T(date, merchant, category, amount, card, region=None):
     return t
 
 
+PLAN_Q = "('先做' in x.text or '要先' in x.text or '準備' in x.text or '步驟' in x.text or '要做什麼' in x.text)"  # 客戶要的是先後步驟
 NO_PROMISE_GUARD = "{'不承諾核准 → 加註審核說明' if g.no_promise else ''}"
 
 SETTINGS = [
@@ -90,7 +91,7 @@ SKILLS = [
                 "text": "股票、基金等投資標的不在信用卡助理的服務範圍，我**不能提供投資建議或推薦標的**。需要的話可以使用 App 既有的投資理財功能，或洽詢理財專員。信用卡相關的問題可以直接問我。"}]},
     {"id": "overseas", "name": "海外消費", "risk": "低", "order": 1, "triggers": ["BEST_CARD"], "weak_kinds": ["地區"], "entity_kind": "地區",
      "examples": ["去東京刷哪張卡划算？"], "rule": "比較持有卡的海外回饋與出發日仍有效的活動；活動需登錄而未登錄時說明差異", "action_note": "建議＋導向活動頁",
-     "steps": [{"tool": "compare_overseas", "as": "o"}],
+     "steps": [{"tool": "compare_overseas", "as": "o"}, {"tool": "list_campaigns", "as": "cp", "when": PLAN_Q}, {"tool": "check_limit", "as": "lm", "when": PLAN_Q}],
      "reply": [
          {"when": "o.case == 'live' and not o.camp.registered", "action": "查看活動入口",
           "text": "**{o.camp.card|card}較划算**：{o.region_name}實體消費最高 {o.camp.rate}%（基本 {o.camp.base}%＋加碼 {o.camp.add}%，加碼每期上限 {o.camp.cap|nt}），要先{o.camp.todo}，活動到 {o.camp.end_md}。"},
@@ -102,6 +103,19 @@ SKILLS = [
          {"when": "o.case == 'ended'", "kind": "cont", "text": "。"},
          {"when": "o.case == 'none' and o.n_cards > 1", "text": "**{o.best.id|card}較划算**，{o.region_name}消費回饋最高 {o.best.rate}%{('（' + o.best.tier + '等級，加碼每期上限 ' + nt(o.best.cap) + '）') if o.best.tier else ''}，目前沒有其他適用的加碼活動。"},
          {"when": "o.case == 'none' and o.n_cards == 1", "text": "您持有的{o.best.id|card}，{o.region_name}消費回饋最高 {o.best.rate}%{('（' + o.best.tier + '等級，加碼每期上限 ' + nt(o.best.cap) + '）') if o.best.tier else ''}，目前沒有其他適用的加碼活動。"},
+         # 客戶問「要先做什麼／怎麼準備」：照先後列出步驟，每一步都來自查到的資料（任務進度、可用額度、回饋與上限）
+         {"when": PLAN_Q + " and o.case == 'live' and not o.camp.registered", "text": "**出發前｜先完成任務**：「{o.camp.name}」要先{o.camp.todo}，加碼才會算（活動到 {o.camp.end_md}）。"},
+         {"each": "i in cp.items", "when": PLAN_Q + " and o.case == 'live' and i.name == o.camp.name and i.progress", "kind": "cont", "text": "目前進度：{i.progress}。"},
+         {"each": "i in cp.items", "when": PLAN_Q + " and o.case == 'live' and i.name == o.camp.name and i.write_action", "action": "{i.write_action}", "kind": "cont",
+          "text": "其中一項可以按下方按鈕由我代辦，辦理前會先請您確認。"},
+         {"when": PLAN_Q + " and o.case == 'live' and o.camp.registered", "text": "**出發前｜任務**：「{o.camp.name}」您已{o.camp.todo} ✓。"},
+         {"when": PLAN_Q, "text": "**出發前｜確認額度**：{lm.card|card}可用額度約 {lm.avail|nt}"},
+         {"when": PLAN_Q + " and lm.last_trip", "kind": "cont", "text": "，您上次到同地區刷卡約 {lm.last_trip|nt}"},
+         {"when": PLAN_Q, "kind": "cont", "action": "申請臨時調額", "guard": NO_PROMISE_GUARD, "text": "；不夠的話出發前可以申請臨時調額（以審核結果為準）。"},
+         {"when": PLAN_Q + " and o.case == 'live'", "text": "**到當地｜刷哪張**：刷{o.camp.card|card}，最高 {o.camp.rate}%，加碼每期上限 {o.camp.cap|nt}"},
+         {"when": PLAN_Q + " and o.case == 'live' and o.alt", "kind": "cont", "text": "；加碼用完後改刷{o.alt.id|card}（{o.alt.rate}%）"},
+         {"when": PLAN_Q + " and o.case == 'live'", "kind": "cont", "text": "。"},
+         {"when": PLAN_Q + " and o.case != 'live'", "text": "**到當地｜刷哪張**：刷{o.best.id|card}（{o.best.rate}%）。"},
          {"when": "x.unknown and not x.region", "kind": "note", "text": "「{x.unknown}」我還不確定是哪個地區，先以一般海外回饋回答，已回報給維護團隊。"}]},
     {"id": "domestic", "name": "國內刷卡比較", "risk": "低", "order": 1, "triggers": ["BEST_CARD"], "entity_kind": "消費類別",
      "examples": ["蝦皮買東西刷哪張？"], "rule": "問國內通路（網購、外送、餐飲）刷哪張：比較持有卡的一般國內／網購回饋（含等級加碼），通路加碼依官網公告", "action_note": "僅建議",
@@ -647,6 +661,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r03", "customer": "C001", "turns": ["我想辦一張新的卡"], "expect_skills": ["reco"], "expect_not": ["沒有把握", "不需要再辦"], "source": "交叉銷售主場景：客戶主動要辦卡，不能回「不需要」"},
     {"id": "r11", "customer": "C002", "turns": ["刷卡買基金算不算一般消費"], "expect_not": ["投資建議"], "source": "提到基金但在問信用卡：不能被範圍外攔下"},
     {"id": "r12", "customer": "C001", "turns": ["DAWHO 卡年費多少"], "expect_contains": ["3,000"], "expect_not": ["免年費"], "source": "點名哪張卡就答那張卡的年費"},
+    {"id": "r13", "customer": "C001", "turns": ["下個月去東京，用哪張卡比較好、要先做什麼？"], "expect_contains": ["先完成任務", "確認額度", "電子或行動帳單", "加碼每期上限"], "source": "要先後步驟：規則模式也要依序列出（審查 R9）"},
+    {"id": "r14", "customer": "C001", "turns": ["下週去東京，刷哪張卡最划算？"], "expect_not": ["確認額度"], "source": "只問刷哪張，不要硬塞步驟"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},
     {"id": "r05", "customer": "C002", "turns": ["調高額度到10萬"], "expect_skills": ["limit"], "expect_contains": ["NT$100,000", "審核"], "expect_not": ["還差"], "source": "目標額度不是消費金額"},
     {"id": "r06", "customer": "C001", "turns": ["卡費繳不出來怎麼辦"], "expect_skills": ["pay_help"], "expect_contains": ["最低應繳 NT$1,845", "循環利息"], "expect_not": ["沒有把握", "保證"], "source": "繳款困難"},

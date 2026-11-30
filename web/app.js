@@ -90,7 +90,7 @@ async function send(t) {
   if (!t || S.busy) return;
   S.busy = true; S.msgs.push({u: t}); renderFront();
   await guard(async () => {
-    const r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined}); S.nudgeCtx = null;
+    const r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined, seen: S.chan === 'cust' && S.home && S.home.top ? [S.home.top.offer_id] : undefined}); S.nudgeCtx = null;
     S.sid = r.session_id; S.msgs.push({a: r}); S.trace = r.trace ? r : null;
   });
   S.busy = false; renderFront();
@@ -471,8 +471,8 @@ async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.
 async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
 async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); if (S.msgs.length && !S.msgs[S.msgs.length - 1].a) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
 const DEMOS = [
-  {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '看「執行軌跡」：它先聽懂「東京＝日本」「划算＝回饋」，再查這位客戶的卡與活動，最後才回答。',
-    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 2200); await askQ('大概 5 萬'); }},
+  {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '右邊執行軌跡是第二句「大概 5 萬」：客戶沒重講東京與額度，平台接著上一題比對幣倍卡可用額度、算出還差多少，再建議調額或改刷另一張。往上捲是第一句：它先聽懂「東京＝日本」「划算＝回饋」，查了這位客戶的卡與活動才回答。',
+    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 600); say('看右邊執行軌跡：先聽懂「東京＝日本」「划算＝回饋」，再查林先生的卡、活動與額度'); await wait(2600); await askQ('大概 5 萬'); }},
   {t: '答得準，答不出來就說不知道', d: '陳小姐問幣倍卡貴賓室（附來源），再問房貸利率（知識庫沒有，不硬答）。', done: '第一題附了來源與查核日；第二題知識庫沒有，平台不給數字，並把問題記成「知識缺口」。在知識庫按「怎麼補」，平台會拆成六個環節，說明要補哪裡、要請業務確認什麼。',
     run: async () => { say('切換到客戶：陳小姐（她沒有幣倍卡）'); await toFront('C002'); await askQ('幣倍卡機場貴賓室可以用幾次', 2200); await askQ('房貸利率現在多少');
       return {btn: '到知識庫看要怎麼補', fn: async () => { await toPage('kb', 'u_pm'); await A.kbDiag('房貸利率現在多少'); }}; }},
@@ -509,11 +509,13 @@ const DEMOS = [
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
       return {btn: '看知識圖譜', fn: async () => { S.tab.gcust = 'C002'; S.tab.gsel = 'card:A'; await toPage('graph', 'u_pm'); }}; }},
-  {t: '客戶還沒開口，App 先帶他辦', d: '林先生剛刷了長榮航空的機票。不用等他來問，App 主動提醒他出國前完成幣倍卡的海外加碼任務；點開就帶著脈絡進對話。', done: '左邊「模擬事件」列出每條主動提醒規則的判斷：送出的那則通過了行銷同意、夜間不推、同一件事不重複、每週上限等檢查。再按一次「刷了機票」，會因為 7 天內提醒過而被擋下；「疑似異常交易」屬高風險，一律不由主動提醒處理。點開後，任務還差「電子帳單」：App 先顯示確認文字，客戶按「同意，幫我辦」才會執行，同意內容與時間留紀錄（稽核紀錄可查）。後台在「推薦與文案 → 主動提醒」。',
+  {t: '客戶還沒開口，App 先帶他辦', d: '林先生剛刷了長榮航空的機票。不用等他來問，App 主動提醒他出國前完成幣倍卡的海外加碼任務；點開就帶著脈絡進對話。', done: '左邊「模擬事件」列出每條提醒規則的判斷：送出的那則通過了行銷同意、夜間不推、同一件事不重複、每週上限。按「點開提醒」看 App 怎麼帶他辦；再按一次「刷了機票」會因為 7 天內提醒過而被擋下。',
     run: async () => { say('切換到客戶：林先生（清除之前的示範提醒）'); await toFront('C001'); await api('POST', '/api/nudge-reset', {customer: 'C001'}); S.evNight = false; S.simRes = null; await loadFront(); renderFront();
       say('事件：林先生剛刷了長榮航空機票 NT$32,000'); await wait(900); await A.nudgeSim('travel_booking'); await wait(1600);
       return {btn: '點開提醒', fn: async () => { const n = (S.inbox || []).find(x => x.status === '已送出'); if (n) await A.nudgeOpen(n.id); await wait(1500);
-        const last = [...S.msgs].reverse().find(m => m.a); if (last && last.a.reply.actions.includes('幫我改成電子帳單')) { say('林先生還差「電子帳單」這一項：App 可以代他辦，但要先問過他'); await A.actAsk(last.a.conv_id, '幫我改成電子帳單'); } }}; }},
+        const last = [...S.msgs].reverse().find(m => m.a); if (last && last.a.reply.actions.includes('幫我改成電子帳單')) { await A.actAsk(last.a.conv_id, '幫我改成電子帳單');
+          const txt = last.a.reply.blocks.map(b => b.text).join(' '), miss = [...new Set((txt.match(/[✗×]\s*[^✗×✓　；;。\n]+/g) || []).map(x => x.replace(/^[✗×]\s*/, '').trim()))];
+          say(`任務還差 ${miss.length} 項（${miss.join('、')}）。其中電子帳單 App 可以代辦，但要林先生按「同意，幫我辦」才執行，同意內容與時間留紀錄${miss.length > 1 ? '；其他項目要本人到網銀或 App 設定' : ''}。後台在「推薦與文案 → 主動提醒」。`); } }}; }},
   {t: '新文案先給 10% 客戶試用，看數字再全面上線', d: '陳專員把「帳單分期試算」的推薦文案改成生活化說法，先給 10% 的客戶 → 黃經理核准 → 模擬 5,000 位客戶來訪，比較新舊兩版 → 全面上線。', done: '全面上線後，所有客戶都看到新版；原本的文案留在版本紀錄，可以復原。出問題時按「改回原版」立即生效；新版讓服務明顯變差時，系統也會自動改回。',
     run: async () => { const show = async () => { S.tab.reco = 'g'; await toPage('reco', 'u_pm'); };
       const NEW = [{'簡潔': '這期帳單 {bill}，想讓每月負擔輕一點，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。', '親切': '{name}，這期帳單 {bill}，想讓每個月輕鬆一點的話，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。'},
@@ -537,11 +539,15 @@ const DEMOS = [
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下個月去東京，用哪張卡比較好、要先做什麼？', 1800);
       const last = [...S.msgs].reverse().find(m => m.a), P = last && last.a.trace && last.a.trace.planner;
       if (P && P.steps && P.steps.length) document.querySelector('.tr .pls') && document.querySelector('.tr .pls').scrollIntoView({block: 'center'});
-      return {say: !P ? '目前沒有接模型，這一題由規則模式回答（按情境設定好的步驟）。接上模型後，同一題會由模型自己決定查哪些資料，執行軌跡會多一步「模型規劃」並寫出每一步的原因。'
+      const steps = last ? [...last.a.reply.blocks.map(b => b.text).join(' ').matchAll(/\*\*(出發前|到當地)｜([^*]+)\*\*/g)].map(m => m[2]) : [];
+      return {say: !P ? `目前沒有接模型：這一題由規則模式回答${steps.length ? '，先後步驟（' + steps.join(' → ') + '）是情境事先設定好的' : ''}。接上模型後，同一題改由模型自己決定要查哪些資料、先後順序，執行軌跡會多一步「模型規劃」並寫出每一步的原因。`
         : P.used ? `模型自己查了 ${P.steps.filter(x => x.status === 'ok').length} 項資料（${P.steps.map(x => x.title).join('、')}），回答通過檢查後採用。看右邊執行軌跡的「模型規劃」。`
         : `模型規劃了，但${P.error ? '模型這次無法使用（' + P.error.slice(0, 30) + '）' : '回答沒通過檢查（' + (P.why_not || '') + '）'}，這一則用規則模式回答，服務不中斷。`,
         btn: '看模型規劃的設定', fn: async () => { await toPage('models', 'u_data'); const c = $('plcard'); if (c) c.scrollIntoView({block: 'center'}); }}; }},
 ];
+/* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
+const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
+const slots = t => esc(t).replace(/\{([a-z_]+)\}/g, (m, k) => `<span class="slot">${SLOT[k] || k}</span>`);
 /* ===== 分批上線（灰度發布）：新文案先給一部分客戶試用 → 看數字 → 全面上線或改回原版 ===== */
 async function rolloutPage() {
   await need('offers', 'nudges');
@@ -552,7 +558,7 @@ async function rolloutPage() {
   const cur = pick[1], tones = Object.keys(cur.copy || {});
   const pct = v => v == null ? '—' : v + '%';
   const card = it => { const r = it.doc, st = it.stats, on = r.status === '灰度中';
-    const diff = `<div class="rocp nw"><b>${on ? '新版改了這些（其餘照原版）' : '新版內容'}</b>${it.changed.map(c => `<div><span class="tag">${esc(c.tone || c.field)}</span> ${c.old != null ? `<s class="mut">${esc(c.old)}</s><br>` : ''}${esc(c.new)}</div>`).join('')}</div>`;
+    const diff = `<div class="rocp nw"><b>${on ? '新版改了這些（其餘照原版）' : '新版內容'}</b>${it.changed.map(c => `<div><span class="tag">${esc(c.tone || c.field)}</span> ${c.old != null ? `<s class="mut">${slots(c.old)}</s><br>` : ''}${slots(c.new)}</div>`).join('')}</div>`;
     let body = '';
     if (st.error) body = `<div class="note r">${esc(st.error)}</div>`;
     else { const [b, a] = st.arms, lv = {ok: 'b', bad: 'r', wait: ''}[st.advice.level];
@@ -770,7 +776,7 @@ const P = {
         ${K.gaps.map((g, n) => `<div class="fr" style="grid-template-columns:1fr auto"><span><b>${esc(g.question)}</b><div class="mut sm">${esc(g.customer)}・${g.count} 次${g.nearest ? '・最接近 ' + esc(g.nearest) : ''}</div></span><span class="kv2"><button class="b g s" data-q="${esc(g.question)}" onclick="A.kbDiag(this.dataset.q)">怎麼補</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbNew(this.dataset.q)">寫一篇</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'已補充')">已補充</button><button class="b l s" data-q="${esc(g.question)}" onclick="A.kbGap(this.dataset.q,'忽略')">忽略</button></span></div>`).join('') || '<div class="mut sm">目前沒有缺口。到「對話體驗」問一個知識庫沒有的問題（例如「房貸利率現在多少」），它會出現在這裡。</div>'}</div>
       <div class="card dt"><div class="h2">需要處理的筆記<small>${K.health.length} 篇</small></div><div style="max-height:150px;overflow:auto">${K.health.map(h => `<div class="kv2 sm" style="cursor:pointer" onclick="A.sel('notes','${h.id}')"><b class="navy">${esc(h.title)}</b>${h.issues.map(i => `<span class="tag ${i.level === 'bad' ? 'bad' : i.level === 'info' ? '' : 'g'}">${esc(i.text)}</span>`).join('')}</div>`).join('') || '<div class="mut sm">全部正常</div>'}</div>
         <div class="mut sm">共 ${K.stats.total} 篇，${K.stats.usable} 篇目前可被引用，${K.stats.official} 篇來源為官網。</div></div>
-      <div class="card dt"><div class="h2">Obsidian 資料夾</div>${v ? `<div class="mono sm" style="word-break:break-all">${esc(v.path)}</div>
+      <div class="card dt"><div class="h2">Obsidian 資料夾</div>${v ? `<div class="sm" title="${esc(v.path)}">伺服器上的知識庫資料夾<span class="mut">（實際位置在「系統架構」頁）</span></div>
         <div class="kv2 sm"><span class="tag ok">相同 ${v.same}</span><span class="tag ${v.changed.length ? 'g' : ''}">已修改 ${v.changed.length}</span><span class="tag ${v.new.length ? 'g' : ''}">新檔 ${v.new.length}</span></div>
         ${pend ? `<div class="sm">${esc([...v.changed, ...v.new].join('、'))}</div>` : ''}
         <div class="syn"><button class="b${pend ? ' g' : ' l'}" onclick="A.kbSync()">從資料夾同步${pend ? '（' + pend + '）' : ''}</button><button class="b l" onclick="$('kbfile').click()">匯入文件</button><input type="file" id="kbfile" accept=".docx,.pptx,.xlsx,.csv,.html,.htm,.pdf,.md,.markdown,.txt" style="display:none" onchange="A.kbImport(this)"></div>

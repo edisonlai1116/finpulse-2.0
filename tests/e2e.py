@@ -74,7 +74,9 @@ async def main():
 
         # 1 同一句話
         t = await ask("下週去東京，刷哪張卡最划算？額度夠嗎？")
-        assert "幣倍卡較划算" in t and "NT$32,000" in t and "主動提醒" in t, t
+        assert "幣倍卡較划算" in t and "NT$32,000" in t, t
+        # 上方「為您推薦」已經是同一則活動提醒：回覆後不要再出現一次（審查 R9）
+        assert "為您推薦" in await pg.inner_text(".ph") and "主動提醒" not in t, t
         t = await ask("大概 5 萬")
         assert "還差約 NT$18,000" in t and "以審核結果為準" in t, t
         assert "工具取得資料" in await pg.inner_text(".tr")

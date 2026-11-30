@@ -35,7 +35,7 @@ def plan_reply(body, mode):
     good＝正常；bad＝回答偷加一個數字（要被擋下）；rogue＝另外想直接呼叫寫入類工具 set_ebill（要被拒絕）；notool＝不查資料直接回答；
     slow＝每次等 1.5 秒；flood＝一次送 40 個呼叫。"""
     msgs = body["messages"]
-    q = next(m["content"] for m in msgs if m["role"] == "user")
+    q = next(m["content"] for m in msgs if m["role"] == "user").split("\n\n系統已查到的資料")[0]  # 只看客戶的問題，不看附上的資料
     names = {t["function"]["name"] for t in body["tools"]}
     done = [m for m in msgs if m["role"] == "tool"]
 
@@ -61,6 +61,8 @@ def plan_reply(body, mode):
         m = re.search(r"(\d+)\s*萬", q)
         if m:
             calls.append(("check_limit", {"amount": int(m.group(1)) * 10000, "why": "客戶說了預計金額，確認額度夠不夠"}))
+        elif region and re.search("要先|準備|步驟", q):
+            calls.append(("check_limit", {"why": "出國前先確認額度夠不夠"}))
         if "貴賓室" in q:
             calls.append(("benefit_status", {"kind": "lounge", "why": "客戶問到機場貴賓室"}))
         if re.search("卡費|帳單", q):
@@ -75,7 +77,7 @@ def plan_reply(body, mode):
             lines += json.loads(m["content"]).get("查到", [])
         except ValueError:
             pass
-    ans = "幫您整理好了，照順序做：\n" + "\n".join(f"{i + 1}. {l}" for i, l in enumerate(lines[:6]))
+    ans = "幫您整理好了，照順序做：\n" + "\n".join(f"{i + 1}. {l}" for i, l in enumerate(lines[:9]))
     if mode == "bad":
         ans += "\n另外再加碼 9.9%。"
     return msg(ans)

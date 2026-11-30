@@ -40,7 +40,7 @@ class PlannerTest(unittest.TestCase):
         P = r["trace"]["planner"]
         self.assertTrue(P["used"], P)
         self.assertIn("要先", P["reason"])
-        self.assertEqual([x["tool"] for x in P["steps"]], ["compare_overseas", "list_campaigns"])
+        self.assertEqual([x["tool"] for x in P["steps"]], ["compare_overseas", "list_campaigns", "check_limit"])
         self.assertTrue(all(x["why"] for x in P["steps"]))                       # 每一步都說了為什麼
         self.assertEqual(P["steps"][0]["args"]["region"], "日本")
         blocks = r["reply"]["blocks"]

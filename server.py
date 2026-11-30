@@ -606,6 +606,9 @@ def chat(req):
     if b.get("nudge"):  # 從主動提醒點進來：那則提醒推的東西算已經看過
         n = STORE.q("SELECT rule_id FROM nudges_sent WHERE id=? AND customer_id=?", (int(b["nudge"]), str(b["customer"])))
         seen = (STORE.snapshot().get("nudges", {}).get(n[0]["rule_id"], {}).get("offer"),) if n else ()
+    if isinstance(b.get("seen"), list):  # 畫面上方「為您推薦」已經顯示的那一則：回覆後不要再推一次同一件事
+        offers = STORE.snapshot().get("offers", {})
+        seen = tuple(seen) + tuple(o for o in b["seen"][:3] if isinstance(o, str) and o in offers)
     res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True, seen_offers=seen)
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
