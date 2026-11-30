@@ -130,10 +130,16 @@ def last_judge(store):
     return r
 
 
-def run(store, cfg=None, user=None, save=True, polish=False):
-    """polish=True：實際呼叫目前連線的模型來跑題庫（用來評估一個模型能不能用），結果不覆蓋基準紀錄。"""
+def run(store, cfg=None, user=None, save=True, polish=False, progress=None):
+    """polish=True：實際呼叫目前連線的模型來跑題庫（用來評估一個模型能不能用），結果不覆蓋基準紀錄。
+    progress(已跑, 總數)：每跑完一題回報一次（背景工作顯示進度用）。"""
     cfg = cfg or store.snapshot()
-    rows = [run_one(store, cfg, t, polish) for t in cfg.get("tests", {}).values()]
+    tests = list(cfg.get("tests", {}).values())
+    rows = []
+    for t in tests:
+        rows.append(run_one(store, cfg, t, polish))
+        if progress:
+            progress(len(rows), len(tests))
     out = {"passed": sum(r["ok"] for r in rows), "total": len(rows), "rows": rows, "at": now(), "dims": dims(rows)}
     if polish:
         lives = [l for r in rows for l in r["live"]]

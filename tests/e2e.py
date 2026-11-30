@@ -403,6 +403,12 @@ async def main():
         assert "幫您整理好了" in t, t
         await pg.click(".tr details.rr summary")
         await shot("front_planner")
+        await open_("models")  # 用題庫評測模型：背景執行，畫面輪詢進度，跑完列出規則模式與模型的差異
+        await pg.click("button:has-text('用題庫評測這個模型')")
+        await pg.wait_for_function("document.getElementById('drawer').innerText.includes('題庫通過')", timeout=120000)
+        assert "規則模式" in await pg.inner_text("#drawer") and "模型規劃：嘗試" in await pg.inner_text("#drawer")
+        await shot("model_eval")
+        await pg.click("#drawer >> text=關閉")
         fake.shutdown()
 
         await open_("evals")

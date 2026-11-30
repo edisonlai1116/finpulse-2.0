@@ -1452,7 +1452,12 @@ const A = {
       <div class="note ${r.accepted === r.total ? 'b' : ''}">${r.accepted === r.total ? '連線正常，改寫都通過檢查。' : '連線正常，但有幾段改寫沒通過檢查；實際對話時這些段落會保留規則草稿。採用率太低代表這個模型不適合，可以換一個或調低溫度。'}</div>
       ${r.rows.map(x => `<div class="g"><b>${x.accepted ? '<span class="tag ok">採用</span>' : '<span class="tag bad">不採用</span> ' + esc(x.why)}</b><div class="mut sm">草稿</div><div class="diff">${esc(x.draft)}</div><div class="mut sm">模型改寫</div><div class="diff" style="background:var(--goldbg)">${esc(x.output || '（沒有輸出）')}</div></div>`).join('')}`
       : `<div class="note r">${esc(r.error)}</div><div class="mut sm">${r.model ? esc(r.label + ' ' + r.model) : ''}</div>`)); }); },
-  async llmEval() { await guard(async () => { drawer(closeBtn('用題庫評測模型') + '<div class="mut">正在用目前連線的模型跑完整題庫，地端模型可能需要一兩分鐘…</div>'); const r = await api('POST', '/api/evals/run', {polish: true}), m = r.model;
+  async llmEval() { await guard(async () => {
+    // 背景工作：真的模型一題要好幾秒，整份題庫跑完可能要好幾分鐘；畫面每 2 秒問一次進度，關掉視窗也不會中斷
+    let j = await api('POST', '/api/evals/run', {polish: true, background: true}).catch(async e => { if (/已經有一份/.test(e.message)) return api('GET', '/api/evals/model-job'); throw e; });
+    while (j.running) { drawer(closeBtn('用題庫評測模型') + `<div class="mut">正在用目前連線的模型跑完整題庫（背景執行，關掉這個視窗也會繼續）：<b>${j.done}／${j.total}</b> 題</div><div class="bar" style="margin-top:8px"><i style="width:${j.total ? j.done / j.total * 100 : 0}%"></i></div>`); await wait(2000); if (!$('drawer').classList.contains('on')) return; j = await api('GET', '/api/evals/model-job'); }
+    if (j.error || !j.result) throw new Error(j.error || '評測沒有結果');
+    const r = j.result, m = r.model;
     drawer(closeBtn('用題庫評測模型｜' + esc(m.name)) + `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${r.passed}／${r.total}</b><span>題庫通過</span><i>規則模式 ${r.rules_passed}／${r.total}</i></div><div class="card kpi"><b>${m.blocks ? Math.round(m.accepted / m.blocks * 100) : 0}%</b><span>改寫採用率</span><i>${m.accepted}／${m.blocks} 段</i></div><div class="card kpi"><b>${(m.avg_ms / 1000).toFixed(1)}s</b><span>平均回應時間</span></div><div class="card kpi"><b style="color:${m.errors ? 'var(--bad)' : 'var(--ok)'}">${m.errors}</b><span>呼叫失敗</span><i>共 ${m.calls} 次</i></div></div>
       ${m.reasons.length ? `<div class="note">未採用的原因：${esc(m.reasons.join('、'))}</div>` : ''}
       ${m.plan && m.plan.tried ? `<div class="note b">模型規劃：嘗試 ${m.plan.tried} 題，採用 ${m.plan.used} 題、檢查沒過 ${m.plan.rejected} 題、模型失敗 ${m.plan.errors} 題${m.plan.reasons.length ? `。沒採用的原因：${esc(m.plan.reasons.join('、'))}` : ''}（沒採用的題目用規則模式回答）</div>` : ''}

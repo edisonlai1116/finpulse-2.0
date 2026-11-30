@@ -31,7 +31,7 @@ VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記
 GATE = auth.Gate()
 ROUTES = []
 BOOT = os.urandom(3).hex()
-QUIET = ("/api/population", "/api/live")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+QUIET = ("/api/population", "/api/live", "/api/evals/model-job")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
 FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
@@ -939,14 +939,46 @@ def customers_search(req):
 
 # ---------------------------------------------------------------- 品質與監控
 
+# 用題庫評測模型：真的模型一題要好幾秒（模型規劃更久），整份題庫會超過一次請求的等待時間 → 改成背景工作，畫面輪詢進度
+MODEL_EVAL = {"running": False, "done": 0, "total": 0, "result": None, "error": "", "started": "", "by": ""}
+_MODEL_EVAL_LOCK = threading.Lock()
+
+
+def _model_eval_job(user):
+    try:
+        r = evals.run(STORE, user=user, polish=True, progress=lambda d, t: MODEL_EVAL.update(done=d, total=t))
+        MODEL_EVAL.update(result=r, error="")
+    except Exception as e:  # 背景工作不能讓例外消失：寫進狀態，畫面看得到
+        MODEL_EVAL.update(result=None, error=f"評測中斷（{type(e).__name__}：{str(e)[:120]}）")
+    finally:
+        MODEL_EVAL["running"] = False
+
+
 @route("POST", "/api/evals/run")
 def evals_run(req):
     if req.body.get("polish"):
         _need_data(req, "用題庫評測模型")
         if not llm.CONN.resolve(force=True):
             raise Http(400, "目前沒有連上任何模型，無法評測")
-        return evals.run(STORE, user=req.user, polish=True)
+        if not req.body.get("background"):
+            return evals.run(STORE, user=req.user, polish=True)
+        with _MODEL_EVAL_LOCK:
+            if MODEL_EVAL["running"]:
+                raise Http(409, f"已經有一份模型評測在跑（{MODEL_EVAL['by']}，{MODEL_EVAL['done']}／{MODEL_EVAL['total']} 題），請等它跑完")
+            MODEL_EVAL.update(running=True, done=0, total=len(STORE.snapshot().get("tests", {})), result=None, error="", started=now(), by=req.user["name"])
+        threading.Thread(target=_model_eval_job, args=(req.user,), daemon=True).start()
+        return _model_eval_state()
     return evals.run(STORE, user=req.user)
+
+
+def _model_eval_state():
+    return {k: MODEL_EVAL[k] for k in ("running", "done", "total", "result", "error", "started", "by")}
+
+
+@route("GET", "/api/evals/model-job")
+def evals_model_job(req):
+    _need_data(req, "查看模型評測")
+    return _model_eval_state()
 
 
 # ---------------------------------------------------------------- 模型連線

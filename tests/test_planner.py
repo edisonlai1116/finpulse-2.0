@@ -228,5 +228,53 @@ class PlannerTest(unittest.TestCase):
         governance.submit(self.s, pm, "settings", "planner", dict(doc, max_calls=3))
 
 
+class ModelEvalJobTest(unittest.TestCase):
+    """用題庫評測模型改成背景工作：送出後馬上回應，畫面輪詢進度，跑完拿到兩種模式的比較。"""
+
+    def test_background_job(self):
+        import json
+        import threading
+        import time
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        import server
+        old = llm.CONN
+        self.addCleanup(lambda: setattr(llm, "CONN", old))
+        fake, _ = fake_llm.make()
+        self.addCleanup(fake.shutdown)
+        server.make_store(":memory:", reset=True)  # 會換掉模型連線，所以接假模型要放在後面
+        llm.CONN = llm.Connection(env={})
+        llm.CONN.update({"mode": "local", "local": {"base_url": f"http://127.0.0.1:{fake.server_address[1]}/v1"}})
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+
+        def call(method, path, body=None, user="u_data"):
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{path}", method=method, data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"Content-Type": "application/json", "X-User": user})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        self.assertEqual(call("POST", "/api/evals/run", {"polish": True, "background": True}, user="u_pm")[0], 403)  # 只有數據團隊能評測模型
+        code, j = call("POST", "/api/evals/run", {"polish": True, "background": True})
+        self.assertEqual((code, j["running"]), (200, True))
+        self.assertEqual(call("POST", "/api/evals/run", {"polish": True, "background": True})[0], 409)  # 同時只跑一份
+        for _ in range(300):
+            j = call("GET", "/api/evals/model-job")[1]
+            if not j["running"]:
+                break
+            time.sleep(0.2)
+        self.assertFalse(j["running"])
+        self.assertEqual(j["error"], "")
+        self.assertEqual(j["done"], j["total"])
+        r = j["result"]
+        self.assertIn("rules_passed", r)
+        self.assertGreaterEqual(r["model"]["plan"]["tried"], 1)                      # t15 會交給模型規劃
+
+
 if __name__ == "__main__":
     unittest.main()
