@@ -34,9 +34,17 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     for concept in U["ids"]:
         cands = [s for s in matched if concept in s["triggers"]]
         if cands:
-            best = max(cands, key=lambda s: s.get("priority", 0))
+            # 同一個說法有好幾個情境（「刷哪張」可能是海外或國內通路）：先挑問題裡真的有它需要的資訊（地區／消費類別）的那個，再比優先序
+            fit = lambda s: (1 if s.get("entity_kind") in U["kinds"] else 0) if s.get("entity_kind") else 0.5
+            best = max(cands, key=lambda s: (fit(s), s.get("priority", 0)))
             keep[best["id"]] = best
     chosen = sorted(keep.values(), key=lambda s: s.get("order", 99))
+    excl = [s for s in chosen if s.get("exclusive")]
+    if excl:  # 範圍外婉拒（例如投資標的）：只回這一個，其他情境與推薦都不出現
+        chosen = excl[:1]
+    drop = {d for s in chosen for d in s.get("suppress", [])}
+    if drop:  # 例如「繳款困難」已經講了應繳與分期，不再另外跑帳單查詢與分期試算
+        chosen = [s for s in chosen if s["id"] not in drop]
     resumed = None
     unavailable = [s for s in triggered if s["id"] not in owner] if not chosen else []
     # 知識庫：先看這個問題在知識庫有沒有夠貼切的答案，再決定要不要讓它取代或補充情境
@@ -45,7 +53,7 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     kb_ok = bool(kb and text and knowledge.search(cfg, text, U, channel, vec=None if matched else vec)["found"])
     named = set(knowledge.mentions(cfg, text, channel)) if kb and text else set()
     why = ""
-    if chosen and kb_ok and all(s["risk"] != "高" for s in chosen):
+    if chosen and kb_ok and all(s["risk"] != "高" for s in chosen) and not excl:
         n0 = len(chosen)
         # 情境需要的關鍵資訊（例如地區）沒出現 → 觸發詞可能只是巧合，改由知識庫回答
         chosen = [s for s in chosen if not (s.get("entity_kind") and s["entity_kind"] not in U["kinds"])]
@@ -68,7 +76,7 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
                     break
             if not chosen and kb:
                 chosen = [kb]  # 最後一道：知識庫也沒有，就老實說不知道並記成知識缺口
-    elif chosen and kb_ok and named and kb not in chosen and not resumed and all(s["risk"] != "高" for s in chosen):
+    elif chosen and kb_ok and named and kb not in chosen and not resumed and not excl and all(s["risk"] != "高" for s in chosen):
         chosen = chosen + [kb]  # 點名了某個商品或活動 → 補上知識庫的正式內容
     return {"plan": [(owner[s["id"]], s) for s in chosen], "unavailable": unavailable, "resumed": resumed, "kb_reason": why, "triggered": bool(matched),
             "agents_online": [a["name"] for a in agents]}
@@ -111,6 +119,8 @@ def _run_skill(ctx, agent, skill, env, funcs, out):
 
 
 SMALLTALK = [  # 可在 設定 › host › smalltalk 覆蓋；順序＝判斷優先序
+    {"says": ["你是真人嗎", "你是真人", "是真人嗎", "是不是真人", "你是機器人嗎", "你是機器人", "你是ai嗎", "你是ai", "你是誰", "你是什麼"],
+     "reply": "我是永豐的 AI 助理，不是真人。我可以幫您查信用卡的帳單、額度、回饋、活動與權益；需要真人服務，跟我說「轉真人」就可以。"},
     {"says": ["謝謝你", "謝謝您", "謝謝", "謝了", "感謝", "感恩", "thanks", "thankyou", "3q"], "reply": "不客氣，還有需要再跟我說。"},
     {"says": ["你好", "您好", "哈囉", "嗨", "hi", "hello", "早安", "午安", "晚安"], "reply": "您好，我可以幫您看信用卡的帳單、額度、回饋、活動與權益，直接問我就可以。"},
     {"says": ["好的", "了解", "知道了", "沒問題", "收到", "沒有了", "不用了", "先這樣", "掰掰", "再見", "ok", "好"], "reply": "好的，有需要再跟我說。"},
@@ -198,10 +208,14 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         courtesy, handoff = human, True
         out["guards"].append("客戶要求真人服務 → 轉接，不由 Agent 回答")
     q_text, carried = (safe_text, "") if session.get("await") or blk or fr or courtesy else knowledge.contextualize(cfg, safe_text, prev_kb, channel)
+    fixed = []
+    if not (blk or fr or courtesy):
+        q_text, fixed = semantic.correct(cfg, q_text)  # 錯字容錯：「幣陪卡的貴兵室」→「幣倍卡的貴賓室」（只改名詞、只差一個字、候選唯一）
     U = semantic.understand(cfg, q_text)
     ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
-    span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"], carried=carried)
-    trace["understand"] = {"hits": U["hits"], "amount": U["amount"], "travel_date": ctx.travel_date, "carried": carried, "asked_as": q_text if carried else ""}
+    span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"], carried=carried, fixed=len(fixed))
+    trace["understand"] = {"hits": U["hits"], "amount": U["amount"], "travel_date": ctx.travel_date, "carried": carried, "asked_as": q_text if carried or fixed else "",
+                           "fixed": [{"said": a, "as": b} for a, b in fixed]}
 
     unknown = []
     if blk:

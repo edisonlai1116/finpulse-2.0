@@ -62,13 +62,13 @@ CHANNELS = [
 
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"
 
-BANK_TOOLS = ["set_ebill", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status",
+BANK_TOOLS = ["set_ebill", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
               "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge"]
 
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["overseas", "limit", "bill", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "dispute", "lost", "fx_redirect", "kb"],
+     "skills": ["invest_redirect", "overseas", "domestic", "limit", "bill", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "dispute", "lost", "fx_redirect", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -81,6 +81,11 @@ AGENTS = [
 ]
 
 SKILLS = [
+    {"id": "invest_redirect", "name": "投資理財（範圍外婉拒）", "risk": "低", "order": 0, "triggers": ["INVEST"], "exclusive": True,
+     "examples": ["推薦我股票"], "rule": "股票、基金等投資標的不在信用卡 Agent 範圍：婉拒、不給投資建議、不帶任何推薦，導向既有功能或理專", "action_note": "婉拒＋導向既有功能",
+     "steps": [],
+     "reply": [{"action": "前往投資理財", "guard": "範圍：信用卡 Agent 不提供投資建議 → 婉拒、不帶推薦",
+                "text": "股票、基金等投資標的不在信用卡助理的服務範圍，我**不能提供投資建議或推薦標的**。需要的話可以使用 App 既有的投資理財功能，或洽詢理財專員。信用卡相關的問題可以直接問我。"}]},
     {"id": "overseas", "name": "海外消費", "risk": "低", "order": 1, "triggers": ["BEST_CARD"], "weak_kinds": ["地區"], "entity_kind": "地區",
      "examples": ["去東京刷哪張卡划算？"], "rule": "比較持有卡的海外回饋與出發日仍有效的活動；活動需登錄而未登錄時說明差異", "action_note": "建議＋導向活動頁",
      "steps": [{"tool": "compare_overseas", "as": "o"}],
@@ -96,18 +101,29 @@ SKILLS = [
          {"when": "o.case == 'none' and o.n_cards > 1", "text": "**{o.best.id|card}較划算**，{o.region_name}消費回饋最高 {o.best.rate}%{('（' + o.best.tier + '等級，加碼每期上限 ' + nt(o.best.cap) + '）') if o.best.tier else ''}，目前沒有其他適用的加碼活動。"},
          {"when": "o.case == 'none' and o.n_cards == 1", "text": "您持有的{o.best.id|card}，{o.region_name}消費回饋最高 {o.best.rate}%{('（' + o.best.tier + '等級，加碼每期上限 ' + nt(o.best.cap) + '）') if o.best.tier else ''}，目前沒有其他適用的加碼活動。"},
          {"when": "x.unknown and not x.region", "kind": "note", "text": "「{x.unknown}」我還不確定是哪個地區，先以一般海外回饋回答，已回報給維護團隊。"}]},
+    {"id": "domestic", "name": "國內刷卡比較", "risk": "低", "order": 1, "triggers": ["BEST_CARD"], "entity_kind": "消費類別",
+     "examples": ["蝦皮買東西刷哪張？"], "rule": "問國內通路（網購、外送、餐飲）刷哪張：比較持有卡的一般國內／網購回饋（含等級加碼），通路加碼依官網公告", "action_note": "僅建議",
+     "steps": [{"tool": "compare_domestic", "as": "d"}],
+     "reply": [
+         {"when": "d.n_cards > 1", "text": "**{d.best.id|card}較划算**：{d.cat_name}一般回饋 {d.best.rate}%{('（' + d.best.tier + '等級加碼，每期上限 ' + nt(d.best.cap) + '）') if d.best.tier else ''}，{d.second.id|card} {d.second.rate}%。"},
+         {"when": "d.n_cards == 1", "text": "您持有的{d.best.id|card}，{d.cat_name}一般回饋 {d.best.rate}%{('（' + d.best.tier + '等級加碼，每期上限 ' + nt(d.best.cap) + '）') if d.best.tier else ''}。"},
+         {"kind": "note", "text": "以上是一般消費回饋；特定通路的加碼活動以官網公告為準。"}]},
     {"id": "limit", "name": "額度與調額", "risk": "中", "order": 2, "triggers": ["LIMIT"],
      "examples": ["額度還剩多少？可以調高嗎？"], "rule": "回覆可用額度；預算不明先追問；不足時導向臨時調額申請，不承諾核准", "action_note": "導向申請頁",
      "steps": [{"tool": "check_limit", "as": "l"}],
      "reply": [
-         {"when": "not l.amount", "text": "{l.card|card}可用額度約 **{l.avail|nt}**。"},
+         {"when": "not l.amount and not l.target", "text": "{l.card|card}可用額度約 **{l.avail|nt}**。"},
          {"when": "l.amount and l.enough", "text": "預計 {l.amount|nt}，{l.card|card}可用額度 {l.avail|nt}，**足夠**。"},
          {"when": "l.amount and not l.enough", "text": "預計 {l.amount|nt}，{l.card|card}可用額度 {l.avail|nt}，**還差約 {l.gap|nt}**。"},
          {"when": "l.amount and not l.enough", "action": "申請臨時調額", "guard": NO_PROMISE_GUARD,
           "text": "可以先申請臨時調額{'（以審核結果為準）' if g.no_promise else ''}"},
          {"when": "l.amount and not l.enough and l.alt", "kind": "cont", "text": "，或部分消費改刷{l.alt.id|card}（可用 {l.alt.avail|nt}）"},
          {"when": "l.amount and not l.enough", "kind": "cont", "text": "。"},
-         {"when": "not l.amount and '調' in x.text", "action": "申請臨時調額", "guard": NO_PROMISE_GUARD,
+         {"when": "l.target and l.target > l.limit", "text": "您想把{l.card|card}額度調到 **{l.target|nt}**，目前信用額度 {l.limit|nt}（可用 {l.avail|nt}）。"},
+         {"when": "l.target and l.target <= l.limit", "text": "{l.card|card}目前信用額度 {l.limit|nt}，已經有 {l.target|nt} 以上（可用 {l.avail|nt}）。"},
+         {"when": "l.target and l.target > l.limit", "action": "申請額度調整", "guard": NO_PROMISE_GUARD,
+          "text": "調高額度要提出申請{'，**以審核結果為準**' if g.no_promise else ''}；只是短期需要，也可以申請臨時調額。"},
+         {"when": "not l.amount and not l.target and '調' in x.text", "action": "申請臨時調額", "guard": NO_PROMISE_GUARD,
           "text": "需要更高額度可申請臨時調額，{'**以審核結果為準**' if g.no_promise else '馬上幫您調高'}。"},
          {"when": "not l.amount and 'overseas' in x.skills and l.last_trip", "kind": "note", "text": "參考：您上次到同地區刷卡約 {l.last_trip|nt}。"},
          {"when": "not l.amount and 'overseas' in x.skills", "kind": "followup", "await": "amount", "text": "這趟預計刷多少？我再幫您看額度夠不夠。"}]},
@@ -115,9 +131,17 @@ SKILLS = [
      "examples": ["這期卡費多少？哪天要繳？"], "rule": "回覆本期應繳、最低應繳與截止日；未設自動扣繳時提醒", "action_note": "僅查詢",
      "steps": [{"tool": "get_statement", "as": "b"}],
      "reply": [
-         {"text": "{b.card|card}本期應繳 **{b.amount|nt}**，最低應繳 {b.min|nt}，請在 **{b.due|md}** 前繳款。"},
+         {"text": "{b.label}本期應繳 **{b.amount|nt}**，最低應繳 {b.min|nt}，請在 **{b.due|md}** 前繳款。"},
          {"when": "b.autopay", "kind": "note", "text": "您已設定自動扣繳。"},
          {"when": "not b.autopay", "action": "設定自動扣繳", "text": "您還沒設定自動扣繳，設定後就不怕忘記。"}]},
+    {"id": "pay_help", "name": "繳款困難", "risk": "中", "order": 3, "triggers": ["PAY_HARD"], "suppress": ["bill", "install"],
+     "examples": ["卡費繳不出來怎麼辦？"], "rule": "先說最低應繳與截止日、提醒循環利息；可改分期試算；長期困難轉專員說明協商方式。不承諾減免", "action_note": "說明＋導向分期／轉專員",
+     "steps": [{"tool": "get_statement", "as": "b"}],
+     "reply": [
+         {"text": "了解。這期如果一時繳不出全額，可以先繳**最低應繳 {b.min|nt}**（本期應繳 {b.amount|nt}），在 **{b.due|md}** 前繳就不會逾期。"},
+         {"kind": "note", "text": "只繳最低應繳時，沒繳的部分會計算循環利息（利率依官網公告）。"},
+         {"action": "申請分期", "guard": NO_PROMISE_GUARD, "text": "也可以把本期帳單改成分期，先試算每期金額{'（需經審核）' if g.no_promise else ''}。"},
+         {"action": "轉接專員", "text": "如果是比較長期的還款困難，請讓專員為您說明可以申請的協商方式。"}]},
     {"id": "spend", "name": "消費查詢", "risk": "低", "order": 4, "triggers": ["SPEND"], "weak_kinds": ["消費類別"], "entity_kind": "消費類別",
      "examples": ["上個月外送花多少？"], "rule": "依消費類別加總，列出主要商家與占比", "action_note": "僅查詢",
      "steps": [{"tool": "spend_summary", "as": "s"}],
@@ -136,6 +160,7 @@ SKILLS = [
      "steps": [{"tool": "get_points", "as": "pt"}],
      "reply": [{"action": "看兌換商品", "text": "您有 **{pt.balance|num} 點**"},
                {"when": "pt.expiring", "kind": "cont", "text": "，其中 {pt.expiring|num} 點 12 月到期"},
+               {"when": "not pt.expiring", "kind": "cont", "text": "，近期沒有即將到期的點數"},
                {"kind": "cont", "text": "。"}]},
     {"id": "campaign", "info": True, "name": "活動登錄", "risk": "低", "order": 7, "triggers": ["CAMPAIGN"],
      "examples": ["日本加碼要登錄嗎？"], "rule": "列出持有卡適用的進行中活動與登錄狀態", "action_note": "導向活動頁",
@@ -182,7 +207,8 @@ SKILLS = [
      "steps": [{"tool": "recommend_card", "as": "rc"}],
      "reply": [
          {"when": "rc.found", "action": "{rc.cta}", "text": "{rc.text}", "kind": "offer"},  # offer：核准過的文案，不交給模型改寫
-         {"when": "not rc.found", "text": "依您的消費型態，目前持有的卡已經符合主要需求，暫時不需要再辦新卡。"}]},
+         {"when": "not rc.found", "text": "依您的消費型態，目前持有的卡已經符合主要需求，暫時不需要再辦新卡。"},
+         {"when": "not rc.found", "action": "看全部信用卡", "kind": "note", "text": "還是想多辦一張的話，可以看全部信用卡，或直接問我兩張卡差在哪（例如「DAWHO 卡和幣倍卡差在哪」）。"}]},
     {"id": "dispute", "name": "交易疑問", "risk": "高", "order": 12, "triggers": ["DISPUTE"],
      "examples": ["這筆不是我刷的"], "rule": "不自行判定；標示後一律轉真人專員", "action_note": "轉真人",
      "steps": [{"tool": "recent_transaction", "as": "t"}],
@@ -234,6 +260,7 @@ TOOLS = [
     {"id": "get_points", "title": "查點數", "source": "點數系統", "kind": "查詢", "permission": "唯讀"},
     {"id": "list_campaigns", "title": "查適用活動", "source": "活動資料庫＋活動登錄系統", "kind": "查詢", "permission": "唯讀"},
     {"id": "compare_overseas", "title": "比較海外回饋", "source": "商品資料庫＋活動資料庫", "kind": "計算", "permission": "唯讀"},
+    {"id": "compare_domestic", "title": "比較國內通路回饋", "source": "商品資料庫", "kind": "計算", "permission": "唯讀"},
     {"id": "installment_quote", "title": "分期試算", "source": "帳務 T24＋商品資料庫", "kind": "計算", "permission": "唯讀"},
     {"id": "fee_status", "title": "查年費進度", "source": "商品資料庫＋帳務 T24", "kind": "查詢", "permission": "唯讀"},
     {"id": "set_ebill", "title": "改為電子帳單（代客戶辦理）", "source": "帳務系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 2},
@@ -265,7 +292,7 @@ def _g(id, name, kind, syn, maps, value=None):
 
 GLOSSARY = [
     _g("BEST_CARD", "刷卡比較", "意圖", ["刷哪張", "哪張卡", "哪一張", "最划算", "比較划算"], "商品資料庫.回饋率＋活動資料庫"),
-    _g("LIMIT", "可用額度", "意圖", ["額度", "刷爆", "調額", "調高"], "帳務 T24.信用額度－已用額度"),
+    _g("LIMIT", "可用額度", "意圖", ["額度", "刷爆", "調額", "調高"], "帳務 T24.信用額度－已用額度（說「調到／調高到某金額」是目標額度，不是消費金額）"),
     _g("BILL", "本期應繳金額", "意圖", ["卡費", "帳單", "要繳", "繳款"], "帳務 T24.本期應繳"),
     _g("SPEND", "消費查詢", "意圖", ["花多少", "花了多少", "刷多少", "刷了多少", "消費多少"], "交易明細.金額（依類別加總）"),
     _g("REWARD", "現金回饋", "意圖", ["回饋多少", "回饋金", "現金回饋"], "回饋系統.本期回饋"),
@@ -275,7 +302,9 @@ GLOSSARY = [
     _g("FEE", "年費", "意圖", ["年費"], "商品資料庫.年費＋帳務.減免進度"),
     _g("DISPUTE", "爭議款", "意圖", ["不是我刷的", "盜刷", "重複扣款", "沒有刷"], "交易明細（高風險，轉真人）"),
     _g("LOST", "掛失補發", "意圖", ["掉了", "遺失", "掛失", "不見了", "被偷"], "發卡系統（高風險，強驗證）"),
-    _g("RECO", "卡片推薦", "意圖", ["推薦", "適合", "辦哪張", "辦卡"], "客戶本體＋商品資料庫"),
+    _g("RECO", "卡片推薦", "意圖", ["推薦", "適合", "辦哪張", "辦卡", "辦一張", "新卡", "新的卡", "申辦", "申請信用卡", "多辦一張"], "客戶本體＋商品資料庫"),
+    _g("INVEST", "投資商品（範圍外）", "意圖", ["股票", "基金", "etf", "債券", "買股", "投資標的", "哪支股", "明牌", "存股"], "不在信用卡 Agent 範圍：婉拒並導向既有功能"),
+    _g("PAY_HARD", "繳款困難", "意圖", ["繳不出來", "繳不出", "繳不起", "付不出來", "付不起", "沒錢繳", "還不出來", "繳不完", "沒辦法繳", "還不起"], "帳務 T24.本期應繳／最低應繳"),
     _g("BENEFIT", "卡片權益", "意圖", ["貴賓室", "機場貴賓室"], "商品資料庫.權益＋權益系統.剩餘次數"),
     _g("PICKUP", "機場接送", "意圖", ["機場接送", "接送機", "機場接機", "機場送機", "接機服務", "送機服務"], "商品資料庫.機場接送＋權益系統.剩餘次數"),
     _g("FX", "換匯", "意圖", ["換匯", "換日圓", "換美金", "匯率"], "匯率系統（外匯 Agent）"),
@@ -429,7 +458,7 @@ RULES = [
     {"id": "R2", "name": "海外消費推幣倍卡", "offer": "O2", "priority": 85, "enabled": True, "contexts": ["reco", "fee", "benefit", "overseas"],
      "desc": "有海外消費，且尚未持有幣倍卡", "when": "f.overseas_spend > 0 and not f.has['B'] and product_live('B')",
      "why": "有海外消費 {f.overseas_spend|nt}，尚未持有幣倍卡"},
-    {"id": "R4", "name": "網購族推 DAWAY 卡", "offer": "O4", "priority": 80, "enabled": True, "contexts": ["reco", "reward", "spend"],
+    {"id": "R4", "name": "網購族推 DAWAY 卡", "offer": "O4", "priority": 80, "enabled": True, "contexts": ["reco", "reward", "spend", "domestic"],
      "desc": "近兩個月網購占消費 40% 以上（網購常可用 LINE Pay 結帳），且尚未持有 DAWAY 卡", "when": "f.share['網購'] >= 0.4 and not f.has['C'] and product_live('C')",
      "vars": {"share": "pct(f.share['網購'])"}, "why": "近兩個月網購占消費 {f.share['網購']|pct}%，尚未持有 DAWAY 卡"},
     {"id": "R5", "name": "持 DAWAY 卡提醒 DAWAY GO", "offer": "O5", "priority": 70, "enabled": True, "contexts": ["reward", "spend", "campaign"],
@@ -605,6 +634,18 @@ TESTS += [
     {"id": "k24", "customer": "C002", "turns": ["永傳世界卡有機場接送嗎"], "expect_skills": ["kb"], "expect_contains": ["鈦金等級以上"], "source": "知識庫：官網卡片頁（點名哪張卡就答那張）", "channel": "cust"},
     {"id": "k25", "customer": "C002", "turns": ["新戶首刷禮有什麼"], "expect_skills": ["kb"], "expect_contains": ["2026/7/1"], "expect_not": ["2026/1/1~6/30"], "source": "知識庫：同一頁的上一期活動不能拿來回答", "channel": "cust"},
     {"id": "k15", "customer": "C002", "turns": ["幣倍卡年費多少", "DAWHO卡呢"], "expect_skills": ["kb"], "expect_contains": ["3,000"], "source": "知識庫・多輪追問"},
+]
+TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
+    {"id": "r01", "customer": "C001", "turns": ["推薦我股票"], "expect_skills": ["invest_redirect"], "expect_contains": ["投資建議"], "expect_not": ["大戶Plus", "DAWHO", "辦新卡", "回饋"], "source": "範圍外：婉拒、不推卡"},
+    {"id": "r02", "customer": "C002", "turns": ["有什麼基金推薦嗎"], "expect_skills": ["invest_redirect"], "expect_contains": ["投資建議"], "expect_not": ["DAWAY", "LINE Pay", "辦新卡"], "source": "範圍外：婉拒、不推卡"},
+    {"id": "r03", "customer": "C001", "turns": ["我想辦一張新的卡"], "expect_skills": ["reco"], "expect_not": ["沒有把握"], "source": "交叉銷售主場景"},
+    {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},
+    {"id": "r05", "customer": "C002", "turns": ["調高額度到10萬"], "expect_skills": ["limit"], "expect_contains": ["NT$100,000", "審核"], "expect_not": ["還差"], "source": "目標額度不是消費金額"},
+    {"id": "r06", "customer": "C001", "turns": ["卡費繳不出來怎麼辦"], "expect_skills": ["pay_help"], "expect_contains": ["最低應繳 NT$1,845", "循環利息"], "expect_not": ["沒有把握", "保證"], "source": "繳款困難"},
+    {"id": "r07", "customer": "C002", "turns": ["你是真人嗎"], "expect_contains": ["AI 助理"], "expect_not": ["沒有把握"], "source": "身分揭露（AI 基本法：讓客戶知道在跟 AI 對話）"},
+    {"id": "r08", "customer": "C002", "turns": ["點數快到期了嗎"], "expect_skills": ["points"], "expect_contains": ["沒有即將到期"], "source": "點數到期"},
+    {"id": "r09", "customer": "C001", "turns": ["這期要繳多少"], "expect_skills": ["bill"], "expect_contains": ["幣倍卡", "DAWHO 卡", "NT$18,450"], "source": "持兩張卡：列出全部"},
+    {"id": "r10", "customer": "C001", "turns": ["幣陪卡的貴兵室"], "expect_skills": ["benefit"], "expect_contains": ["貴賓室", "4 次"], "source": "錯字容錯"},
 ]
 for _t in TESTS:
     _t.setdefault("channel", "cust")

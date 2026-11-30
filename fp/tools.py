@@ -4,6 +4,8 @@
 情境（Skill）只能組合這裡註冊、且在後台啟用並授權給該 Agent 的工具。
 呼叫一律經過 call()：檢查權限、執行、把資料存取寫進執行軌跡。
 """
+import re
+
 from . import graph, knowledge, expr, reco
 
 REGISTRY = {}
@@ -100,7 +102,12 @@ def get_cards(ctx):
 @tool("get_statement")
 def get_statement(ctx):
     b = ctx.bank.statement(ctx.cid)
-    ctx.access("帳務 T24", "本期帳單", f"{_nm(ctx, b['card'])} {expr.fmt_nt(b['amount'])}・{expr.fmt_md(b['due'])} 截止・自動扣繳{'已設定' if b['autopay'] else '未設定'}")
+    held = [k["id"] for k in ctx.bank.cards(ctx.cid)]
+    names = [_nm(ctx, i) for i in held] or [_nm(ctx, b["card"])]
+    # 同一位持卡人的各張卡合併一份帳單：持兩張以上時要講清楚是合併的金額，不能只講一張卡（審查 R1）
+    b["cards"], b["n_cards"] = held, len(names)
+    b["label"] = ("您的" + "、".join(names) + "合併帳單") if len(names) > 1 else names[0]
+    ctx.access("帳務 T24", "本期帳單", f"{'、'.join(names)} {expr.fmt_nt(b['amount'])}・{expr.fmt_md(b['due'])} 截止・自動扣繳{'已設定' if b['autopay'] else '未設定'}")
     return b
 
 
@@ -268,14 +275,45 @@ def compare_overseas(ctx):
     return out
 
 
+TARGET_LIMIT = re.compile(r"(調高|調整|提高|拉高|調|提升|增加|升)[^，。,？?]{0,6}(到|至|成|為)")
+
+
+CATEGORY_RATE = {"網購": "online"}  # 消費類別用商品資料庫的哪一個回饋欄位；沒列的用國內一般回饋
+
+
+@tool("compare_domestic")
+def compare_domestic(ctx):
+    """國內通路（網購、外送、餐飲…）刷哪張：比較持有卡的一般回饋（含等級加碼）。通路加碼活動不在這裡算，回覆會註明依官網公告。"""
+    cat = ctx.category or "國內消費"
+    field = CATEGORY_RATE.get(cat, "domestic")
+    cards = ctx.bank.cards(ctx.cid)
+    ctx.access("發卡系統", "客戶持卡", "、".join(_nm(ctx, k["id"]) for k in cards))
+    rows = []
+    for k in cards:
+        p = ctx.cfg["products"][k["id"]]
+        base = p.get(field, p.get("domestic", 0))
+        add, tier, cap = _tier_add(ctx, k["id"])
+        rows.append({"id": k["id"], "rate": round(base + add, 2), "base": base, "tier": tier if add else "", "cap": cap})
+    rows.sort(key=lambda r: -r["rate"])
+    cat_name = cat + ("消費" if not cat.endswith("消費") else "")
+    ctx.access("商品資料庫", f"{cat_name}一般回饋", "、".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows))
+    ctx.session["best_card"] = rows[0]["id"]
+    return {"cat_name": cat_name, "n_cards": len(rows), "best": rows[0], "second": rows[1] if len(rows) > 1 else None,
+            "calc": f"{cat_name}：" + " ＞ ".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows)}
+
+
 @tool("check_limit")
 def check_limit(ctx):
     cards = ctx.bank.cards(ctx.cid)
     cid = ctx.session.get("best_card")
     card = next((k for k in cards if k["id"] == cid), cards[0])
-    ctx.access("帳務 T24", "可用額度", f"{_nm(ctx, card['id'])} 約 {expr.fmt_nt(card['avail'])}")
-    amount = ctx.amount
-    out = {"card": card["id"], "avail": card["avail"], "amount": amount, "enough": None, "gap": 0, "alt": None, "last_trip": 0, "calc": ""}
+    ctx.access("帳務 T24", "可用額度", f"{_nm(ctx, card['id'])} 約 {expr.fmt_nt(card['avail'])}・信用額度 {expr.fmt_nt(card['limit'])}")
+    amount, target = ctx.amount, None
+    if amount and TARGET_LIMIT.search(ctx.text or ""):  # 「額度調高到 10 萬」：10 萬是想要的額度，不是要刷的金額（審查 R1）
+        amount, target = None, ctx.amount
+    out = {"card": card["id"], "avail": card["avail"], "limit": card["limit"], "amount": amount, "target": target, "enough": None, "gap": 0, "alt": None, "last_trip": 0, "calc": ""}
+    if target:
+        out["calc"] = f"想要的額度 {expr.fmt_nt(target)} vs 目前信用額度 {expr.fmt_nt(card['limit'])}"
     if amount:
         out["enough"] = amount <= card["avail"]
         out["gap"] = max(0, amount - card["avail"])

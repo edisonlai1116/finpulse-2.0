@@ -360,3 +360,45 @@ class AirportPickupTest(unittest.TestCase):
         t, _, r = self.ask("C001", "機場貴賓室怎麼用？")
         self.assertIn("機場貴賓室", t)
         self.assertEqual(r["trace"]["route"]["skills"][0]["id"], "benefit")
+
+
+class CommonQuestionsTest(unittest.TestCase):
+    """審查 R1：範圍外不推卡、國內通路不當成海外、目標額度不是消費金額、錯字容錯不誤改。"""
+    @classmethod
+    def setUpClass(cls):
+        cls.s = server.make_store(":memory:", reset=True)
+        cls.cfg = cls.s.snapshot()
+
+    def ask(self, cid, q):
+        r = runtime.turn(self.s, cid, q, cfg=self.cfg, log=False)
+        return runtime.reply_text(r), r
+
+    def test_out_of_scope_has_no_offer(self):
+        for q in ("推薦我股票", "有什麼基金推薦嗎", "ETF 要買哪支"):
+            t, r = self.ask("C001", q)
+            self.assertEqual([s["id"] for s in r["trace"]["route"]["skills"]], ["invest_redirect"], q)
+            self.assertFalse(r.get("proactive"), q)
+            self.assertNotIn("DAWHO", t, q)
+
+    def test_typo_fix_is_conservative(self):
+        from fp import semantic
+        self.assertEqual(semantic.correct(self.cfg, "幣陪卡的貴兵室")[0], "幣倍卡的貴賓室")
+        for q in ("保倍卡機場貴賓室", "這張卡有貴賓室嗎", "這期要繳多少", "上個月外送花多少"):
+            self.assertEqual(semantic.correct(self.cfg, q), (q, []), q)
+        _, r = self.ask("C001", "幣陪卡的貴兵室")
+        self.assertEqual(r["trace"]["understand"]["fixed"][0], {"said": "幣陪卡", "as": "幣倍卡"})
+
+    def test_domestic_vs_overseas(self):
+        _, r = self.ask("C001", "蝦皮買東西刷哪張")
+        self.assertEqual(r["trace"]["route"]["skills"][0]["id"], "domestic")
+        _, r = self.ask("C001", "去東京刷哪張")
+        self.assertEqual(r["trace"]["route"]["skills"][0]["id"], "overseas")
+
+    def test_target_limit_and_pay_help(self):
+        t, _ = self.ask("C002", "額度可以調高到10萬嗎")
+        self.assertIn("NT$100,000", t)
+        self.assertNotIn("還差", t)
+        t, _ = self.ask("C001", "大概刷 5 萬額度夠嗎")
+        self.assertIn("還差", t)  # 一般說法照舊當成消費金額
+        t, r = self.ask("C001", "卡費繳不出來怎麼辦")
+        self.assertEqual([s["id"] for s in r["trace"]["route"]["skills"]], ["pay_help"])

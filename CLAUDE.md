@@ -71,8 +71,7 @@
 
 ```
 python -m unittest discover -s tests
-rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault   # 知識庫資料夾用副本：端對端測試核准的草稿會寫回資料夾，不要寫進版本庫
-FP_VAULT=/tmp/fp_vault rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault   # 端對端測試會核准 AI 草稿筆記並寫進知識庫資料夾：一定要用複本，不要寫進版本庫的 knowledge/
+rm -f /tmp/fp_e2e.db* && rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault   # 舊資料庫的帳號密碼不會被 --reset 清掉，先刪檔；知識庫資料夾用副本：端對端測試核准的草稿會寫回資料夾，不要寫進版本庫
 FP_VAULT=/tmp/fp_vault FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
