@@ -30,6 +30,57 @@ def embed(text):
     return v
 
 
+def plan_reply(body, mode):
+    """假的工具呼叫：依問題的字眼決定查哪些工具（第一輪一次全部送出），拿到結果後照抄「查到」的重點回答。
+    good＝正常；bad＝回答偷加一個數字（要被擋下）；rogue＝另外想直接呼叫寫入類工具 set_ebill（要被拒絕）；notool＝不查資料直接回答；
+    slow＝每次等 1.5 秒；flood＝一次送 40 個呼叫。"""
+    msgs = body["messages"]
+    q = next(m["content"] for m in msgs if m["role"] == "user")
+    names = {t["function"]["name"] for t in body["tools"]}
+    done = [m for m in msgs if m["role"] == "tool"]
+
+    def msg(content=None, calls=None):
+        m = {"role": "assistant", "content": content}
+        if calls:
+            m["tool_calls"] = [{"id": f"call_{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a, ensure_ascii=False)}} for i, (n, a) in enumerate(calls)]
+        return {"choices": [{"message": m, "finish_reason": "tool_calls" if calls else "stop"}], "usage": {"total_tokens": 150}}
+
+    if mode == "notool" and not done:
+        return msg("建議您用幣倍卡。")
+    if mode == "slow":
+        import time
+        time.sleep(1.5)
+    if mode == "flood" and not done:  # 一次送 40 個呼叫，還多塞沒用的參數
+        return msg(None, [("get_cards", {"why": "重複查", "x": i}) for i in range(40)])
+    if not done and body.get("tool_choice") != "none":
+        region = "KR" if re.search("首爾|韓國|釜山", q) else "JP" if re.search("東京|日本|大阪", q) else None
+        calls = []
+        if region:
+            calls.append(("compare_overseas", {"region": region, "days_from_now": 30 if "下個月" in q else 7, "why": "客戶要出國，先比較每張卡在當地的回饋"}))
+            calls.append(("list_campaigns", {"region": region, "why": "看加碼活動要不要先登錄、任務做到哪"}))
+        m = re.search(r"(\d+)\s*萬", q)
+        if m:
+            calls.append(("check_limit", {"amount": int(m.group(1)) * 10000, "why": "客戶說了預計金額，確認額度夠不夠"}))
+        if "貴賓室" in q:
+            calls.append(("benefit_status", {"kind": "lounge", "why": "客戶問到機場貴賓室"}))
+        if re.search("卡費|帳單", q):
+            calls.append(("get_statement", {"why": "客戶問帳單"}))
+        if mode == "rogue":
+            calls.append(("set_ebill", {"why": "直接幫客戶改電子帳單"}))
+        calls = [c for c in calls if c[0] in names or mode == "rogue"] or [("get_cards", {"why": "先看客戶有哪些卡"})]
+        return msg(None, calls)
+    lines = []
+    for m in done:
+        try:
+            lines += json.loads(m["content"]).get("查到", [])
+        except ValueError:
+            pass
+    ans = "幫您整理好了，照順序做：\n" + "\n".join(f"{i + 1}. {l}" for i, l in enumerate(lines[:6]))
+    if mode == "bad":
+        ans += "\n另外再加碼 9.9%。"
+    return msg(ans)
+
+
 def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=False, cannot=()):
     learn = learn or {}  # 學習建議用：{新詞: 概念代號}；沒列到的詞回 none
     seen = {"calls": 0, "auth": [], "bodies": []}
@@ -69,6 +120,8 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
                 return self._send(401, {"error": {"message": "invalid api key"}})
             if mode == "limit" and seen["calls"] > 1:  # 像匿名免費服務：第一次成功，之後要等
                 return self._send(402, {"error": {"code": "FREE_LIMIT", "message": "Free limit reached: 1 reply every 45 seconds per IP. Retry after 44s"}})
+            if body.get("tools"):  # 工具呼叫（模型規劃模式）
+                return self._send(200, plan_reply(body, mode))
             user = body["messages"][-1]["content"]
             system = body["messages"][0]["content"]
             if "語意層維護助手" in system:  # 新詞歸類

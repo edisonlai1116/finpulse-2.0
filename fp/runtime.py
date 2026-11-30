@@ -3,6 +3,7 @@
 一個對話回合固定走這幾步，每一步都留下執行軌跡：
   1 輸入護欄 → 2 語意層理解 → 3 Host 路由（選 Agent 與情境）→ 4 執行情境（經工具閘道取數）
   → 5 個人化推薦 → 6 輸出護欄 → 7 生成回覆（模型潤飾）→ 8 紀錄與指標
+接上模型而且問題複雜時，第 7 步先交給模型規劃（fp/planner.py）：模型自己決定查哪些資料，回答通過檢查才取代規則草稿。
 
 Agent、情境、規則、護欄全部來自設定庫（cfg）。這個檔案裡沒有任何「信用卡」的業務邏輯。
 """
@@ -11,7 +12,7 @@ import re
 import time
 import uuid
 
-from . import vectors, expr, guards, knowledge, llm, reco, rollout as ab_rollout, semantic, tools
+from . import vectors, expr, guards, knowledge, llm, planner, reco, rollout as ab_rollout, semantic, tools
 from .connectors import MockBank
 from .store import now
 
@@ -314,12 +315,59 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     m_gen, m_int, m_grd = (cfg["models"][routes[k]] for k in ("回覆生成", "意圖判斷", "合規檢核"))
     agent0 = plan["plan"][0][0] if plan["plan"] else None
     prompt = (agent0 or {}).get("prompt", {}).get("text", "")
-    # 有接模型時，只把一般段落交給模型潤飾語氣；備註、合規說明、推薦文案與高風險情境一律不改寫。
     live, provider_used = None, "mock"
+    # 7a 模型規劃模式：接上模型、規則模式有接住、客戶要的是先後步驟時，讓模型自己決定還要查什麼（只能用授權的查詢類工具）
+    planned = None
+    why_plan = planner.wanted(cfg, plan, q_text, getattr(ctx, "kb_miss", None) is not None) if polish and not (blocked or handoff or courtesy or fr) and risk != "高" and not plan.get("resumed") else ""
+    p_plan = llm.CONN.resolve() if why_plan else None
+    if p_plan:
+        tp = time.perf_counter()
+        mask = customer.get("name") if llm.CONN.state["mask_name"] else ""
+        rule_blocks = [dict(b) for b in out["blocks"]]
+        # 原樣保留：護欄說明（Host，例如「只能回答本人」）、合規說明、核准文案；其餘段落才由模型的回答取代
+        keep_head = [b for b in rule_blocks if b.get("agent") == "Host"]
+        keep = [b for b in rule_blocks if b not in keep_head and b["kind"] in ("note", "offer") and b["skill"] != "知識問答"]
+        replaced = "\n".join(b["text"] for b in rule_blocks if b not in keep_head and b not in keep).replace("**", "")
+        prior = [f"{x['what']}：{x['result']}" for x in ctx.accesses]
+        held = [k["id"] for k in bank.cards(cid)]
+        try:
+            planned = planner.run(p_plan, cfg, ctx, agent0, q_text, customer.get("tone", "簡潔"), mask, prior, replaced, held)
+            planner.note_result(True)
+            planned["reason"] = why_plan
+            planned["rule_reply"] = "\n".join(b["text"] for b in rule_blocks).replace("**", "")
+            denied = [x for x in planned["steps"] if x["status"] == "denied"]
+            if denied:  # 同類訊息合併成一條，不讓亂送的呼叫灌爆紀錄
+                out["guards"].append(f"模型規劃想使用「{'、'.join(dict.fromkeys(x['title'] for x in denied))}」共 {len(denied)} 次 → 不准（{denied[0].get('note', '')}）")
+            if planned.get("dropped"):
+                out["guards"].append(f"模型規劃一次送出太多查詢 → {planned['dropped']} 項沒有執行")
+            if planned["answer"]:
+                ans = planned["answer"].replace(llm.NAME_TOKEN, customer["name"])
+                cite = [{"kind": "note", "text": "來源：" + "、".join(planned["cites"]), "agent": agent0["name"], "skill": "模型規劃"}] if planned.get("cites") else []
+                out["blocks"] = keep_head + [{"kind": "p", "text": ans, "agent": agent0["name"], "skill": "模型規劃"}] + keep + cite
+                out["actions"] = [a for a in out["actions"] if a != "轉接客服"] + [a for a in planned.get("writes", []) if a not in out["actions"]]
+                live = {"source": p_plan.source, "label": p_plan.label, "model": p_plan.model, "ms": planned["ms"], "tokens": planned["tokens"],
+                        "total": 1, "accepted": 1, "rejected": [], "planned": True}
+                provider_used = p_plan.source
+                if log:
+                    llm.CONN.health = {"ok": True, "at": now(), "source": p_plan.source, "model": p_plan.model, "ms": planned["ms"], "accepted": 1, "total": 1}
+            else:
+                out["guards"].append(f"模型規劃的回答未採用（{planned['why_not']}）→ 用規則模式的回覆")
+        except llm.LLMError as e:  # 模型不支援工具呼叫、額度冷卻、逾時或連不上：照規則模式回答，服務不中斷；這一則也不再找同一個模型潤飾
+            planner.note_result(isinstance(e, llm.RateLimited))
+            planned = {"reason": why_plan, "error": str(e)[:160], "steps": [], "answer": None, "label": p_plan.label, "model": p_plan.model}
+            out["guards"].append(f"模型規劃無法使用（{str(e)[:60]}）→ 用規則模式的回覆")
+            if log and not isinstance(e, llm.RateLimited):
+                llm.CONN.health = {"ok": False, "at": now(), "source": p_plan.source, "model": p_plan.model, "error": str(e)[:160]}
+        trace["planner"] = {k: planned.get(k) for k in ("reason", "steps", "why_not", "error", "ms", "tokens", "rounds", "label", "model", "rule_reply", "tools", "reused", "dropped")}
+        trace["planner"]["used"] = bool(planned.get("answer"))
+        span("planner.plan", "llm", tp, provider=p_plan.source, steps=len(planned.get("steps") or []), used=bool(planned.get("answer")))
+    # 有接模型時，只把一般段落交給模型潤飾語氣；備註、合規說明、推薦文案與高風險情境一律不改寫。
     kb = getattr(ctx, "kb", None)
     kb_i = next((i for i, b in enumerate(out["blocks"]) if kb and b["skill"] == "知識問答" and b["kind"] == "p"), None)
     approved = {cfg["skills"][k]["name"] for k in ("reco",) if k in cfg.get("skills", {})}  # 推薦文案是核准過的內容，不改寫（舊資料庫的情境沒有 offer 標記時也擋得住）
     idx = [i for i, b in enumerate(out["blocks"]) if b["kind"] in ("p", "followup") and i != kb_i and "\n" not in b["text"] and b["skill"] not in approved]
+    if planned and (planned.get("answer") or planned.get("error") or p_plan.source == "free"):  # 模型規劃的回答已經是模型寫的；模型剛失敗就不再等它；免費額度少，規劃過就不再潤飾
+        idx, kb_i = [], None
     if polish and (idx or kb_i is not None) and not blocked and not handoff and risk != "高":
         p = llm.CONN.resolve()
         if p:

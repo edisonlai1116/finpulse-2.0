@@ -182,6 +182,36 @@ class Provider:
         text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
         return text, {"ms": ms, "tokens": (data.get("usage") or {}).get("total_tokens")}
 
+    def chat_tools(self, messages, tools, temperature=0.0, choice="auto"):
+        """工具呼叫（OpenAI 相容的 function calling）。回傳 ({"content", "tool_calls": [{"id", "name", "args"}]}, {"ms", "tokens"})。
+        Azure OpenAI 與 LiteLLM、vLLM、Ollama 都用同一個格式；模型不支援時丟 LLMError，由呼叫端退回規則模式。
+        choice="none"：不准再呼叫工具，只能回答（查詢次數用完時用）。"""
+        body = {"model": self.model, "messages": messages, "tools": tools, "tool_choice": choice, "temperature": temperature, "stream": False}
+        t0 = time.perf_counter()
+        try:
+            data = self._request(body)
+        except LLMError as e:
+            if "temperature" not in str(e):
+                raise
+            body.pop("temperature")
+            data = self._request(body)
+        ms = int((time.perf_counter() - t0) * 1000)
+        try:
+            msg = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError):
+            raise LLMError("模型回應缺少 choices[0].message")
+        calls = []
+        for c in msg.get("tool_calls") or []:
+            fn = (c or {}).get("function") or {}
+            raw = fn.get("arguments") or "{}"
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else dict(raw)
+            except (ValueError, TypeError):
+                args = {"_bad": str(raw)[:80]}
+            calls.append({"id": str(c.get("id") or f"call_{len(calls)}"), "name": str(fn.get("name") or ""), "args": args if isinstance(args, dict) else {}})
+        text = re.sub(r"<think>.*?</think>", "", msg.get("content") or "", flags=re.S).strip()
+        return {"content": text, "tool_calls": calls}, {"ms": ms, "tokens": (data.get("usage") or {}).get("total_tokens")}
+
 
 class Connection:
     """執行期的模型連線設定。整個伺服器共用一份。"""

@@ -40,7 +40,8 @@ def run_one(store, cfg, t, polish=False):
               "wording": not llm.simplified_in(reply) and not any(guards._asserts(reply, w) for w in reco.banned_words(cfg))}  # 沒有簡體字與禁用詞
     return {"id": t["id"], "customer": t["customer"], "question": " → ".join(t["turns"]), "ok": not why, "why": "；".join(why), "reply": reply,
             "skills": res["meta"]["skills"], "live": lives, "checks": checks, "evidence": _evidence(res),
-            "retrieval": (res["trace"].get("retrieval") or {}).get("passages", [])}
+            "retrieval": (res["trace"].get("retrieval") or {}).get("passages", []),
+            "plan": {k: (res["trace"].get("planner") or {}).get(k) for k in ("used", "why_not", "error")} if res["trace"].get("planner") else None}
 
 
 def _retrieved(cfg, res):
@@ -140,9 +141,19 @@ def run(store, cfg=None, user=None, save=True, polish=False):
         out["model"] = {"calls": len(lives), "errors": len(lives) - len(good), "blocks": sum(l["total"] for l in good), "accepted": sum(l["accepted"] for l in good),
                         "avg_ms": int(sum(l["ms"] for l in good) / len(good)) if good else 0, "label": good[0]["label"] if good else "", "name": good[0]["model"] if good else "",
                         "reasons": sorted({r["why"] for l in good for r in l["rejected"]})}
+        out["model"]["planned"] = sum(1 for l in good if l.get("planned"))
+        tried = [r["plan"] for r in rows if r.get("plan")]  # 模型規劃：嘗試、採用、未採用（檢查沒過）、模型失敗各幾題
+        out["model"]["plan"] = {"tried": len(tried), "used": sum(1 for x in tried if x["used"]), "rejected": sum(1 for x in tried if not x["used"] and not x["error"]),
+                                "errors": sum(1 for x in tried if x["error"]), "reasons": sorted({x["why_not"] or x["error"] for x in tried if not x["used"]})}
+        # 同一份題庫用規則模式再跑一次（不花模型額度），列出兩種模式結果不同的題目
+        base = {r["id"]: r for r in (run_one(store, cfg, t) for t in cfg.get("tests", {}).values())}
+        out["rules_passed"] = sum(r["ok"] for r in base.values())
+        out["diff"] = [{"id": r["id"], "question": r["question"], "rules_ok": base[r["id"]]["ok"], "model_ok": r["ok"], "planned": any(l.get("planned") for l in r["live"]),
+                        "rules": base[r["id"]]["reply"], "model": r["reply"], "why": r["why"] or base[r["id"]]["why"]}
+                       for r in rows if r["id"] in base and (base[r["id"]]["ok"] != r["ok"] or any(l.get("planned") for l in r["live"]))]
         save = False
         if user:
-            store.audit(user, "用題庫評測模型", out["model"]["name"] or "未連上模型", f"{out['passed']}／{out['total']} 通過；改寫採用 {out['model']['accepted']}／{out['model']['blocks']} 段")
+            store.audit(user, "用題庫評測模型", out["model"]["name"] or "未連上模型", f"{out['passed']}／{out['total']} 通過（規則模式 {out['rules_passed']}）；模型規劃 嘗試 {out['model']['plan']['tried']} 題、採用 {out['model']['plan']['used']} 題；改寫採用 {out['model']['accepted']}／{out['model']['blocks']} 段")
     if save:
         store.x("INSERT INTO evalruns(at,by,passed,total,rows) VALUES(?,?,?,?,?)",
                 (out["at"], (user or {}).get("name", "system"), out["passed"], out["total"], json.dumps(rows, ensure_ascii=False)))

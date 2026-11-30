@@ -378,7 +378,7 @@ async def main():
         import fake_llm
         fake, seen = fake_llm.make()
         await open_("models")
-        assert "規則草稿" in await pg.inner_text("#main")
+        assert "規則草稿" in await pg.inner_text("#main") and "模型規劃模式" in await pg.inner_text("#main")
         await shot("models_rules")
         await pg.fill("#lm_lurl", f"http://127.0.0.1:{fake.server_address[1]}/v1")
         await pg.click("button:has-text('儲存連線設定')")
@@ -395,6 +395,14 @@ async def main():
         t = await ask("這期卡費多少？")
         assert "喔。" in t and "實際呼叫" in await pg.inner_text(".tr"), t
         await shot("front_live_model")
+        await pg.evaluate("S.cust='C001';S.msgs=[];S.sid=null;A.view('front')")
+        await settle()
+        t = await ask("下個月去東京，用哪張卡比較好、要先做什麼？")  # 複雜問題 → 模型規劃：自己決定查哪些資料，每一步寫下為什麼
+        tr = await pg.inner_text(".tr")
+        assert "模型規劃" in tr and "為什麼" in tr and "回答通過檢查" in tr and "比較海外回饋" in tr, tr[:600]
+        assert "幫您整理好了" in t, t
+        await pg.click(".tr details.rr summary")
+        await shot("front_planner")
         fake.shutdown()
 
         await open_("evals")

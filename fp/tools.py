@@ -51,6 +51,12 @@ def expr_add_days(d, n):
 
 def call(ctx, agent, tool_id, args=None):
     """工具閘道：每次呼叫都檢查「工具啟用、Agent 已授權、通路允許」。"""
+    check(ctx, agent, tool_id)
+    return REGISTRY[tool_id](ctx, **(args or {}))
+
+
+def check(ctx, agent, tool_id):
+    """只做閘道檢查、不執行；不通過丟 ToolDenied。"""
     meta = ctx.cfg.get("tools", {}).get(tool_id)
     if not meta or tool_id not in REGISTRY:
         raise ToolDenied(f"工具 {tool_id} 不存在")
@@ -60,7 +66,6 @@ def call(ctx, agent, tool_id, args=None):
         raise ToolDenied(f"{agent['name']} 未被授權使用工具「{meta['title']}」")
     if meta.get("channels") and ctx.channel not in meta["channels"]:
         raise ToolDenied(f"工具「{meta['title']}」不開放給此通路")
-    return REGISTRY[tool_id](ctx, **(args or {}))
 
 
 def _nm(ctx, pid):

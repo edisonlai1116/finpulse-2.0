@@ -151,19 +151,27 @@ function traceHtml(t) {
   const st = (n, title, m, b, hi) => `<div class="stp${hi ? ' hi' : ''}"><div class="sh"><i>${n}</i>${title}${m ? `<span class="md">${m}</span>` : ''}</div><div class="sb">${b}</div></div>`;
   const hits = (t.understand.hits.map(h => `<div class="kv2"><span class="tag m">「${esc(h.said)}」</span>→<span class="tag g">${esc(h.name)}</span><span class="mut">${h.kind}</span></div>`).join('') + (t.understand.amount ? `<div class="kv2"><span class="tag m">金額</span>→<span class="tag g">${nt(t.understand.amount)}</span></div>` : '')) || '<span class="mut">沒有對到任何概念</span>';
   const sk = t.route.skills.map(s => `<span class="tag n">${esc(s.name)}</span>${riskTag(s.risk)}`).join(' ') || (t.route.unavailable.length ? `<span class="tag bad">情境未開放：${t.route.unavailable.join('、')}</span>` : t.route.courtesy ? '<span class="tag m">寒暄，不需要情境</span>' : '<span class="tag bad">未命中任何情境</span>');
-  const u = t.usage;
-  return st(1, '聽懂問題｜語意層', u.models['意圖判斷'], (t.understand.carried ? `<div class="kv2"><span class="tag m">${esc(t.understand.carried)}</span><span class="mut">實際查詢：${esc(t.understand.asked_as)}</span></div>` : '') + hits + (t.unknown && t.unknown.length ? `<div class="kv2"><span class="tag bad">對不到：${esc(t.unknown.join('、'))}</span><button class="b l s" onclick="A.open('sem')">到語意層歸入 ›</button></div>` : ''), t.unknown && t.unknown.length)
-    + st(2, 'Host 路由｜選 Agent 與情境', '', `<div class="kv2">${t.route.agents.map(a => `<span class="tag p">${esc(a)}</span>`).join('')}${sk}${t.route.resumed ? '<span class="tag m">接續上一題的追問</span>' : ''}</div>${t.route.kb_reason ? `<div class="mut">${esc(t.route.kb_reason)}</div>` : ''}` + (t.understand.travel_date ? `<div class="mut">時間解析：出發日 ${mdd(t.understand.travel_date)}</div>` : ''))
-    + st(3, '工具取得資料', '經工具閘道・唯讀・' + t.accesses.length + ' 次', t.accesses.map(a => `<div class="kv"><b class="navy">${esc(a.what)}</b><span class="tag b">${esc(a.source)}</span><span>${esc(a.result)}</span></div>`).join('') || '<span class="mut">本情境不需查詢資料</span>')
-    + st(4, '依規則比較', '', t.calcs.map(c => `<div>• ${esc(c)}</div>`).join('') || '<span class="mut">無需比較</span>')
-    + st(5, '個人化推薦', '客戶 360 × 推薦規則', (t.reco.picked ? `<div class="kv2"><span class="tag ok">送出</span><b class="navy">${esc(t.reco.picked.offer)}</b></div><div class="mut">原因：${esc(t.reco.picked.why)}</div>${(t.rollout || []).map(g => `<div class="kv2"><span class="tag g">分批上線</span>這位客戶分在<b class="navy">${esc(g.arm)}</b><span class="mut">「${esc(g.name)}」新版給 ${g.percent}% 客戶</span></div>`).join('')}` : '<span class="mut">沒有與當下情境相關的推薦，不打擾客戶</span>') + t.reco.excluded.map(o => `<div class="kv2"><span class="tag bad">排除</span>${esc(o.offer)}<span class="mut">${esc(o.reason)}</span></div>`).join(''))
-    + st(6, '護欄', u.models['合規檢核'], t.guards.map(g => `<div class="kv2"><span class="tag p">護欄</span>${esc(g)}</div>`).join('') || '<span class="mut">未觸發護欄</span>', t.guards.length)
-    + st(7, '生成回覆', u.models['回覆生成'] + (u.prompt_version ? '・Prompt v' + u.prompt_version : ''), genHtml(u), u.live && (u.live.error || (u.live.rejected || []).length));
+  const u = t.usage, P = t.planner; let n = 0;
+  const plan = () => !P ? '' : st(++n, '模型規劃｜自己決定查什麼', esc((P.label || '') + ' ' + (P.model || '')), `<div class="mut">交給模型的原因：${esc(P.reason)}${P.reused ? `・沿用規則模式已查到的 ${P.reused} 筆資料，不重查` : ''}</div>`
+      + (!(P.steps || []).length && P.used ? '<div class="sm">已查到的資料就夠了，模型沒有再多查。</div>' : '') + (P.steps || []).map((x, i) => `<div class="pls"><div class="kv2"><b class="navy">${i + 1}. ${esc(x.title)}</b>${Object.entries(x.args || {}).map(([k, v]) => `<span class="tag">${esc(k === 'region' ? '地區' : k === 'topic' ? '主題' : k)}：${esc(v)}</span>`).join('')}${x.status === 'ok' ? '' : `<span class="tag bad">${x.status === 'denied' ? '不准' : '沒有執行'}</span>`}</div>
+        <div class="sm">為什麼：${esc(x.why || '（模型沒有說明）')}</div>${x.status === 'ok' ? (x.found || []).map(f => `<div class="sm mut">↳ ${esc(f)}</div>`).join('') : `<div class="sm" style="color:var(--bad)">${esc(x.note || '')}</div>`}</div>`).join('')
+      + (P.used ? `<div class="kv2"><span class="tag ok">回答通過檢查，已採用</span><span class="mut sm">共查 ${(P.steps || []).filter(x => x.status === 'ok').length} 次・${P.rounds} 輪・${((P.ms || 0) / 1000).toFixed(1)} 秒</span></div>`
+                : `<div class="kv2"><span class="tag bad">未採用</span><span class="sm">${esc(P.why_not || P.error || '')}</span><span class="mut sm">→ 用規則模式的回覆</span></div>`)
+      + (P.rule_reply ? `<details class="rr"><summary>${P.used ? '對照：規則模式原本會這樣回答' : '規則模式的回覆'}</summary><div class="diff">${esc(P.rule_reply)}</div></details>` : ''), !P.used);
+  return st(++n, '聽懂問題｜語意層', u.models['意圖判斷'], (t.understand.carried ? `<div class="kv2"><span class="tag m">${esc(t.understand.carried)}</span><span class="mut">實際查詢：${esc(t.understand.asked_as)}</span></div>` : '') + hits + (t.unknown && t.unknown.length ? `<div class="kv2"><span class="tag bad">對不到：${esc(t.unknown.join('、'))}</span><button class="b l s" onclick="A.open('sem')">到語意層歸入 ›</button></div>` : ''), t.unknown && t.unknown.length)
+    + st(++n, 'Host 路由｜選 Agent 與情境', '', `<div class="kv2">${t.route.agents.map(a => `<span class="tag p">${esc(a)}</span>`).join('')}${sk}${t.route.resumed ? '<span class="tag m">接續上一題的追問</span>' : ''}</div>${t.route.kb_reason ? `<div class="mut">${esc(t.route.kb_reason)}</div>` : ''}` + (t.understand.travel_date ? `<div class="mut">時間解析：出發日 ${mdd(t.understand.travel_date)}</div>` : ''))
+    + plan()
+    + st(++n, '工具取得資料', '經工具閘道・唯讀・' + t.accesses.length + ' 次', t.accesses.map(a => `<div class="kv"><b class="navy">${esc(a.what)}</b><span class="tag b">${esc(a.source)}</span><span>${esc(a.result)}</span></div>`).join('') || '<span class="mut">本情境不需查詢資料</span>')
+    + st(++n, '依規則比較', '', t.calcs.map(c => `<div>• ${esc(c)}</div>`).join('') || '<span class="mut">無需比較</span>')
+    + st(++n, '個人化推薦', '客戶 360 × 推薦規則', (t.reco.picked ? `<div class="kv2"><span class="tag ok">送出</span><b class="navy">${esc(t.reco.picked.offer)}</b></div><div class="mut">原因：${esc(t.reco.picked.why)}</div>${(t.rollout || []).map(g => `<div class="kv2"><span class="tag g">分批上線</span>這位客戶分在<b class="navy">${esc(g.arm)}</b><span class="mut">「${esc(g.name)}」新版給 ${g.percent}% 客戶</span></div>`).join('')}` : '<span class="mut">沒有與當下情境相關的推薦，不打擾客戶</span>') + t.reco.excluded.map(o => `<div class="kv2"><span class="tag bad">排除</span>${esc(o.offer)}<span class="mut">${esc(o.reason)}</span></div>`).join(''))
+    + st(++n, '護欄', u.models['合規檢核'], t.guards.map(g => `<div class="kv2"><span class="tag p">護欄</span>${esc(g)}</div>`).join('') || '<span class="mut">未觸發護欄</span>', t.guards.length)
+    + st(++n, '生成回覆', u.models['回覆生成'] + (u.prompt_version ? '・Prompt v' + u.prompt_version : ''), genHtml(u), u.live && (u.live.error || (u.live.rejected || []).length));
 }
 
 function genHtml(u) {
   const L = u.live, tags = `<div class="kv2"><span class="tag">約 ${u.tokens} tokens</span><span class="tag">約 ${(u.latency_ms / 1000).toFixed(1)} 秒</span><span class="tag">約 NT$${u.cost.toFixed(2)}</span>`;
   if (!L) return tags + `<span class="tag m">模擬值</span></div><div class="mut">目前沒有連上模型，回覆直接使用規則草稿。到管理平台「模型」頁輸入金鑰或啟動地端模型後，會自動改由模型潤飾語氣；事實仍來自工具取得的資料。</div>`;
+  if (L.planned) return `<div class="kv2"><span class="tag ok">實際呼叫</span><span class="tag p">${esc(L.label)}</span><b class="navy">${esc(L.model)}</b><span class="tag">${(L.ms / 1000).toFixed(1)} 秒</span>${L.tokens ? `<span class="tag">${L.tokens} tokens</span>` : ''}<span class="tag ok">模型規劃的回答</span></div><div class="mut">回答由模型根據它查到的資料寫成，並通過檢查：數字都在查到的資料裡、提到的卡片與活動都是查到的、無禁用詞、繁體中文。合規說明與核准文案原樣附在後面。</div>`;
   if (L.error) return tags + `<span class="tag bad">模型呼叫失敗</span></div><div class="mut">${esc(L.label)} ${esc(L.model)}：${esc(L.error)}。已自動改用規則草稿，服務不中斷。</div>`;
   return `<div class="kv2"><span class="tag ok">實際呼叫</span><span class="tag p">${esc(L.label)}</span><b class="navy">${esc(L.model)}</b><span class="tag">${(L.ms / 1000).toFixed(1)} 秒</span>${L.tokens != null ? `<span class="tag">${L.tokens} tokens</span>` : ''}<span class="tag ${L.accepted === L.total ? 'ok' : 'g'}">改寫採用 ${L.accepted}／${L.total} 段</span></div>`
     + (L.rejected || []).map(r => `<div class="kv2 sm"><span class="tag bad">第 ${r.no} 段未採用</span><span class="mut">${esc(r.why)}，保留規則草稿</span></div>`).join('')
@@ -173,6 +181,7 @@ function genHtml(u) {
 /* ============================== 後台：共用 ============================== */
 /* 導覽：日常會用到的放前面；「系統管理」那一組是給資訊、資安、法遵、稽核的，預設收合，免得業務同仁一進來看到二十幾頁。 */
 const SYS = '系統管理';
+const planCfg = () => Object.assign({enabled: true, when: 'complex', max_calls: 6, max_rounds: 4, budget_s: 15, multi: false, words: ['要先', '先做', '該怎麼', '怎麼安排', '怎麼準備', '要準備', '要做什麼', '要注意什麼', '哪些步驟', '步驟']}, byId('settings', 'planner') || {});  // 舊資料庫沒有這份設定時用預設值（與 fp/planner.py 的 DEFAULT 相同）
 /* ---- 即時看板（總覽與監控）：每幾秒問一次有沒有新對話；新的一則依序「播」出來，每則至少停幾秒讓人看懂，不整頁重畫 ---- */
 const LV = {
   HOLD: 4200, STEP: 420, top: 0, q: [], busy: false, pin: null, cur: null, timer: null, t: [], d: null, shown: 0,
@@ -521,6 +530,14 @@ const DEMOS = [
         btn: '全面上線（送主管核准）', fn: async () => { say('陳專員送出「全面上線」：變更單會附上送出時的數字'); const ch = await api('PUT', '/api/cfg/rollouts/' + it.doc.id, {body: Object.assign({}, it.doc, {status: '已全量'}), note: '示範：全面上線'}); await wait(700);
           if (ch.status !== '已生效') { say('切換身分：黃經理 → 看變更單上的數字 → 核准全面上線'); await toPage('review', 'u_mgr'); await wait(1400); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(900); }
           await show(); const c2 = $('ro_' + it.doc.id); if (c2) c2.scrollIntoView({block: 'start'}); say('全面上線完成：所有客戶都看到新版；舊文案留在版本紀錄，可以復原。'); }}; }},
+  {t: 'Agent 自己想步驟（模型規劃）', d: '林先生問「下個月去東京，用哪張卡、要先做什麼」。接上模型時，Agent 自己決定要查哪些資料、先後順序，每一步都寫下為什麼。', done: '執行軌跡多了一步「模型規劃」：模型查了哪些資料、為什麼要查。它只能用信用卡 Agent 被授權的查詢類工具；代客戶辦理仍要客戶按同意。回答要通過檢查（數字、卡片、活動都要是查到的）才採用，旁邊可以展開「規則模式原本會這樣回答」對照。',
+    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下個月去東京，用哪張卡比較好、要先做什麼？', 1800);
+      const last = [...S.msgs].reverse().find(m => m.a), P = last && last.a.trace && last.a.trace.planner;
+      if (P && P.steps && P.steps.length) document.querySelector('.tr .pls') && document.querySelector('.tr .pls').scrollIntoView({block: 'center'});
+      return {say: !P ? '目前沒有接模型，這一題由規則模式回答（按情境設定好的步驟）。接上模型後，同一題會由模型自己決定查哪些資料，執行軌跡會多一步「模型規劃」並寫出每一步的原因。'
+        : P.used ? `模型自己查了 ${P.steps.filter(x => x.status === 'ok').length} 項資料（${P.steps.map(x => x.title).join('、')}），回答通過檢查後採用。看右邊執行軌跡的「模型規劃」。`
+        : `模型規劃了，但${P.error ? '模型這次無法使用（' + P.error.slice(0, 30) + '）' : '回答沒通過檢查（' + (P.why_not || '') + '）'}，這一則用規則模式回答，服務不中斷。`,
+        btn: '看模型規劃的設定', fn: async () => { await toPage('models', 'u_data'); const c = $('plcard'); if (c) c.scrollIntoView({block: 'center'}); }}; }},
 ];
 /* ===== 分批上線（灰度發布）：新文案先給一部分客戶試用 → 看數字 → 全面上線或改回原版 ===== */
 async function rolloutPage() {
@@ -697,6 +714,7 @@ const P = {
 
   async models() {
     await need('models', 'settings');
+    const pl = planCfg();
     const mr = byId('settings', 'model_routes'), L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, can = true;
     S.boot.llm = L.active; llmChip();
     const act = L.active.source === 'rules' ? '<span class="tag g">規則草稿（尚未連上模型）</span>' : `<span class="tag ok">${esc(L.active.label)}</span> <b class="navy">${esc(L.active.model)}</b>`;
@@ -720,7 +738,7 @@ const P = {
       </div>
       ${can ? `<div class="syn"><button class="b" onclick="A.llmSave()">儲存連線設定</button><button class="b g" onclick="A.llmTest()">測試連線</button><button class="b l" onclick="A.llmEval()">用題庫評測這個模型</button></div>` : `<div class="note b">目前身分「${me().role_name}」不能修改模型連線。請切換為數據團隊。</div>`}
       ${L.can_enter_key ? '' : '<div class="note r">目前的連線方式不能輸入金鑰：請在執行伺服器的那台電腦上開啟本頁，或改用已設定存取密碼的 HTTPS 環境；也可以改用環境變數 FP_LLM_BASE_URL、FP_LLM_API_KEY、FP_LLM_MODEL。</div>'}
-      <div class="note b">金鑰只放在伺服器的記憶體；勾選「記在這台電腦」才會寫進本機檔案。金鑰不進設定庫、稽核紀錄、匯出檔，也不會回傳到畫面。模型只負責把已確認的草稿改寫得更自然：數字被改動、出現禁用詞或簡體字就不採用；高風險情境、合規說明與推薦文案不交給模型。</div></div>`;
+      <div class="note b">金鑰只放在伺服器的記憶體；勾選「記在這台電腦」才會寫進本機檔案。金鑰不進設定庫、稽核紀錄、匯出檔，也不會回傳到畫面。模型做兩件事：把已確認的草稿改寫得更自然；複雜問題由模型自己規劃要查哪些資料（下方「模型規劃模式」）。數字被改動、提到沒查到的卡片或活動、出現禁用詞或簡體字就不採用；高風險情境、合規說明與推薦文案不交給模型。</div></div>`;
     const page = await collPage({coll: 'models', title: '模型', desc: '回覆生成可接雲端、行內或地端模型，平台不綁任何一家廠商；沒有模型時仍以規則草稿正常服務',
       spec: SPECS.models.filter(f => f[0] !== 'provider'), top: () => conn + '<div class="h2" style="margin:2px 0 -4px">候選模型目錄<small>規劃與比較用，延遲與成本為估算值；實際呼叫哪個模型由上方的模型連線決定</small></div>',
       cols: [['模型', m => `<b>${esc(m.name)}</b>`], ['部署位置', m => esc(m.where)], ['適合', m => esc(m.use)], ['延遲', m => m.latency_ms + ' ms'], ['每千 tokens', m => 'NT$' + m.cost_per_1k], ['題庫得分', m => `<div class="kv2"><b>${m.score}</b><div class="bar" style="width:50px"><i style="width:${m.score}%"></i></div></div>`], ['狀態', m => esc(m.status)]]});
@@ -728,7 +746,14 @@ const P = {
       <div class="fr"><label>溫度</label><div><input type="number" class="w" step="0.1" min="0" max="1" id="rt_temp" value="${mr.temperature}" style="width:80px"> <span class="mut sm">越低越穩定，金融問答建議 0.3 以下；實際呼叫模型時會套用</span></div></div>
       <div class="syn"><button class="b" onclick="A.routeSave()">送出覆核</button></div></div>
       <div class="card dt"><div class="h2">為什麼要分工</div><div class="sm" style="line-height:1.8">意圖判斷、合規檢核量大但單純，適合輕量模型，速度快、成本低。<br>回覆生成才用大型模型；PoC 階段先接這一段。<br>每個 Agent 有自己的系統提示（在 Agent 管理頁維護，含版本）。<br>換模型或改提示後，用「用題庫評測這個模型」確認答案沒有變差再上線。</div>
-      <div class="note b">意圖判斷與合規檢核目前由語意層與護欄規則執行，畫面上這兩步的 tokens、延遲與成本是估算值。</div></div></div>`;
+      <div class="note b">意圖判斷與合規檢核目前由語意層與護欄規則執行，畫面上這兩步的 tokens、延遲與成本是估算值。</div></div>
+      <div class="card dt" id="plcard"><div class="h2">模型規劃模式<small>接上模型時，複雜問題由模型自己決定查哪些資料</small></div>
+      <div class="fr"><label>啟用</label><label class="chk"><input type="checkbox" id="pl_on" ${pl.enabled ? 'checked' : ''}> 接上模型時啟用（沒有模型時一律規則模式）</label></div>
+      <div class="fr"><label>什麼時候用</label><select class="f" id="pl_when">${[['complex', '客戶要先後步驟時（「要先做什麼」「該怎麼準備」）'], ['always', '每一題（成本與等待時間高，只建議測試時用）']].map(([k, v]) => `<option value="${k}"${pl.when === k ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
+      <div class="fr"><label>同時問好幾件事</label><label class="chk"><input type="checkbox" id="pl_multi" ${pl.multi ? 'checked' : ''}> 也交給模型（不含知識問答；會增加模型呼叫量）</label></div>
+      <div class="fr"><label>上限</label><div class="kv2">最多查 <input type="number" id="pl_max" min="1" max="10" value="${pl.max_calls}" style="width:64px"> 次・整題最多等 <input type="number" id="pl_budget" min="5" max="60" value="${pl.budget_s}" style="width:64px"> 秒 <span class="mut sm">超過就用規則模式；模型連續失敗 3 次會暫停 60 秒</span></div></div>
+      <div class="sm" style="line-height:1.8">模型只能用這個 Agent 被授權的<b>查詢類</b>工具，每一次都經過工具閘道並寫下「為什麼要查」；代客戶辦理與辦卡推薦不交給模型。回答要通過檢查（數字、卡片、活動都要是查到的，無禁用詞）才採用，否則用規則模式的回覆。</div>
+      <div class="syn"><button class="b" onclick="A.planSave()">送出覆核</button></div></div></div>`;
   },
 
   async kb() {
@@ -1427,10 +1452,13 @@ const A = {
       ${r.rows.map(x => `<div class="g"><b>${x.accepted ? '<span class="tag ok">採用</span>' : '<span class="tag bad">不採用</span> ' + esc(x.why)}</b><div class="mut sm">草稿</div><div class="diff">${esc(x.draft)}</div><div class="mut sm">模型改寫</div><div class="diff" style="background:var(--goldbg)">${esc(x.output || '（沒有輸出）')}</div></div>`).join('')}`
       : `<div class="note r">${esc(r.error)}</div><div class="mut sm">${r.model ? esc(r.label + ' ' + r.model) : ''}</div>`)); }); },
   async llmEval() { await guard(async () => { drawer(closeBtn('用題庫評測模型') + '<div class="mut">正在用目前連線的模型跑完整題庫，地端模型可能需要一兩分鐘…</div>'); const r = await api('POST', '/api/evals/run', {polish: true}), m = r.model;
-    drawer(closeBtn('用題庫評測模型｜' + esc(m.name)) + `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${r.passed}／${r.total}</b><span>題庫通過</span></div><div class="card kpi"><b>${m.blocks ? Math.round(m.accepted / m.blocks * 100) : 0}%</b><span>改寫採用率</span><i>${m.accepted}／${m.blocks} 段</i></div><div class="card kpi"><b>${(m.avg_ms / 1000).toFixed(1)}s</b><span>平均回應時間</span></div><div class="card kpi"><b style="color:${m.errors ? 'var(--bad)' : 'var(--ok)'}">${m.errors}</b><span>呼叫失敗</span><i>共 ${m.calls} 次</i></div></div>
+    drawer(closeBtn('用題庫評測模型｜' + esc(m.name)) + `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${r.passed}／${r.total}</b><span>題庫通過</span><i>規則模式 ${r.rules_passed}／${r.total}</i></div><div class="card kpi"><b>${m.blocks ? Math.round(m.accepted / m.blocks * 100) : 0}%</b><span>改寫採用率</span><i>${m.accepted}／${m.blocks} 段</i></div><div class="card kpi"><b>${(m.avg_ms / 1000).toFixed(1)}s</b><span>平均回應時間</span></div><div class="card kpi"><b style="color:${m.errors ? 'var(--bad)' : 'var(--ok)'}">${m.errors}</b><span>呼叫失敗</span><i>共 ${m.calls} 次</i></div></div>
       ${m.reasons.length ? `<div class="note">未採用的原因：${esc(m.reasons.join('、'))}</div>` : ''}
+      ${m.plan && m.plan.tried ? `<div class="note b">模型規劃：嘗試 ${m.plan.tried} 題，採用 ${m.plan.used} 題、檢查沒過 ${m.plan.rejected} 題、模型失敗 ${m.plan.errors} 題${m.plan.reasons.length ? `。沒採用的原因：${esc(m.plan.reasons.join('、'))}` : ''}（沒採用的題目用規則模式回答）</div>` : ''}
       <div class="mut sm">這次評測不會覆蓋「評測題庫」頁的基準結果。題庫檢查的是答案裡的關鍵事實；模型改寫若把關鍵用語換掉，該題會算未通過。</div>
+      ${(r.diff || []).length ? `<div class="h2" style="margin-top:6px">兩種模式的差異<small>規則模式 vs 接上模型（含模型規劃）</small></div>${r.diff.map(x => `<div class="g"><b>${x.planned ? '<span class="tag p">模型規劃</span> ' : ''}${esc(x.question)}</b><div class="kv2 sm"><span class="tag ${x.rules_ok ? 'ok' : 'bad'}">規則${x.rules_ok ? '通過' : '未通過'}</span><span class="tag ${x.model_ok ? 'ok' : 'bad'}">模型${x.model_ok ? '通過' : '未通過'}</span>${x.why ? `<span style="color:var(--bad)">${esc(x.why)}</span>` : ''}</div><div class="grid" style="grid-template-columns:1fr 1fr;gap:8px"><div class="diff">${esc(x.rules)}</div><div class="diff">${esc(x.model)}</div></div></div>`).join('')}<div class="h2" style="margin-top:6px">全部題目</div>` : ''}
       ${r.rows.map(x => `<div class="g"><b>${x.ok ? '<span class="tag ok">通過</span>' : '<span class="tag bad">未通過</span>'}　${esc(x.question)}</b>${x.why ? `<div class="sm" style="color:var(--bad)">${esc(x.why)}</div>` : ''}<div class="diff">${esc(x.reply)}</div></div>`).join('')}`); }); },
+  async planSave() { const pl = JSON.parse(JSON.stringify(planCfg())); pl.enabled = $('pl_on').checked; pl.when = $('pl_when').value; pl.max_calls = Math.max(1, Math.min(10, parseInt($('pl_max').value, 10) || 6)); pl.budget_s = Math.max(5, Math.min(60, parseInt($('pl_budget').value, 10) || 15)); pl.multi = $('pl_multi').checked; delete pl.id; await saveDoc('settings', 'planner', pl); },
   async routeSave() { const mr = JSON.parse(JSON.stringify(byId('settings', 'model_routes'))); Object.keys(mr.routes).forEach(t => mr.routes[t] = $('rt_' + t).value); mr.temperature = +$('rt_temp').value; await saveDoc('settings', 'model_routes', mr); },
   async learnRun() { await guard(async () => { toast('學習中…', 'w'); const o = await api('POST', '/api/learn/run', {}); const x = o.ran;
     toast(`✓ 學完了：新建議 ${x.new} 件、自動套用 ${x.auto} 件${x.skipped ? `、略過 ${x.skipped} 件` : ''}${x.model_errors ? '（模型呼叫失敗，已改用規則比對）' : ''}`, x.model_errors ? 'w' : ''); await renderBack(); }); },

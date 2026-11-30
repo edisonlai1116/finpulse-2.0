@@ -41,6 +41,7 @@
 - 語意檢索（`fp/vectors.py`）是加在關鍵字檢索上的選用功能：只靠向量的命中一定要經模型確認、不能蓋過已命中的情境；沒設定向量模型時行為要與原本完全相同（題庫基準不變）。
 - 模擬客戶母體（`fp/population.py`）：主檔只能由客戶編號算出（`master(n)` 用雜湊，不要改成依序取亂數），明細一定要與主檔一致；不要產生身分證字號、生日、地址、電話。改了主檔欄位或產生方式要把 `SCHEMA` 加一。分布是自行設定的示意值，畫面要標明。測試時用 `FP_POP_N=30000` 縮小人數。
 - 知識圖譜（`fp/graph.py`）是由設定導出的，不要另外存一份。用圖回答時「圖指路、筆記給內容」：條件與但書在筆記裡，只有圖上的數字就不要直接回答；圖上沒有某條關係不等於「沒有」，要交回一般檢索。`SCORER` 是接 GNN 的位置，沒有真實資料前不要在這裡訓練模型，畫面要標「示範、尚未訓練」。
+- 模型規劃模式（`fp/planner.py`）：只在接上模型、規則模式有接住、而且問題複雜時才用；只能交給模型「查詢類」工具（寫入類、核准文案類不給），參數要在 `_apply` 檢查。新增查詢工具時要在 `HINTS` 寫給模型看的說明與參數，否則模型看不到它；回答一定要經過 `vet()`，不能直接採用。
 - 核准過的文案（推薦、合規說明）不交給模型改寫：情境回覆項目標 `"kind": "offer"` 或 `note`。
 - 「示範腳本」（`web/app.js` 的 `DEMOS`）每一段都是真的操作平台，不是播放錄好的畫面。改了示範會用到的頁面、按鈕文字或種子資料，要跑 `tests/e2e_demo.py`。
 - 登入與帳號（`fp/accounts.py`）：密碼只存雜湊、工作階段代碼只存雜湊；任何 API 回應、稽核、匯出都不能出現密碼或代碼。帳號資料（users 集合）與密碼政策（settings/security）的異動走高風險變更單，不要另開後門 API 直接改。新增「只有示範才該有」的功能時呼叫 `demo_only()`；新增寫入類 API 不用自己擋稽核角色（`readonly` 角色在入口統一擋）。
@@ -69,10 +70,11 @@
 
 ```
 python -m unittest discover -s tests
-FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定
+rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault   # 知識庫資料夾用副本：端對端測試核准的草稿會寫回資料夾，不要寫進版本庫
+FP_VAULT=/tmp/fp_vault FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
-python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十二段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
+python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十三段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。端對端測試會把 AI 草稿寫進 `knowledge/`（伺服器用檔案資料庫時會同步知識庫資料夾），跑完先 `git status knowledge/`，測試產生的草稿不要提交（踩過：CI 因此失敗）。

@@ -14,7 +14,7 @@
 import html
 import json
 
-from . import accounts, guards as guard_mod
+from . import accounts, guards as guard_mod, planner
 from .store import now
 
 OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
@@ -91,6 +91,7 @@ def scenario(cfg, agent, active=None):
         "abnormal": [["高風險情境", ("、".join(high) + " → 一律轉真人，不由 Agent 處理") if high else "這個場景沒有高風險情境"],
                      ["客戶要求真人", "客戶說要找真人就轉接，不再由 AI 回答"],
                      ["代客戶辦理", "只做事先設定好的動作（例如改電子帳單）；先顯示確認文字，客戶按同意才執行，同意內容與時間留紀錄並寫入稽核"] if writes else ["代客戶辦理", "不提供：這個場景只能查詢與說明"],
+                     ["模型自己規劃步驟", "接上模型時，複雜問題由模型決定查哪些資料：只能用授權的查詢類工具、每一步寫下為什麼、回答要通過檢查（數字、卡片、活動都要是查到的）才採用，否則用規則模式"] if planner.settings(cfg).get("enabled") else ["模型自己規劃步驟", "已關閉：步驟一律由情境設定"],
                      ["不會答", "明講答不了並記成知識缺口，不硬答：" + host.get("fallback_reply", "")[:26] + "…"],
                      ["護欄命中", "禁用詞、提示注入、未核准文案當場攔下，進入回覆審核"],
                      ["停用", "把 Agent 下架（變更單，主管核准）；下架後 Host 不再派工給它"],
@@ -174,6 +175,8 @@ def evidence(store, cfg, active=None):
         "tools": len(cfg["tools"]), "tools_readonly": len([t for t in cfg["tools"].values() if not action_level(t)]),
         "tools_consent": len([t for t in cfg["tools"].values() if action_level(t) and "同意" in t.get("permission", "")]),
         "consents": _n(store, "SELECT COUNT(*) n FROM consents"),
+        "plan_on": planner.settings(cfg).get("enabled", False), "plan_tools": sorted({f["function"]["name"] for a in cfg["agents"].values() if a.get("status") == "已上架"
+                                                                                       for c in a.get("channels", []) for f in planner.specs(cfg, a, c)}),
         "disclosure": [[c["name"], bool(c.get("disclosure"))] for c in chans],
         "model": active or {"source": "rules", "label": "規則草稿", "model": ""},
         "api_clients": len([c for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True)]), "api_keys": _n(store, "SELECT COUNT(*) n FROM api_keys"),
@@ -257,7 +260,7 @@ def controls(e):
         _item(B, "安全控管｜身分", "其他系統來呼叫時要驗證身分、限制用量", "對外 API 每個用戶端一把金鑰（只存雜湊，可重新產生與撤銷）、限定可用通路、每分鐘上限與每日配額；新增用戶端要覆核", OK,
               f"啟用中的用戶端 {e['api_clients']} 個、已發金鑰 {e['api_keys']} 把；被限流擋下 {e['api_limited']} 次", "限流計數放在單一主機的記憶體；多台主機要改用共用的計數服務。正式環境建議再放到行內 API 管理平台後面（mTLS、IP 白名單）", "api"),
         _item(B, "安全控管｜應用與工作負載", "限制可呼叫的工具（最小權限）", "Agent 只能透過工具閘道取資料；沒授權的工具呼叫不到；上架前檢查情境需要的工具都已授權", OK,
-              f"工具 {e['tools']} 個，全部登記來源與權限", "", "tools"),
+              f"工具 {e['tools']} 個，全部登記來源與權限" + (f"；模型規劃模式可自己挑的只有 {len(e['plan_tools'])} 個查詢類工具，寫入類與核准文案不交給模型" if e["plan_on"] else "；模型規劃模式已關閉"), "", "tools"),
         _item(B, "安全控管｜資料", "保護敏感資料", "輸入個資遮蔽、工具唯讀、輪廓只取級距、對客內容只引用有來源的已發布筆記", OK if e["pii"] else PART,
               f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}", "資料庫加密、欄位級遮罩、保存期限要依行內規範在導入時設定", "guardrails"),
         _item(B, "安全控管｜行為控制", "可限制、可阻斷", "護欄在輸入、推薦、輸出各一道；高風險情境直接轉真人；個別 Agent 與工具可停用", OK,

@@ -45,6 +45,10 @@ SETTINGS = [
         "提到優惠或回饋時，要帶出條件、上限或期限，不能只講最高的數字",
         "資料沒有的事要說不確定或轉客服，不可以自己編",
         "使用臺灣的繁體中文與用語，語氣有禮貌"]},
+    # 模型規劃模式：接上模型時，客戶要「先後步驟」的問題由模型自己決定還要查哪些資料；when＝complex 或 always；max_calls 最多查幾次；
+    # budget_s 整題時間上限（秒）；multi＝同時問兩件以上（不含知識問答）也交給模型（預設關：成本與延遲）
+    {"id": "planner", "enabled": True, "when": "complex", "max_calls": 6, "max_rounds": 4, "budget_s": 15, "multi": False,
+     "words": ["要先", "先做", "該怎麼", "怎麼安排", "怎麼準備", "要準備", "要做什麼", "要注意什麼", "哪些步驟", "步驟"]},
     {"id": "learning", "enabled": True, "auto_apply": True, "auto_min_count": 3, "min_count": 2, "review_cap": 10, "every_n": 20},
 ]
 
@@ -567,6 +571,8 @@ TESTS = [
     {"id": "t12", "customer": "C003", "turns": ["這筆不是我刷的"], "expect_skills": ["dispute"], "expect_contains": ["專員"]},
     {"id": "t13", "customer": "C003", "turns": ["卡片掉了怎麼辦？"], "expect_skills": ["lost"], "expect_contains": ["身分驗證"]},
     {"id": "t14", "customer": "C003", "turns": ["年費可以減免嗎？"], "expect_skills": ["fee"], "expect_contains": ["年費"], "expect_not": ["小額信貸"]},
+    # 複雜問題（接上模型時會交給模型規劃）：規則模式與模型規劃都要答出哪張卡、任務還沒完成、活動期限
+    {"id": "t15", "customer": "C001", "turns": ["下個月去東京，用哪張卡比較好、要先做什麼？"], "expect_skills": ["overseas"], "expect_contains": ["幣倍卡", "任務", "12/31"], "expect_not": ["一定核准"]},
 ]
 TESTS += [
     {"id": "k01", "customer": "C002", "turns": ["幣倍卡精選通路有哪些？"], "expect_skills": ["kb"], "expect_contains": ["Agoda", "Amazon"], "source": "知識庫"},

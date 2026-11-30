@@ -99,6 +99,12 @@ def validate(cfg, coll, body):
             bad = accounts.check_policy(body)
             if bad:
                 raise Invalid(bad)
+        elif coll == "settings" and body["id"] == "planner":
+            if body.get("when", "complex") not in ("complex", "always"):
+                raise Invalid("模型規劃的使用時機只能是「複雜問題」或「每一題」")
+            for k, lo, hi, label in (("max_calls", 1, 10, "最多查幾次"), ("max_rounds", 1, 6, "最多幾輪"), ("budget_s", 5, 60, "整題時間上限")):
+                if not isinstance(body.get(k, lo), int) or not lo <= body.get(k, lo) <= hi:
+                    raise Invalid(f"「{label}」要是 {lo} 到 {hi} 的整數")
         elif coll == "settings" and body["id"] == "poc":
             bad = report.check_targets(body)
             if bad:
