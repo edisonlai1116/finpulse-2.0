@@ -429,7 +429,7 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chat_rat
         k = min(len(people), max_chats, max(need, round(len(people) * chat_rate)))
         off = rnd.randrange(len(pool))
         for j, cid in enumerate(rnd.sample(people, k)):
-            res = runtime.turn(store, cid, pool[(j + off) % len(pool)], channel="cust", simulated=True)
+            res = runtime.turn(store, cid, pool[(j + off) % len(pool)], channel="cust", simulated=True, review=False)
             chats += 1
             if j % 4 == 0:  # 約四分之一的人按讚或倒讚：答不出或轉真人的多半倒讚，答得出的少數也會不滿意
                 down = not res["meta"]["ok"] or (j // 4) % 8 == 3

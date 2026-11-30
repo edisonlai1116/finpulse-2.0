@@ -113,7 +113,7 @@ def focus(store, cfg, conv_id):
     exits = [OUTCOME[out][1]] + (["review"] if c["review_status"] == "待審" else [])
     return {"id": c["id"], "at": c["at"], "channel": chan, "customer": c["customer_id"], "text": c["text"], "agent": c["agents"] or "Host",
             "out": out, "tone": tone, "verdict": {"已回覆": "通過", "導流": "導流", "加註": "加註後通過", "轉真人": "轉真人", "攔下": "攔下", "答不出": "答不出"}[out],
-            "used": used, "exits": exits, "latency_ms": c["latency_ms"], "steps": steps, "sim": c["simulated"]}
+            "used": used, "exits": exits, "latency_ms": c["latency_ms"], "usage_kind": c["usage_kind"], "steps": steps, "sim": c["simulated"]}
 
 
 def _flat(v, pre=""):

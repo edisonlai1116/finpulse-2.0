@@ -45,7 +45,8 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(P["steps"][0]["args"]["region"], "日本")
         blocks = r["reply"]["blocks"]
         self.assertEqual(blocks[0]["skill"], "模型規劃")
-        self.assertIn("指定任務", r["reply"]["proactive"]["text"])                # 核准過的推薦文案原樣送出，不交給模型
+        self.assertIsNone(r["reply"]["proactive"])                               # 回答已經講到同一個活動：推薦不再重複一次
+        self.assertTrue(any("不再重複提醒" in e["reason"] for e in r["trace"]["reco"]["excluded"]))
         self.assertIn("幫我改成電子帳單", r["reply"]["actions"])                  # 查到可以代辦的任務 → 帶出按鈕（仍要客戶同意）
         self.assertTrue(P["rule_reply"])                                         # 留著規則模式的回覆給人對照
         self.assertTrue(r["trace"]["usage"]["live"]["planned"])

@@ -257,7 +257,7 @@ const LV = {
     const vd = $('lvVd'); vd.setAttribute('class', 'vd'); vd.querySelector('text').textContent = '…';
     const talk = $('lvTalk'); talk.innerHTML = ''; $('lvTalkN').textContent = `#${f.id}・${f.steps.length} 步`;
     const lg = (LV.d && LV.d.lat_goal) || 5000;
-    $('lvLat').innerHTML = `<span>回覆時間</span><div><i class="${f.latency_ms > lg ? 'w' : ''}" style="width:${Math.min(100, f.latency_ms / lg * 100)}%"></i></div><b>${f.latency_ms < 1000 ? f.latency_ms + ' 毫秒' : (f.latency_ms / 1000).toFixed(1) + ' 秒'}</b><span class="mut">門檻 ${lg / 1000} 秒</span>`;
+    $('lvLat').innerHTML = `<span>回覆時間</span><div><i class="${f.latency_ms > lg ? 'w' : ''}" style="width:${Math.min(100, f.latency_ms / lg * 100)}%"></i></div><b>${f.latency_ms < 1000 ? f.latency_ms + ' 毫秒' : (f.latency_ms / 1000).toFixed(1) + ' 秒'}</b><span class="mut">${f.usage_kind === 'model' ? '門檻 ' + lg / 1000 + ' 秒' : f.usage_kind === 'rule' ? '未使用模型（規則草稿）' : '舊版估算值'}</span>`;
     const gap = anim ? LV.STEP : 0;
     const lit = (id, txt, cls) => { const n = $('nd_' + id); if (n) n.classList.add('on'); if (cls) n && n.classList.add(cls); const st = $('st_' + id); if (st && txt) st.textContent = txt; const e = $('eg_' + id); if (e) { e.classList.add('on'); cls && e.classList.add(cls); } };
     const srcAt = gap * 1.5, agAt = gap * 3, gvAt = gap * (f.steps.length - 1), exAt = gvAt + gap;
@@ -501,7 +501,7 @@ const DEMOS = [
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(900); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(900); } }
       else say('外匯 Agent 已經上架，直接到前台問');
       await ask(); }},
-  {t: '接模型', d: '打開模型連線：看目前用哪個模型，可填公司 LiteLLM 的網址與金鑰。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。回覆下方的執行軌跡第 7 步會顯示模型實際改寫了什麼。',
+  {t: '接模型', d: '打開模型連線：看目前用哪個模型，可填公司 LiteLLM 的網址與金鑰。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。接上模型後，執行軌跡第 7 步會顯示模型實際改寫了什麼；沒接時標「未使用模型」，用量是 0。',
     run: async () => { await toFront('C002'); await askQ('這期卡費多少？', 1200); await A.llmQuick(); }},
   {t: '治理與監控', d: '王先生說「這筆不是我刷的」→ 高風險，轉真人。再看回覆審核。', done: '高風險問題不讓 AI 自己答，直接轉真人，並進入回覆審核清單。',
     run: async () => { say('切換到客戶：王先生'); await toFront('C003'); await askQ('這筆不是我刷的');
@@ -536,7 +536,12 @@ const DEMOS = [
           if (ch.status !== '已生效') { say('切換身分：黃經理 → 看變更單上的數字 → 核准全面上線'); await toPage('review', 'u_mgr'); await wait(1400); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(900); }
           await show(); const c2 = $('ro_' + it.doc.id); if (c2) c2.scrollIntoView({block: 'start'}); say('全面上線完成：所有客戶都看到新版；舊文案留在版本紀錄，可以復原。'); }}; }},
   {t: 'Agent 自己想步驟（模型規劃）', d: '林先生問「下個月去東京，用哪張卡、要先做什麼」。接上模型時，Agent 自己決定要查哪些資料、先後順序，每一步都寫下為什麼。', done: '執行軌跡多了一步「模型規劃」：模型查了哪些資料、為什麼要查。它只能用信用卡 Agent 被授權的查詢類工具；代客戶辦理仍要客戶按同意。回答要通過檢查（數字、卡片、活動都要是查到的）才採用，旁邊可以展開「規則模式原本會這樣回答」對照。',
-    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下個月去東京，用哪張卡比較好、要先做什麼？', 1800);
+    run: async () => { await asUser('u_pm'); await need('campaigns'); const k1 = byId('campaigns', 'K1');
+      if (k1 && k1.end === '2026-12-05') { // 第 4 段把活動截止日改成 12/5：照規矩用變更單復原，畫面上的推薦與回答才不會互相矛盾
+        const vs = (await api('GET', '/api/versions/campaigns/K1')).versions.filter(v => v.body && v.body.end !== '2026-12-05'), v = vs.sort((a, b) => b.version - a.version)[0];
+        if (v) { say('先把第 4 段改過的活動截止日復原（送變更單 → 黃經理核准）'); const ch = await api('POST', '/api/rollback', {coll: 'campaigns', id: 'K1', version: v.version});
+          if (ch.status !== '已生效') { await asUser('u_mgr'); await api('POST', `/api/changes/${ch.id}/approve`, {}); } await wait(800); } }
+      say('切換到客戶：林先生'); await toFront('C001'); await askQ('下個月去東京，用哪張卡比較好、要先做什麼？', 1800);
       const last = [...S.msgs].reverse().find(m => m.a), P = last && last.a.trace && last.a.trace.planner;
       if (P && P.steps && P.steps.length) document.querySelector('.tr .pls') && document.querySelector('.tr .pls').scrollIntoView({block: 'center'});
       const steps = last ? [...last.a.reply.blocks.map(b => b.text).join(' ').matchAll(/\*\*(出發前|到當地)｜([^*]+)\*\*/g)].map(m => m[2]) : [];
@@ -573,7 +578,7 @@ async function rolloutPage() {
       ${diff}${body}
       ${r.stopped ? `<div class="note r">系統自動改回原版：${esc(r.stopped)}</div>` : ''}
       ${it.pending ? `<div class="note b">已送出「${esc(it.pending.title)}」（#${it.pending.id}），等主管在「覆核與版本」核准。</div>` : ''}
-      ${on && canEdit && !it.pending ? `<div class="syn">${next.map(p => `<button class="b l" onclick="A.roSet('${r.id}',{percent:${p}})">擴大到 ${p}%</button>`).join('')}<button class="b ok" onclick="A.roSet('${r.id}',{status:'已全量'})">全面上線</button><button class="b bad" onclick="A.roSet('${r.id}',{status:'已退回'})">改回原版（立即生效）</button>${demoMode() ? `<button class="b l" onclick="A.roSim('${r.id}')">模擬 3,000 位客戶來訪</button>` : ''}</div>` : ''}
+      ${on && canEdit && !it.pending ? `<div class="syn">${next.map(p => `<button class="b l" onclick="A.roSet('${r.id}',{percent:${p}})">擴大到 ${p}%</button>`).join('')}<button class="b ok" onclick="A.roSet('${r.id}',{status:'已全量'})">全面上線</button><button class="b bad" onclick="A.roSet('${r.id}',{status:'已退回'})">改回原版（立即生效）</button>${demoMode() ? `<button class="b l" onclick="A.roSim('${r.id}')">模擬 5,000 位客戶來訪</button>` : ''}</div>` : ''}
       ${on && !canEdit ? `<div class="mut sm">由信用卡部 PM 或數據團隊擴大比例、全面上線或改回原版。</div>` : ''}</div>`; };
   const form = canEdit ? `<div class="card dt"><div class="h2">開一則新的試用<small>新文案要主管核准；改回原版不用等</small></div>
     <div class="fr"><label>對象</label><div><select class="f" id="ro_tgt" onchange="S.tab.gtgt=this.value;guard(renderBack)">${tgtOpts.map(([c, x]) => `<option value="${c}/${x.id}"${x === cur ? ' selected' : ''}${busy.has(c + '/' + x.id) ? ' disabled' : ''}>${c === 'offers' ? '推薦' : '主動提醒'}：${esc(x.name)}${busy.has(c + '/' + x.id) ? '（試用中或等核准）' : ''}</option>`).join('')}</select></div></div>
@@ -1066,7 +1071,7 @@ const P = {
     const id = S.sel.replies && items.find(i => i.id === S.sel.replies) ? S.sel.replies : (items.find(i => i.review_status === '待審') || items[0] || {}).id;
     const c = id ? await api('GET', '/api/conversations/' + id) : null;
     return head('回覆審核', '護欄觸發、未命中、有對不到的詞、高風險、客戶按不滿意，以及隨機抽檢的對話，都會進到這裡由人審核')
-      + (items.length ? `<div class="two w"><div class="card"><table><tr><th>#</th><th>客戶</th><th>問題</th><th>進審原因</th><th>結果</th></tr>${items.map(i => `<tr class="c${i.id === id ? ' sel' : ''}" onclick="A.sel('replies',${i.id})"><td>${i.id}</td><td>${esc(i.customer)}</td><td>${esc(i.text)}</td><td class="mut sm">${esc(i.review_reason)}</td><td>${stTag(i.review_status)}</td></tr>`).join('')}</table></div>
+      + (items.length ? `<div class="two w"><div class="card"><table><tr><th>#</th><th>客戶</th><th>問題</th><th>進審原因</th><th>結果</th></tr>${items.map(i => `<tr class="c${i.id === id ? ' sel' : ''}" onclick="A.sel('replies',${i.id})"><td>${i.id}</td><td>${esc(i.customer)}${i.simulated ? ' <span class="tag m">模擬</span>' : ''}</td><td>${esc(i.text)}</td><td class="mut sm">${esc(i.review_reason)}</td><td>${stTag(i.review_status)}</td></tr>`).join('')}</table></div>
       <div class="card dt"><div class="h2">對話 #${c.id}<small>${esc(c.customer)}・${c.channel === 'staff' ? '行員助理' : '客戶 App'}・${c.at.slice(5, 16)}</small><span class="r"><button class="b l s" onclick="A.convo(${c.id})">完整追蹤</button></span></div>
         <div class="m u" style="max-width:100%;align-self:stretch">${esc(c.text)}</div>
         <div class="m a" style="max-width:100%">${blocksHtml(c.reply.blocks)}${c.reply.proactive ? `<p class="nt">主動提醒：${esc(c.reply.proactive.text)}</p>` : ''}</div>
@@ -1128,7 +1133,7 @@ const P = {
 
   async report() {
     await need('settings');
-    const scope = S.tab.rpScope || 'all', d = await api('GET', '/api/report?scope=' + scope), u = d.usage, cls = {'達標': 'ok', '未達標': 'bad', '樣本不足': 'g', '尚無資料': 'b', '僅示範': 'g'};
+    const scope = S.tab.rpScope || 'all', d = await api('GET', '/api/report?scope=' + scope), u = d.usage, cls = {'達標': 'ok', '未達標': 'bad', '樣本不足': 'g', '尚無資料': 'b', '僅示範': 'g', '未使用模型': 'b'};
     const fmt = c => c.value == null ? '—' : c.value.toLocaleString('en-US') + (c.unit === '%' ? '%' : ''), canEdit = me().role === 'data', mx = Math.max(1, ...d.by_day.map(x => x.n));
     return OPS('report') + head('成效報告', 'PoC 要回答三件事：有沒有用、穩不穩、花多少。門檻先訂好，數字由對話紀錄算出來', `<button class="b l" onclick="A.rpExport('csv')">匯出 CSV</button><button class="b g" onclick="A.rpExport('html')">下載報告</button>`)
       + `<div class="seg2" style="max-width:480px;margin-bottom:10px">${Object.entries(d.scopes).map(([k, v]) => `<button class="${scope === k ? 'on' : ''}" onclick="A.tabs('rpScope','${k}')">${v}</button>`).join('')}</div>`
@@ -1378,7 +1383,7 @@ const A = {
   async roSet(id, change) { return guard(async () => { const it = (await api('GET', '/api/rollouts')).items.find(i => i.doc.id === id); if (!it) throw new Error('找不到這項灰度');
     const ch = await api('PUT', '/api/cfg/rollouts/' + id, {body: Object.assign({}, it.doc, change), note: change.status === '已退回' ? '改回原版' : change.status === '已全量' ? '全面上線' : '擴大比例'});
     toast(ch.status === '已生效' ? (change.status === '已退回' ? '已改回原版：所有客戶看到原版' : '已生效') : `已送出覆核（#${ch.id}），主管核准後生效`, ch.status === '已生效' ? '' : 'w'); await renderBack(); return ch; }); },
-  async roSim(id) { await guard(async () => { toast('模擬中…（約幾秒）'); const r = await api('POST', `/api/rollouts/${id}/simulate`, {n: 3000}); toast(r.stopped && r.stopped.length ? `新版讓服務變差，系統已自動改回原版：${r.stopped[0].why}` : `模擬 ${r.visitors.toLocaleString()} 位客戶來訪（新版 ${r.new.toLocaleString()}、原版 ${r.old.toLocaleString()}），${r.chats} 則對話`, r.stopped && r.stopped.length ? 'r' : ''); await renderBack(); }); },
+  async roSim(id) { await guard(async () => { toast('模擬中…（約 10–15 秒）'); const r = await api('POST', `/api/rollouts/${id}/simulate`, {n: 5000}); toast(r.stopped && r.stopped.length ? `新版讓服務變差，系統已自動改回原版：${r.stopped[0].why}` : `模擬 ${r.visitors.toLocaleString()} 位客戶來訪（新版 ${r.new.toLocaleString()}、原版 ${r.old.toLocaleString()}），${r.chats} 則對話`, r.stopped && r.stopped.length ? 'r' : ''); await renderBack(); }); },
   kgAsk(q) { S.view = 'front'; guard(async () => { await render(); await send(q); }); },
   kgHide(t) { const h = S.tab.ghide || (S.tab.ghide = {}); h[t] = !h[t]; guard(renderBack); },
   kgReset() { KG.key = null; guard(renderBack); },
@@ -1551,7 +1556,7 @@ const A = {
   async convo(id) { await guard(async () => { const c = await api('GET', '/api/conversations/' + id); const mx = Math.max(.1, ...c.spans.map(s => s.ms));
     drawer(closeBtn('對話追蹤 #' + id) + `<div class="m u" style="max-width:100%">${esc(c.text)}</div><div class="m a" style="max-width:100%">${blocksHtml(c.reply.blocks)}${c.reply.proactive ? `<p class="nt">主動提醒：${esc(c.reply.proactive.text)}</p>` : ''}</div>
       <div class="h2">執行步驟</div>${traceHtml(c.trace)}
-      <div class="h2">Span<small>平台實際耗時 ${c.wall_ms} ms（不含模擬的模型延遲）</small></div><div>${c.spans.map(s => `<div class="span"><b class="mono">${s.name}</b><span class="tag">${s.kind}</span><div class="bar"><i style="width:${s.ms / mx * 100}%"></i></div><span class="mut">${s.ms} ms</span></div>`).join('')}</div>
+      <div class="h2">Span<small>平台實際耗時 ${c.wall_ms} ms（含模型呼叫；沒接模型時只有規則處理）</small></div><div>${c.spans.map(s => `<div class="span"><b class="mono">${s.name}</b><span class="tag">${s.kind}</span><div class="bar"><i style="width:${s.ms / mx * 100}%"></i></div><span class="mut">${s.ms} ms</span></div>`).join('')}</div>
       <div class="mut sm">span 的名稱、種類、耗時、屬性對齊 OpenTelemetry 慣例，可匯出成標準格式：<a href="/api/conversations/${id}/otlp" target="_blank" style="color:var(--navy);font-weight:900">OTLP/JSON</a>，送進任何支援 OpenTelemetry 的監控工具。</div>`); }); },
   async reviewReply(id, status) { await guard(async () => { const expect = $('rv_expect').value.trim(); const r = await api('POST', `/api/conversations/${id}/review`, {status, note: $('rv_note').value, add_test: status === '不合格' && !!expect, expect});
     toast(status === '合格' ? '✓ 已標記為合格' : '已標記為不合格' + (r.test ? '，並加入評測題庫' : ''), status === '合格' ? '' : 'w'); delete S.sel.replies; await renderBack(); }); },

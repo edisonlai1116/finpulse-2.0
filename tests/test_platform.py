@@ -60,7 +60,9 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(r["meta"]["skills"], ["overseas", "limit"])
         self.assertIn("幣倍卡較划算", text)
         self.assertIn("NT$32,000", text)
-        self.assertEqual(r["reply"]["proactive"]["offer"], "幣倍卡精選通路加碼任務")
+        self.assertIsNone(r["reply"]["proactive"])  # 回答已經講到同一件事（6%、到 12/31），推薦不再重複一次
+        self.assertIn("幣倍卡精選通路加碼任務", [e["offer"] for e in r["trace"]["reco"]["excluded"]])
+        self.assertIn("查看活動入口", r["reply"]["actions"])  # 但活動入口按鈕還在
         self.assertIn("活動登錄系統", r["reply"]["sources"])
         r2 = say(self.s, "C001", "大概 5 萬", session=sess)
         t2 = runtime.reply_text(r2)

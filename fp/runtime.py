@@ -159,7 +159,7 @@ def smalltalk(cfg, text):
     return reply if not rest else None
 
 
-def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None):
+def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True):
     t0 = time.perf_counter()
     live_cfg = cfg is None
     cfg = cfg or store.snapshot()
@@ -295,6 +295,14 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         trace["reco"]["excluded"] = [e for e in rec["excluded"] if not e.get("silent")]
         if cross and risk != "高" and not plan["resumed"] and not handoff:
             proactive = next((r for r in rec["list"] if set(r["contexts"]) & set(skills_run)), None)
+            said = " ".join(b["text"] for b in out["blocks"])
+            named = [n for n in re.findall(r"「([^」]{2,30})」", proactive["text"])] if proactive else []
+            facts = re.findall(r"\d+(?:\.\d+)?%|\d{1,2}/\d{1,2}|NT\$[\d,]+", proactive["text"]) if proactive else []
+            dup = [n for n in named if n in said] or (facts if len(facts) >= 2 and all(f in said for f in facts) else [])
+            if dup:  # 這一題的回答已經講到同一件事（同一個活動名稱，或同樣的回饋與日期）：不在下面再提醒一次（不靠前端告訴我們看過什麼）
+                trace["reco"]["excluded"].append({"offer": proactive["offer"], "reason": "這一題的回答已經講到（" + "、".join(dup[:3]) + "），不再重複提醒"})
+                session["shown"].append(proactive["offer_id"])
+                proactive = None
             if proactive:
                 session["shown"].append(proactive["offer_id"])
         if g.get("no_fx_push") and U["region"] and not x["fx_intent"] and not customer.get("fx_account") and "overseas" in skills_run:
@@ -444,12 +452,15 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         bill(live["source"], live.get("tokens"))
     used = bool(calls)
     usage = {"tokens": tokens, "latency_ms": int(round((time.perf_counter() - t0) * 1000)), "cost": round(cost, 4),
-             "simulated": not used, "model_used": used, "calls": calls, "tokens_unreported": unknown_tokens, "measured": True,
+             "model_used": used, "calls": calls, "tokens_unreported": unknown_tokens, "measured": True,
              "estimate": {"tokens": est["tokens"], "cost": est["cost"], "model": m_gen["name"]},
              "models": {"意圖判斷": "語意層規則（未使用模型）", "回覆生成": f"{live['label']} {live['model']}" if called else "規則草稿（未使用模型）",
                         "合規檢核": "護欄規則（未使用模型）"},
              "provider": provider_used, "live": live, "prompt_version": (agent0 or {}).get("prompt", {}).get("version")}
-    span("model.generate", "llm", ts, model=m_gen["id"], provider=provider_used, tokens=usage["tokens"])
+    if called:  # 只有真的呼叫模型才記一段模型呼叫；規則草稿記成規則組裝，監控工具不會把它算成一次模型呼叫
+        span("model.generate", "llm", ts, model=live["model"], provider=provider_used, tokens=usage["tokens"])
+    else:
+        span("reply.compose", "rule", ts, model_used=False)
 
     if customer.get("tone") == "親切" and plan["plan"] and not plan["resumed"] and channel == "cust":
         out["blocks"].insert(0, {"kind": "greet", "text": f"{customer['name']}您好，", "agent": "", "skill": ""})
@@ -505,14 +516,14 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     if log:
         rate = cfg["settings"]["governance"].get("review_sample_rate", 0)
         conv_id = store.x(
-            "INSERT INTO conversations(session_id,at,channel,customer_id,text,reply,agents,skills,ok,risk,handoff,latency_ms,tokens,cost,guards,review_reason,review_status,simulated,ab)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO conversations(session_id,at,channel,customer_id,text,reply,agents,skills,ok,risk,handoff,latency_ms,tokens,cost,guards,review_reason,review_status,simulated,ab,usage_kind)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (session_id, now(), channel, cid, safe_text, json.dumps(reply, ensure_ascii=False), "、".join(agents_run), "、".join(skills_run),
              int(ok), risk, int(handoff), usage["latency_ms"], usage["tokens"], usage["cost"], json.dumps(out["guards"], ensure_ascii=False),
-             "、".join(reasons), "", int(simulated), ab_rollout.tag(arms)))
+             "、".join(reasons), "", int(simulated), ab_rollout.tag(arms), "model" if usage["model_used"] else "rule"))
         if not reasons and rate and conv_id % max(1, round(1 / rate)) == 0:
             reasons.append("隨機抽檢")
-        if reasons:
+        if reasons and review:  # review=False：分批上線的大量模擬來訪，不灌進人工審核清單
             store.x("UPDATE conversations SET review_reason=?, review_status='待審' WHERE id=?", ("、".join(reasons), conv_id))
         store.x("INSERT INTO traces VALUES(?,?)", (conv_id, json.dumps({"trace": trace, "spans": spans, "wall_ms": total_ms}, ensure_ascii=False)))
         store.x("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)", (session_id, cid, channel, json.dumps(session, ensure_ascii=False), now()))

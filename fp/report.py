@@ -52,7 +52,7 @@ def check_targets(doc):
 
 def build(store, cfg, scope="all"):
     scope = scope if scope in SCOPES else "all"
-    conv = store.q("SELECT id,session_id,at,channel,skills,ok,handoff,latency_ms,tokens,cost,guards,simulated,review_status FROM conversations ORDER BY id")
+    conv = store.q("SELECT id,session_id,at,channel,skills,ok,handoff,latency_ms,tokens,cost,guards,simulated,review_status,usage_kind FROM conversations ORDER BY id")
     sim_n = sum(c["simulated"] for c in conv)
     rows = [c for c in conv if scope == "all" or (scope == "sim") == bool(c["simulated"])]
     n, ids = len(rows), {c["id"] for c in rows}
@@ -75,7 +75,10 @@ def build(store, cfg, scope="all"):
             clicked += 1
         elif e["type"] == "planner":
             plans.append(d)
-    lat = sorted(c["latency_ms"] for c in rows)
+    meas = [c for c in rows if c["usage_kind"] in ("rule", "model")]  # 舊版資料庫的用量與時間是估算值（est），不算進來
+    with_model = [c for c in meas if c["usage_kind"] == "model"]
+    lat = sorted(c["latency_ms"] for c in with_model)  # 回覆時間的門檻是給「接上模型」訂的：只看真的呼叫模型的對話
+    lat_all = sorted(c["latency_ms"] for c in meas)
     ev = store.q("SELECT passed,total,at FROM evalruns ORDER BY id DESC LIMIT 1")
     ch_names = {c["id"]: c["name"] for c in cfg["channels"].values()}
     sk_names = {s["id"]: s["name"] for s in cfg["skills"].values()}
@@ -90,20 +93,24 @@ def build(store, cfg, scope="all"):
             k["n"] += 1
             k["ok"] += c["ok"]
         by_day[c["at"][:10]] = by_day.get(c["at"][:10], 0) + 1
-    cost = round(sum(c["cost"] for c in rows), 2)
+    cost = round(sum(c["cost"] for c in meas), 2)
     sess = {}
     for c in rows:
         sess[c["session_id"]] = sess.get(c["session_id"], True) and bool(c["ok"]) and not c["handoff"] and c["id"] not in downs
     n_sess = len(sess)
     val = {"answer_rate": pct(sum(c["ok"] for c in rows)), "handoff_rate": pct(sum(c["handoff"] for c in rows)),
            "satisfaction": pct(up, up + down) if up + down else None, "eval_pass": round(ev[0]["passed"] / ev[0]["total"] * 100, 1) if ev and ev[0]["total"] else None,
-           "p95_latency_ms": lat[max(0, int(n * 0.95) - 1)] if n else None, "review_backlog": sum(1 for c in rows if c["review_status"] == "待審"),
+           "p95_latency_ms": lat[max(0, int(len(lat) * 0.95) - 1)] if lat else None, "review_backlog": sum(1 for c in rows if c["review_status"] == "待審"),
            "fcr": pct(sum(sess.values()), n_sess) if n_sess else None}
     tg, real_n = targets(cfg), n - sum(c["simulated"] for c in rows)
     checks = []
     for k, name, op, _, unit in TARGETS:
         v, goal = val[k], tg[k]
-        if v is None:
+        if k == "p95_latency_ms" and n and not with_model:
+            state, why = "未使用模型", f"期間內的對話都沒有呼叫模型（規則草稿實測 p95 {lat_all[max(0, int(len(lat_all) * 0.95) - 1)] if lat_all else 0:,} 毫秒），不能代表接上模型後的回覆時間，不判定"
+        elif k == "p95_latency_ms" and with_model and len(lat) < MIN_SAMPLE:
+            state, why = "樣本不足", f"只有 {len(lat)} 則對話有呼叫模型，至少 {MIN_SAMPLE} 則才判定"
+        elif v is None:
             state, why = "尚無資料", {"satisfaction": "還沒有人按讚或倒讚", "eval_pass": "還沒有執行評測"}.get(k, "沒有對話")
         elif k == "fcr" and n_sess < MIN_SAMPLE:
             state, why = "樣本不足", f"只有 {n_sess} 段對話，至少 {MIN_SAMPLE} 段才判定"
@@ -125,7 +132,8 @@ def build(store, cfg, scope="all"):
         "period": [rows[0]["at"][:10], rows[-1]["at"][:10]] if rows else [], "values": val, "checks": checks, "min_sample": MIN_SAMPLE,
         "caveat": ("這份報告含 " + str(n - real_n) + " 則模擬流量，數字只能說明「系統算得出這些指標」，不能當成 PoC 的成果。" if n - real_n else "") if n else "還沒有對話紀錄。",
         "feedback": {"up": up, "down": down}, "sessions": n_sess, "fcr_peer": FCR_PEER, "reco": {"shown": shown, "clicked": clicked, "ctr": pct(clicked, shown)},
-        "usage": {"avg_latency_ms": round(sum(lat) / n) if n else 0, "tokens": sum(c["tokens"] for c in rows), "cost": cost, "cost_per_conv": round(cost / n, 3) if n else 0,
+        "usage": {"avg_latency_ms": round(sum(lat_all) / len(lat_all)) if lat_all else 0, "tokens": sum(c["tokens"] for c in meas), "cost": cost, "cost_per_conv": round(cost / len(meas), 3) if meas else 0,
+                  "with_model": len(with_model), "estimated_old": n - len(meas),
                   "guard_hits": sum(1 for c in rows if c["guards"] not in ("", "[]")), "fallback_rate": pct(sum(1 for c in rows if not c["skills"]))},
         "by_channel": [dict(d, answer_rate=round(d["ok"] / d["n"] * 100, 1), handoff_rate=round(d["handoff"] / d["n"] * 100, 1)) for d in by_ch.values()],
         "by_skill": [dict(d, answer_rate=round(d["ok"] / d["n"] * 100, 1)) for d in sorted(by_sk.values(), key=lambda d: -d["n"])[:12]],
@@ -134,7 +142,7 @@ def build(store, cfg, scope="all"):
         "planner": _plan_stats(plans, n),
         "backlog": {"kb_gaps": len(store.q("SELECT 1 FROM kb_gaps WHERE status='待處理'")), "unmatched": len(store.q("SELECT 1 FROM unmatched")),
                     "changes": len(store.q("SELECT 1 FROM changes WHERE status='待覆核'"))},
-        "cost_note": "只算真的呼叫模型的用量（沒有接模型的對話是 0）；回覆時間是實測值。",
+        "cost_note": "只算真的呼叫模型的用量（沒有接模型的對話是 0）；回覆時間是實測值。" + (f"另有 {n - len(meas)} 則是舊版留下的對話，當時的用量與時間是估算值，沒有算進來。" if n - len(meas) else ""),
     }
 
 
@@ -207,7 +215,7 @@ def to_csv(d):
 
 def to_html(d, version, who):
     q = lambda s: html.escape(str(s if s is not None else ""))
-    cls = {"達標": "ok", "未達標": "td", "樣本不足": "pt", "尚無資料": "og", "僅示範": "pt"}
+    cls = {"達標": "ok", "未達標": "td", "樣本不足": "pt", "尚無資料": "og", "僅示範": "pt", "未使用模型": "og"}
     u = d["usage"]
     mx = max([r["n"] for r in d["by_day"]] or [1])
     return f"""<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>成效報告｜FinPulse Agent Platform</title><style>

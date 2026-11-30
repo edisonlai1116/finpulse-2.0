@@ -33,12 +33,24 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(by["answer_rate"]["state"], "僅示範")  # 含模擬流量：達到門檻也不算成果
         self.assertIn(report.build(self.s, self.s.snapshot(), "real")["checks"][0]["state"], ("樣本不足",))
         self.assertEqual(by["eval_pass"]["state"], "達標")
+        # 沒有任何對話呼叫模型：回覆時間不判定（規則草稿很快，不能拿來說接上模型也達標）；用量是 0（審查 R2 追加）
+        self.assertEqual((by["p95_latency_ms"]["state"], d["usage"]["tokens"], d["usage"]["cost"], d["usage"]["with_model"]), ("未使用模型", 0, 0, 0))
         self.assertEqual(sum(r["n"] for r in d["by_channel"]), 63)
         self.assertEqual(report.build(self.s, self.s.snapshot(), "real")["n"], 3)
         csv_, html_ = report.to_csv(d).decode("utf-8-sig"), report.to_html(d, "9.9", "測試<i>").decode("utf-8")
         self.assertIn("驗收指標", csv_)
         self.assertIn("模擬流量", csv_)
         self.assertIn("測試&lt;i&gt;", html_)
+
+    def test_old_estimated_usage_not_counted(self):
+        """舊版資料庫留下的估算用量（usage_kind=est）不算進成效報告，說明寫出有幾則。"""
+        runtime.turn(self.s, "C001", "這期卡費多少？")
+        self.s.x("INSERT INTO conversations(session_id,at,channel,customer_id,text,reply,agents,skills,ok,risk,handoff,latency_ms,tokens,cost,guards,review_reason,review_status,simulated)"
+                 " VALUES('old','2026-11-01 10:00:00','cust','C001','舊問題','{}','','bill',1,'低',0,2500,781,0.15,'[]','','',0)")
+        d = report.build(self.s, self.s.snapshot())
+        self.assertEqual((d["n"], d["usage"]["tokens"], d["usage"]["cost"], d["usage"]["estimated_old"]), (2, 0, 0, 1))
+        self.assertLess(d["usage"]["avg_latency_ms"], 2500)
+        self.assertIn("估算值", d["cost_note"])
 
     def test_thresholds_are_settings_and_validated(self):
         data = governance.user_of(self.s, "u_data")

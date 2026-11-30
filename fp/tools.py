@@ -338,7 +338,7 @@ def check_limit(ctx):
         if last:
             ctx.access("帳務 T24", "上次同地區消費", f"約 {expr.fmt_nt(last)}")
         out["last_trip"] = last
-        out["calc"] = "預計消費金額客戶沒說 → 追問"
+        out["calc"] = "預計消費金額客戶沒說 → 追問" if "limit" in ctx.skills else "預計消費金額客戶沒說 → 只列出可用額度"
     return out
 
 
