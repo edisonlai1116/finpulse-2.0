@@ -168,6 +168,30 @@ class PackageTest(unittest.TestCase):
             self.assertIn(b"\r\n", open(os.path.join(out, "start.bat"), "rb").read())  # 批次檔要保持 Windows 換行
 
 
+class RouteTest(unittest.TestCase):
+    def test_pick_default_and_clean_base(self):
+        self.assertEqual(llm.pick_default(["text-embedding-3-small", "gpt-4o-mini", "gpt5.6", "whisper-1"]), "gpt5.6")
+        self.assertEqual(llm.pick_default(["bge-m3", "qwen2.5"]), "qwen2.5")
+        self.assertEqual(llm.clean_base("http://x:4000/v1/chat/completions/"), "http://x:4000/v1")
+        self.assertIn("http", llm.why("[WinError 10054] 遠端主機已強制關閉一個現存的連線。"))
+
+    def test_proxy_that_breaks_the_connection_falls_back_to_direct(self):
+        srv, seen = fake_llm.make(key="sk-team", model="gpt-team", strict=True)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({"http": "http://127.0.0.1:9"})))  # 系統 Proxy 連不上
+        self.addCleanup(urllib.request.install_opener, None)
+        from unittest import mock
+        env = mock.patch.dict(os.environ, {"no_proxy": "", "NO_PROXY": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        host = f"127.0.0.1:{srv.server_address[1]}"
+        llm._ROUTE.pop(host, None)
+        p = llm.Provider("cloud", "openai_compat", f"http://{host}/v1", "", "sk-team", timeout=5)
+        self.assertEqual(p.models(), ["gpt-team"])
+        self.assertEqual(llm._ROUTE[host], "direct")
+
+
 class FreeModelTest(unittest.TestCase):
     def test_free_model_is_on_only_for_hosted_demo_and_comes_last(self):
         self.assertFalse(llm.Connection(env={}).state["free"]["enabled"])                      # 本機、公司電腦：預設不送到第三方
@@ -266,6 +290,18 @@ class LlmApiTest(Api):
         self.assertTrue(t["ok"], t)
         code, st = self.call("PUT", "/api/llm", {"clear_key": True})          # 清掉金鑰 → 沒有地端模型 → 規則草稿
         self.assertEqual(st["active"]["source"], "rules")
+
+    def test_only_url_and_key_picks_model_and_full_path_is_cleaned(self):
+        srv, seen = fake_llm.make(key="sk-team", model="gpt-team", strict=True)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions"  # 使用者貼了完整路徑、沒填模型
+        code, r = self.call("POST", "/api/llm/models", {"base_url": url, "api_key": "sk-team"}, user="u_pm")
+        self.assertEqual((code, r["suggested"]), (200, "gpt-team"))
+        code, st = self.call("PUT", "/api/llm", {"mode": "auto", "cloud": {"kind": "openai_compat", "base_url": url, "model": ""}, "api_key": "sk-team"}, user="u_pm")
+        self.assertEqual((code, st["active"]["model"], st["cloud"]["base_url"]), (200, "gpt-team", url[: -len("/chat/completions")]))
+        code, t = self.call("POST", "/api/llm/test", {}, user="u_pm")
+        self.assertTrue(t["ok"], t)
 
     def test_connect_local_model_then_chat_uses_it(self):
         srv, seen = fake_llm.make()

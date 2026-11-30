@@ -1407,40 +1407,53 @@ const A = {
   async llmQuick(msg) { await guard(async () => { const L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, a = L.active; S.boot.llm = a; llmChip();
     const now = a.source === 'cloud' ? `<span class="tag ok">金鑰模型</span> <b class="navy">${esc(a.model)}</b>` : a.source === 'local' ? `<span class="tag ok">地端模型</span> <b class="navy">${esc(a.model)}</b>` : a.source === 'free' ? `<span class="tag g">免費線上模型</span> <b class="navy">${esc(a.model)}</b>` : '<span class="tag g">規則草稿</span> 尚未連上任何模型';
     const PRE = {litellm: ['公司 LiteLLM', '', '向公司 AI 平台的管理者要網址與金鑰；要在公司網路內才連得到'], groq: ['Groq', 'https://api.groq.com/openai/v1', '到 console.groq.com 註冊後建立金鑰（免費、不用信用卡）'], gemini: ['Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', '到 aistudio.google.com 用 Google 帳號取得金鑰（有免費額度）'], openrouter: ['OpenRouter', 'https://openrouter.ai/api/v1', '到 openrouter.ai/keys 建立金鑰；名稱結尾是 :free 的模型免費']};
-    A._pre = k => { if (PRE[k][1]) $('lq_url').value = PRE[k][1]; $('lq_model').value = ''; $('lq_hint').textContent = PRE[k][2] + '。貼上金鑰後按「讀取清單」選模型。'; };
+    A._pre = k => { if (PRE[k][1]) $('lq_url').value = PRE[k][1]; $('lq_model').innerHTML = '<option value="">（填好網址與金鑰後自動讀取）</option>'; $('lq_hint').textContent = PRE[k][2] + '。貼上金鑰後按「連線並測試」，模型會自動讀取。'; };
     drawer(closeBtn('模型連線') + `<div class="g"><b>目前回覆使用</b>${now}</div>${msg || ''}
       <div class="g"><b>① 有金鑰：填公司的端點</b><div class="mut sm" style="margin-bottom:6px">LiteLLM、OpenAI 或任何 OpenAI 相容端點。填了就優先用這個模型。</div>
         <div class="mut sm" style="margin-bottom:6px">公司的模型只在公司網路內連得到？<a href="javascript:A.pkg()" style="color:var(--navy);font-weight:900">下載公司電腦版</a>，在公司電腦上跑。</div>
         <div class="kv2" style="margin-bottom:6px"><span class="mut sm">快速帶入</span>${Object.entries(PRE).map(([k, v]) => `<button class="b l s" onclick="A._pre('${k}')">${v[0]}</button>`).join('')}</div><div class="mut sm" id="lq_hint" style="margin-bottom:6px;color:#A3621A"></div>
         <div class="fr"><label>Base URL</label><input type="text" id="lq_url" value="${esc(c.base_url)}" placeholder="https://litellm.公司網域/v1" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
         <div class="fr"><label>金鑰</label><input type="password" id="lq_key" autocomplete="off" placeholder="${c.has_key ? (c.key_hint === '已輸入' ? '已輸入' : '已輸入（' + esc(c.key_hint) + '）') + '，留空表示不變' : 'sk-…'}" ${L.can_enter_key ? '' : 'disabled'}></div>
-        <div class="fr"><label>模型名稱</label><div class="kv2"><input type="text" id="lq_model" list="lq_list" value="${esc(c.model)}" placeholder="LiteLLM 上設定的模型名稱" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1;width:auto"><datalist id="lq_list"></datalist><button class="b l s" onclick="A.llmModels()">讀取清單</button></div></div>
-        <div class="fr"><label>向量模型<span class="mut sm">（選填）</span></label><input type="text" id="lq_embed" value="${esc(L.embed.model)}" placeholder="例如 text-embedding-3-small、bge-m3；填了才啟用語意檢索" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+        <div class="fr"><label>模型</label><div class="kv2"><select id="lq_model" style="flex:1;width:auto">${c.model ? `<option value="${esc(c.model)}" selected>${esc(c.model)}</option>` : '<option value="">（填好網址與金鑰後自動讀取）</option>'}</select><button class="b l s" onclick="guard(() => A.llmModels())">重新讀取</button></div></div>
+        <div class="mut sm" id="lq_mhint" style="margin:-2px 0 6px">只要填網址與金鑰，按「連線」會自動讀取這個端點有哪些模型並選好一個；之後可以在這裡改選。</div>
+        <details class="sgd"><summary>進階：清單讀不到時手動填模型、向量模型</summary>
+          <div class="fr"><label>手動填模型名稱</label><input type="text" id="lq_mtyped" placeholder="清單讀不到時才需要" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+          <div class="fr"><label>向量模型<span class="mut sm">（選填）</span></label><input type="text" id="lq_embed" value="${esc(L.embed.model)}" placeholder="例如 text-embedding-3-small、bge-m3；填了才啟用語意檢索" autocapitalize="off" autocorrect="off" spellcheck="false"></div></details>
         <label class="chk" style="margin:6px 0"><input type="checkbox" id="lq_rem" ${c.remember ? 'checked' : ''}> 記在伺服器上（重新啟動後不用再輸入）</label>
-        <div class="syn"><button class="b g" onclick="A.llmQuickSave()">儲存並測試</button>${c.has_key ? '<button class="b l" onclick="A.llmQuickSave(true)">清除金鑰</button>' : ''}</div>
+        <div class="syn"><button class="b g" onclick="A.llmQuickSave()">連線並測試</button>${c.has_key ? '<button class="b l" onclick="A.llmQuickSave(true)">清除金鑰</button>' : ''}</div>
         ${L.can_enter_key ? '' : '<div class="note r" style="margin-top:6px">目前的連線方式不能輸入金鑰：請用 HTTPS 並先以存取密碼登入，或在執行伺服器的那台電腦上開啟。</div>'}</div>
       <div class="g"><b>② 沒有金鑰：自動用免費的地端模型</b>${lo.reachable ? `<span class="tag ok">已連上</span> ${esc(lo.model)}` : `<span class="tag">這台主機上沒有偵測到</span><div class="mut sm">在執行平台的那台電腦安裝 Ollama 並下載模型（<span class="mono">ollama pull ${esc(lo.model)}</span>），平台會自動使用。<b style="display:inline;color:#A3621A">雲端示範站（Render）的主機跑不動地端模型</b>，所以線上版沒填金鑰時是第 ③ 種。</div>`}</div>
       <div class="g"><b>③ 免費線上模型（不用金鑰，示範用）</b><div class="kv2"><span class="sw${L.free.enabled ? ' on' : ''}" id="lq_free" onclick="this.classList.toggle('on');A.llmFree(this.classList.contains('on'))"></span><span>${L.free.enabled ? '已開啟' : '已關閉'}</span><span class="mut sm">${esc(L.free.model)}・Pollinations</span></div>
         <div class="mut sm">前兩種都沒有時才會用。匿名免費額度<b style="display:inline;color:#A3621A">大約每 45 秒只能用一次</b>，額度用完的那幾則自動改用規則草稿。對話內容會送到第三方服務，<b style="display:inline;color:#A3621A">只能用在模擬資料</b>；雲端示範站預設開啟，本機與公司電腦預設關閉。</div>
         ${L.health && L.health.source === 'free' ? `<div class="mut sm">最近一次呼叫：${L.health.ok ? `成功，${(L.health.ms / 1000).toFixed(1)} 秒，${L.health.accepted}／${L.health.total} 段通過檢查` : esc(L.health.error)}（${L.health.at.slice(5, 16)}）</div>` : ''}</div>
       <div class="g"><b>④ 都沒有：規則草稿</b><div class="mut sm">平台照樣回答，內容由情境、知識庫與規則組成，只是語氣沒有經過模型潤飾。</div></div>
-      <div class="note b">金鑰只放在伺服器記憶體，不進設定庫、稽核紀錄與匯出檔，也不會顯示回畫面。進階設定（Azure OpenAI、逾時、地端網址）在「管理平台 → 模型」。</div>`); }); },
+      <div class="note b">金鑰只放在伺服器記憶體，不進設定庫、稽核紀錄與匯出檔，也不會顯示回畫面。進階設定（Azure OpenAI、逾時、地端網址）在「管理平台 → 模型」。</div>`);
+    if (c.base_url && c.has_key && $('lq_mtyped')) A.llmModels(true).catch(() => {}); }); },
   pkg() { drawer(closeBtn('下載公司電腦版') + `<div class="g"><b>為什麼要下載</b>公司的模型（LiteLLM）只在公司網路內連得到，這個網站連不到。把同一套系統放到公司電腦上跑，就能接公司的模型。內容與這個網站目前的版本（v${esc(S.boot.version || '')}）相同，全部是模擬資料。</div>
       <div class="g"><b>① 壓縮檔</b><div class="mut sm" style="margin-bottom:6px">在公司電腦開這個網站登入後直接下載，解開雙擊 start.bat。</div><a class="b g" style="display:inline-block;text-decoration:none;border-radius:5px;padding:7px 14px;font-weight:900;background:var(--gold);color:#fff" href="/download/package">下載 zip</a></div>
       <div class="g"><b>② 單一文字安裝檔（可以用 Email 寄）</b><div class="mut sm" style="margin-bottom:6px">Email 會擋含 .bat 的壓縮檔。這個 .py 是純文字，裡面帶著同一份內容；在公司電腦執行 <span class="mono">python 檔名.py</span> 就會解出資料夾。</div><a class="b l" style="display:inline-block;text-decoration:none;border-radius:5px;padding:7px 14px;font-weight:900;border:1px solid var(--line);color:var(--navy)" href="/download/installer">下載安裝檔（.py）</a></div>
       <div class="g"><b>③ 從 GitHub</b><div class="mut sm">在公司電腦登入 GitHub，到私有 repo 按 Code → Download ZIP，內容相同。</div></div>
       <div class="note b">需要 Python 3.7 以上，不用裝套件、不用連外網。公司電腦版預設不會把任何內容送到公司外面。啟動後按右上角「模型」填公司 LiteLLM 的網址與金鑰。</div>`); },
   async llmFree(on) { await guard(async () => { const L = await api('PUT', '/api/llm', {free: {enabled: on}}); S.boot.llm = L.active; llmChip(); toast(on ? '已開啟免費線上模型' : '已關閉免費線上模型', on ? '' : 'w'); await A.llmQuick(); }); },
-  async llmModels() { await guard(async () => { const r = await api('POST', '/api/llm/models', {base_url: $('lq_url').value, api_key: $('lq_key').value});
-    $('lq_list').innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join(''); if (!$('lq_model').value && r.models.length) $('lq_model').value = r.models[0];
-    toast(r.models.length ? `✓ 端點有 ${r.models.length} 個模型，點「模型名稱」可以選` : '端點沒有回報任何模型', r.models.length ? '' : 'w'); }); },
-  async llmQuickSave(clear) { await guard(async () => { const body = {mode: 'auto', remember: $('lq_rem').checked, cloud: {kind: 'openai_compat', base_url: $('lq_url').value, model: $('lq_model').value}, embed: {model: $('lq_embed').value}};
+  async llmModels(quiet) { const r = await api('POST', '/api/llm/models', {base_url: $('lq_url').value, api_key: $('lq_key').value}), cur = $('lq_model').value;
+    const pick = r.models.includes(cur) ? cur : r.suggested;
+    $('lq_model').innerHTML = r.models.map(m => `<option value="${esc(m)}"${m === pick ? ' selected' : ''}>${esc(m)}${m === r.suggested ? '（建議）' : ''}</option>`).join('') || '<option value="">（端點沒有回報任何模型）</option>';
+    $('lq_mhint').textContent = r.models.length ? `這個端點有 ${r.models.length} 個模型；已選 ${pick}，要換可以直接改選。` : '端點沒有回報模型清單，請在「進階」手動填模型名稱。';
+    if (!quiet) toast(r.models.length ? `✓ 讀到 ${r.models.length} 個模型` : '端點沒有回報任何模型', r.models.length ? '' : 'w');
+    return r; },
+  async llmQuickSave(clear) { await guard(async () => {
+    let model = ($('lq_mtyped').value || '').trim();
+    if (!clear && !model && $('lq_url').value.trim()) {  // 只填網址與金鑰：先讀清單、自動選一個
+      try { await A.llmModels(true); model = $('lq_model').value; }
+      catch (e) { return A.llmQuick(`<div class="note r">讀不到這個端點的模型清單：${esc(e.message)}<br>網址與金鑰都還沒存。若端點不提供清單，請在「進階」手動填模型名稱後再按一次。</div>`); }
+    }
+    const body = {mode: 'auto', remember: $('lq_rem').checked, cloud: {kind: 'openai_compat', base_url: $('lq_url').value, model: model || $('lq_model').value}, embed: {model: $('lq_embed').value}};
     if (clear) body.clear_key = true; else if ($('lq_key').value) body.api_key = $('lq_key').value;
     const L = await api('PUT', '/api/llm', body); S.boot.llm = L.active; llmChip();
     if (L.active.source === 'rules') return A.llmQuick('<div class="note">已儲存。目前沒有可用的模型，回覆使用規則草稿。</div>');
     await A.llmQuick('<div class="note b">已儲存，正在測試連線…</div>');
     const r = await api('POST', '/api/llm/test', {});
-    await A.llmQuick(r.ok ? `<div class="note b">✓ 連線成功：${esc(r.label)} ${esc(r.model)}，回應 ${(r.ms / 1000).toFixed(1)} 秒，試改寫 ${r.accepted}／${r.total} 段通過檢查。之後的對話就用這個模型。</div>` : `<div class="note r">已儲存，但測試沒有成功：${esc(r.error)}<br>對話會先退回規則草稿，不會出錯。請檢查網址、金鑰與模型名稱。</div>`);
+    await A.llmQuick(r.ok ? `<div class="note b">✓ 連線成功：${esc(r.label)} ${esc(r.model)}，回應 ${(r.ms / 1000).toFixed(1)} 秒，試改寫 ${r.accepted}／${r.total} 段通過檢查。之後的對話就用這個模型。</div>` : `<div class="note r">已儲存，但測試沒有成功：${esc(r.error)}<br>對話會先退回規則草稿，不會出錯。請檢查網址與金鑰，或在上方改選另一個模型。</div>`);
     if (S.view === 'back' && S.page === 'models') await renderBack(); }); },
   async llmSave(clear) { await guard(async () => { const body = {mode: $('lm_mode').value, timeout: +$('lm_to').value, mask_name: $('lm_mask').checked, remember: $('lm_rem').checked,
       cloud: {kind: $('lm_kind').value, base_url: $('lm_url').value, model: $('lm_model').value}, local: {base_url: $('lm_lurl').value, model: $('lm_lmodel').value}};

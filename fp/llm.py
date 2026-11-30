@@ -18,6 +18,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_LOCAL_URL = "http://127.0.0.1:11434/v1"
@@ -54,13 +55,73 @@ _NEEDS_V1 = set()  # 使用者少填 /v1 的網址：試過一次就記住，之
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+_ROUTE = {}  # 主機 → "direct"／"proxy"：哪一條路連得上，試過就記住
+
+
 def _open(req, timeout):
-    """送出請求。公司內網的端點若被系統 Proxy 攔走，設 FP_LLM_NO_PROXY=1 改成直連。"""
+    """送出請求。公司內網的端點常被系統 Proxy 攔走（連線被重設、10054）：連不上就自動改走直連再試一次，
+    成功的那條路記住，之後同一台主機直接走那條。設 FP_LLM_NO_PROXY=1 則一開始就直連。"""
     if isinstance(req, urllib.request.Request) and not req.has_header("User-agent"):
         req.add_header("User-Agent", "FinPulse-Agent-Platform/0.3")
-    if os.environ.get("FP_LLM_NO_PROXY") == "1":
-        return _DIRECT.open(req, timeout=timeout)
-    return urllib.request.urlopen(req, timeout=timeout)
+    if not isinstance(req, urllib.request.Request):
+        req = urllib.request.Request(str(req))
+    host = urllib.parse.urlsplit(req.full_url).netloc
+    url, data, hdrs, method = req.full_url, req.data, dict(req.header_items()), req.get_method()
+    first = _ROUTE.get(host) or ("direct" if os.environ.get("FP_LLM_NO_PROXY") == "1" else "proxy")
+    order = [first, "proxy" if first == "direct" else "direct"]
+    for i, way in enumerate(order):
+        try:  # 每次用新的請求物件：走過 Proxy 的請求會被改寫目的地，不能直接拿來直連
+            fresh = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+            r = (_DIRECT.open if way == "direct" else urllib.request.urlopen)(fresh, timeout=timeout)
+            _ROUTE[host] = way
+            return r
+        except urllib.error.HTTPError:
+            _ROUTE[host] = way  # 有 HTTP 回應＝路是通的，錯在請求本身
+            raise
+        except (urllib.error.URLError, OSError):
+            if i == len(order) - 1 or host in _ROUTE:
+                raise
+
+
+_TAILS = ("/chat/completions", "/completions", "/responses", "/embeddings", "/models")
+
+
+def clean_base(url):
+    """使用者常把完整路徑貼進來（…/v1/chat/completions）：只留到 /v1 為止。"""
+    url = str(url or "").strip().rstrip("/")
+    for t in _TAILS:
+        if url.lower().endswith(t):
+            return url[: -len(t)].rstrip("/")
+    return url
+
+
+_NOT_CHAT = ("embed", "whisper", "tts", "dall", "image", "rerank", "moderation", "audio", "transcri", "speech", "vision-preview")
+
+
+def pick_default(models):
+    """從端點的清單挑一個適合對話的預設：排除向量、語音、圖片模型，優先較新的通用模型。"""
+    chat = [m for m in models if not any(k in m.lower() for k in _NOT_CHAT)] or list(models)
+    for pref in ("gpt-5", "gpt5", "gpt-4.1", "gpt-4o", "gpt", "claude", "gemini", "llama", "qwen"):
+        hit = [m for m in chat if pref in m.lower() and "mini" not in m.lower() and "nano" not in m.lower()] or [m for m in chat if pref in m.lower()]
+        if hit:
+            return sorted(hit, key=lambda m: (len(m), m))[0]
+    return chat[0] if chat else ""
+
+
+def why(err):
+    """連線錯誤翻成白話，附可以怎麼做。"""
+    s = str(err)
+    if "10054" in s or "reset" in s.lower() or "強制關閉" in s:
+        return "連線被對方中斷（已自動改用直連再試一次，仍失敗）。常見原因：網址的 http／https 不對（試著改成另一個），或這台電腦不在可以連到模型閘道的網段"
+    if "10061" in s or "refused" in s.lower() or "拒絕" in s:
+        return "對方拒絕連線：網址或連接埠（:4000 這類）可能不對，或服務沒有開"
+    if "getaddrinfo" in s or "Name or service" in s or "11001" in s:
+        return "找不到這個網址的主機：請確認網址拼字，以及這台電腦在公司網路內"
+    if "timed out" in s.lower() or "逾時" in s:
+        return "等太久沒有回應：可能被防火牆擋住，或模型閘道忙碌"
+    if "CERTIFICATE" in s.upper() or "SSL" in s.upper():
+        return "憑證驗證沒過：公司內部憑證可能要由 IT 加進這台電腦的信任清單"
+    return ""
 
 
 def _default_state():
@@ -75,7 +136,7 @@ class Provider:
     """一個可以呼叫的模型。kind：openai_compat／azure_openai；label：給人看的來源說明。"""
 
     def __init__(self, source, kind, base_url, model, key="", api_version="", timeout=30):
-        self.source, self.kind, self.base_url, self.model = source, kind, base_url.rstrip("/"), model
+        self.source, self.kind, self.base_url, self.model = source, kind, clean_base(base_url), model
         self.key, self.api_version, self.timeout = key, api_version, timeout
         if self.base_url in _NEEDS_V1:
             self.base_url += "/v1"
@@ -109,7 +170,8 @@ class Provider:
                 raise RateLimited(f"免費額度用完了（匿名每隔一段時間才能用一次），約 {min(max(secs, 5), 300)} 秒後可再使用")
             raise LLMError(f"模型回應 HTTP {e.code}：{self._redact(detail)}")
         except (urllib.error.URLError, OSError) as e:
-            raise LLMError(f"連不到模型（{self._redact(str(getattr(e, 'reason', e)))}）")
+            r = self._redact(str(getattr(e, 'reason', e)))
+            raise LLMError(f"連不到模型（{r}）" + ("。" + why(r) if why(r) else ""))
         except ValueError:
             raise LLMError("模型回應不是合法的 JSON")
 
@@ -158,7 +220,9 @@ class Provider:
             except urllib.error.HTTPError as e:
                 last = LLMError(f"讀不到模型清單（HTTP {e.code}）：{self._redact(e.read().decode('utf-8', 'replace')[:200])}")
             except (urllib.error.URLError, OSError) as e:
-                last = LLMError(f"連不到端點（{self._redact(str(getattr(e, 'reason', e)))}）")
+                r = self._redact(str(getattr(e, 'reason', e)))
+                last = LLMError(f"連不到端點（{r}）" + ("。" + why(r) if why(r) else ""))
+                break  # 連不上就不用再試 /v1
             except ValueError:
                 last = LLMError("端點回應不是合法的 JSON")
         raise last
@@ -297,13 +361,22 @@ class Connection:
                 for k, v in (body.get(part) or {}).items():
                     if k in st[part] and k != "enabled":
                         st[part][k] = str(v or "").strip()
+                st[part]["base_url"] = clean_base(st[part]["base_url"])
                 url = st[part]["base_url"]
                 if url and not re.match(r"^https?://[^\s/]+", url):
                     raise ValueError("網址必須以 http:// 或 https:// 開頭")
             if st["cloud"]["kind"] not in KINDS:
                 raise ValueError("端點類型不正確")
             if st["cloud"]["base_url"] and not st["cloud"]["model"]:
-                raise ValueError("請填雲端或行內端點的模型名稱（Azure 請填部署名稱）")
+                if st["cloud"]["kind"] == "azure_openai":
+                    raise ValueError("Azure OpenAI 請填部署名稱")
+                key = str(body.get("api_key") or "").strip() or self.key
+                try:  # 只給網址與金鑰：去問端點有哪些模型，自動挑一個（之後可以在畫面上改選）
+                    st["cloud"]["model"] = pick_default(Provider("cloud", "openai_compat", st["cloud"]["base_url"], "", key, timeout=st["timeout"]).models())
+                except LLMError as e:
+                    raise ValueError(f"已收到網址與金鑰，但讀不到模型清單：{e}")
+                if not st["cloud"]["model"]:
+                    raise ValueError("端點沒有回報任何模型，請向模型閘道的管理者確認模型名稱後手動填入")
             if not st["local"]["base_url"]:
                 st["local"]["base_url"] = DEFAULT_LOCAL_URL
             if not st["local"]["model"]:
@@ -348,7 +421,7 @@ class Connection:
         """用畫面上剛填的網址與金鑰（沒填金鑰就用已存的）去問端點有哪些模型。不改變任何設定。"""
         body = body or {}
         c = self.state["cloud"]
-        url = str(body.get("base_url") or c["base_url"] or "").strip()
+        url = clean_base(body.get("base_url") or c["base_url"] or "")
         if not re.match(r"^https?://[^\s/]+", url):
             raise ValueError("請先填網址（http:// 或 https:// 開頭）")
         return Provider("cloud", body.get("kind") or c["kind"], url, "", str(body.get("api_key") or "").strip() or self.key, timeout=self.state["timeout"]).models()

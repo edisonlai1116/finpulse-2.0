@@ -1014,7 +1014,8 @@ def llm_models(req):
     if req.body.get("api_key") and not req.secret_ok:
         raise governance.Forbidden("金鑰只能在執行伺服器的這台電腦上輸入，或在已設定存取密碼的 HTTPS 環境輸入")
     try:
-        return {"models": llm.CONN.list_models(req.body)}
+        ms = llm.CONN.list_models(req.body)
+        return {"models": ms, "suggested": llm.pick_default(ms)}
     except (ValueError, llm.LLMError) as e:
         raise governance.Invalid(str(e))
 

@@ -416,18 +416,18 @@ async def main():
         await settle()
         print("評測：先", before, "→ 後", await pg.inner_text(".kpi:not(#rtcard .kpi) b >> nth=0"))
 
-        # 10 上方「模型」按鈕：填公司端點（LiteLLM 式）的 Base URL 與金鑰 → 讀模型清單 → 儲存並測試
+        # 10 上方「模型」按鈕：只填公司端點（LiteLLM 式）的 Base URL 與金鑰 → 自動讀模型清單選一個 → 測試
         gw, gseen = fake_llm.make(key="sk-team", model="gpt-team", strict=True, learn={"首爾": "R_KR"})
         await pg.click("#llmchip")
         await pg.wait_for_selector("#lq_url")
         await pg.fill("#lq_url", f"http://127.0.0.1:{gw.server_address[1]}")
         await pg.fill("#lq_key", "sk-team")
+        await pg.evaluate("document.querySelector('#drawer details.sgd').open = true")
         await pg.fill("#lq_embed", "bge-m3")
-        await pg.click("#drawer button:has-text('讀取清單')")
-        await pg.wait_for_function("document.getElementById('lq_model').value === 'gpt-team'")
-        await pg.click("#drawer button:has-text('儲存並測試')")
+        await pg.click("#drawer button:has-text('連線並測試')")  # 只填網址與金鑰，模型自動讀取並選好
         await pg.wait_for_function("document.getElementById('drawer').innerText.includes('連線成功')")
         assert "金鑰：gpt-team" in await pg.inner_text("#llmchip")
+        await pg.wait_for_function("document.getElementById('lq_model').value === 'gpt-team'")
         assert "sk-team" not in await pg.content()
         await shot("llm_quick")
         await pg.click("#drawer >> text=關閉")
