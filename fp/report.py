@@ -134,7 +134,7 @@ def build(store, cfg, scope="all"):
         "planner": _plan_stats(plans, n),
         "backlog": {"kb_gaps": len(store.q("SELECT 1 FROM kb_gaps WHERE status='待處理'")), "unmatched": len(store.q("SELECT 1 FROM unmatched")),
                     "changes": len(store.q("SELECT 1 FROM changes WHERE status='待覆核'"))},
-        "cost_note": "成本與 token 數在沒有接模型時是依字數估的模擬值。",
+        "cost_note": "只算真的呼叫模型的用量（沒有接模型的對話是 0）；回覆時間是實測值。",
     }
 
 

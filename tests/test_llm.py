@@ -393,12 +393,17 @@ class LlmApiTest(Api):
         q = {"customer": "C001", "text": "這期卡費多少？"}
         code, r = self.call("POST", "/api/chat", q)
         self.assertTrue(r["trace"]["usage"]["simulated"] and r["trace"]["usage"]["live"] is None)
+        u0 = r["trace"]["usage"]  # 沒呼叫模型：用量是 0、時間是實測值，不拿模型目錄的假設值充數（審查 R2）
+        self.assertEqual((u0["tokens"], u0["cost"], u0["model_used"], u0["calls"]), (0, 0.0, False, []))
+        self.assertLess(u0["latency_ms"], 1500)
+        self.assertIn("未使用模型", u0["models"]["回覆生成"])
         self.assertEqual(self.call("PUT", "/api/llm", {"timeout": 31}, user="u_pm")[0], 200)  # 模型連線是環境設定，不限角色；稽核會記下是誰
         code, st = self.call("PUT", "/api/llm", {"local": {"base_url": url}})
         self.assertEqual((code, st["active"]["source"], st["local"]["reachable"]), (200, "local", True))
         code, r2 = self.call("POST", "/api/chat", q)
         u = r2["trace"]["usage"]
         self.assertFalse(u["simulated"])
+        self.assertTrue(u["model_used"] and u["calls"] == ["語氣潤飾"] and u["cost"] == 0.0)  # 地端模型不計費
         self.assertEqual((u["live"]["source"], u["live"]["accepted"], u["live"]["total"]), ("local", u["live"]["total"], u["live"]["total"]))
         self.assertIn("喔。", json.dumps(r2["reply"], ensure_ascii=False))
         import re

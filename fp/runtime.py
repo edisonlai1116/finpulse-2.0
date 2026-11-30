@@ -422,16 +422,32 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                 out["guards"].append(f"{p.label} {p.model} 無法使用（{e}）→ 退回規則草稿")
                 if log:
                     llm.CONN.health = {"ok": False, "at": now(), "source": p.source, "model": p.model, "error": str(e)[:160]}
+    # 用量只算「真的呼叫了模型」的部分；沒有呼叫就是 0，回覆時間一律是這一則實際花的時間（不再用模型目錄的假設值）。
     chars = len(text) + sum(len(b["text"]) for b in out["blocks"]) + len(ctx.accesses) * 40 + len(prompt) // 2
-    u_gen, u_int, u_grd = llm.estimate(m_gen, chars), llm.estimate(m_int, len(text) + 200), llm.estimate(m_grd, chars // 2)
+    est = llm.estimate(m_gen, chars)  # 接上模型後「大約」會用多少，只給容量推算參考，不算進成本
     called = bool(live and "error" not in live)
-    if called:  # 回覆生成改用實際用量；意圖判斷與合規檢核仍是估算
-        u_gen = {"tokens": live["tokens"] if live["tokens"] is not None else u_gen["tokens"], "latency_ms": live["ms"],
-                 "cost": 0.0 if live["source"] == "local" else round((live["tokens"] or u_gen["tokens"]) / 1000 * m_gen.get("cost_per_1k", 0), 4)}
-    usage = {"tokens": u_gen["tokens"] + u_int["tokens"] + u_grd["tokens"],
-             "latency_ms": u_gen["latency_ms"] + u_int["latency_ms"] + u_grd["latency_ms"] + len(ctx.accesses) * 120,
-             "cost": round(u_gen["cost"] + u_int["cost"] + u_grd["cost"], 4), "simulated": not called,
-             "models": {"意圖判斷": m_int["name"], "回覆生成": f"{live['label']} {live['model']}" if called else m_gen["name"], "合規檢核": m_grd["name"]},
+    calls, tokens, cost, unknown_tokens = [], 0, 0.0, False
+
+    def bill(source, tk):
+        nonlocal tokens, cost, unknown_tokens
+        if tk is None:  # 模型沒有回報用量：不猜，畫面標「未回報」
+            unknown_tokens = True
+            return
+        tokens += tk
+        cost += 0.0 if source == "local" else tk / 1000 * m_gen.get("cost_per_1k", 0)
+
+    if planned and p_plan and not planned.get("error"):  # 模型規劃不論有沒有採用，都真的花了用量
+        calls.append("模型規劃")
+        bill(p_plan.source, planned.get("tokens"))
+    if called and not live.get("planned"):
+        calls.append("語氣潤飾")
+        bill(live["source"], live.get("tokens"))
+    used = bool(calls)
+    usage = {"tokens": tokens, "latency_ms": int(round((time.perf_counter() - t0) * 1000)), "cost": round(cost, 4),
+             "simulated": not used, "model_used": used, "calls": calls, "tokens_unreported": unknown_tokens, "measured": True,
+             "estimate": {"tokens": est["tokens"], "cost": est["cost"], "model": m_gen["name"]},
+             "models": {"意圖判斷": "語意層規則（未使用模型）", "回覆生成": f"{live['label']} {live['model']}" if called else "規則草稿（未使用模型）",
+                        "合規檢核": "護欄規則（未使用模型）"},
              "provider": provider_used, "live": live, "prompt_version": (agent0 or {}).get("prompt", {}).get("version")}
     span("model.generate", "llm", ts, model=m_gen["id"], provider=provider_used, tokens=usage["tokens"])
 

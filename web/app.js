@@ -169,8 +169,11 @@ function traceHtml(t) {
 }
 
 function genHtml(u) {
-  const L = u.live, tags = `<div class="kv2"><span class="tag">約 ${u.tokens} tokens</span><span class="tag">約 ${(u.latency_ms / 1000).toFixed(1)} 秒</span><span class="tag">約 NT$${u.cost.toFixed(2)}</span>`;
-  if (!L) return tags + `<span class="tag m">模擬值</span></div><div class="mut">目前沒有連上模型，回覆直接使用規則草稿。到管理平台「模型」頁輸入金鑰或啟動地端模型後，會自動改由模型潤飾語氣；事實仍來自工具取得的資料。</div>`;
+  const tm = `<span class="tag">實測 ${u.latency_ms >= 1000 ? (u.latency_ms / 1000).toFixed(1) + ' 秒' : u.latency_ms + ' 毫秒'}</span>`;
+  const tags = u.model_used === false || (u.model_used == null && !u.live) ? `<div class="kv2"><span class="tag m">未使用模型</span>${tm}<span class="tag">0 tokens・NT$0</span>`
+    : `<div class="kv2">${tm}<span class="tag">${u.tokens_unreported ? 'tokens 未回報' : u.tokens + ' tokens'}</span><span class="tag">NT$${u.cost.toFixed(2)}</span>`;
+  const L = u.live, est = u.estimate ? `<div class="mut sm">若接上${esc(u.estimate.model)}潤飾，這一則估計約 ${u.estimate.tokens} tokens、NT$${u.estimate.cost.toFixed(2)}（估算，只供容量推算參考）。</div>` : '';
+  if (!L) return tags + `</div><div class="mut">這一則沒有呼叫任何模型，回覆直接使用規則草稿，時間是實際量到的。到管理平台「模型」頁輸入金鑰或啟動地端模型後，會自動改由模型潤飾語氣；事實仍來自工具取得的資料。</div>` + est;
   if (L.planned) return `<div class="kv2"><span class="tag ok">實際呼叫</span><span class="tag p">${esc(L.label)}</span><b class="navy">${esc(L.model)}</b><span class="tag">${(L.ms / 1000).toFixed(1)} 秒</span>${L.tokens ? `<span class="tag">${L.tokens} tokens</span>` : ''}<span class="tag ok">模型規劃的回答</span></div><div class="mut">回答由模型根據它查到的資料寫成，並通過檢查：數字都在查到的資料裡、提到的卡片與活動都是查到的、無禁用詞、繁體中文。合規說明與核准文案原樣附在後面。</div>`;
   if (L.error) return tags + `<span class="tag bad">模型呼叫失敗</span></div><div class="mut">${esc(L.label)} ${esc(L.model)}：${esc(L.error)}。已自動改用規則草稿，服務不中斷。</div>`;
   return `<div class="kv2"><span class="tag ok">實際呼叫</span><span class="tag p">${esc(L.label)}</span><b class="navy">${esc(L.model)}</b><span class="tag">${(L.ms / 1000).toFixed(1)} 秒</span>${L.tokens != null ? `<span class="tag">${L.tokens} tokens</span>` : ''}<span class="tag ${L.accepted === L.total ? 'ok' : 'g'}">改寫採用 ${L.accepted}／${L.total} 段</span></div>`
@@ -254,7 +257,7 @@ const LV = {
     const vd = $('lvVd'); vd.setAttribute('class', 'vd'); vd.querySelector('text').textContent = '…';
     const talk = $('lvTalk'); talk.innerHTML = ''; $('lvTalkN').textContent = `#${f.id}・${f.steps.length} 步`;
     const lg = (LV.d && LV.d.lat_goal) || 5000;
-    $('lvLat').innerHTML = `<span>回覆時間</span><div><i class="${f.latency_ms > lg ? 'w' : ''}" style="width:${Math.min(100, f.latency_ms / lg * 100)}%"></i></div><b>${(f.latency_ms / 1000).toFixed(1)} 秒</b><span class="mut">門檻 ${lg / 1000} 秒</span>`;
+    $('lvLat').innerHTML = `<span>回覆時間</span><div><i class="${f.latency_ms > lg ? 'w' : ''}" style="width:${Math.min(100, f.latency_ms / lg * 100)}%"></i></div><b>${f.latency_ms < 1000 ? f.latency_ms + ' 毫秒' : (f.latency_ms / 1000).toFixed(1) + ' 秒'}</b><span class="mut">門檻 ${lg / 1000} 秒</span>`;
     const gap = anim ? LV.STEP : 0;
     const lit = (id, txt, cls) => { const n = $('nd_' + id); if (n) n.classList.add('on'); if (cls) n && n.classList.add(cls); const st = $('st_' + id); if (st && txt) st.textContent = txt; const e = $('eg_' + id); if (e) { e.classList.add('on'); cls && e.classList.add(cls); } };
     const srcAt = gap * 1.5, agAt = gap * 3, gvAt = gap * (f.steps.length - 1), exAt = gvAt + gap;
@@ -746,7 +749,7 @@ const P = {
       <div class="fr"><label>溫度</label><div><input type="number" class="w" step="0.1" min="0" max="1" id="rt_temp" value="${mr.temperature}" style="width:80px"> <span class="mut sm">越低越穩定，金融問答建議 0.3 以下；實際呼叫模型時會套用</span></div></div>
       <div class="syn"><button class="b" onclick="A.routeSave()">送出覆核</button></div></div>
       <div class="card dt"><div class="h2">為什麼要分工</div><div class="sm" style="line-height:1.8">意圖判斷、合規檢核量大但單純，適合輕量模型，速度快、成本低。<br>回覆生成才用大型模型；PoC 階段先接這一段。<br>每個 Agent 有自己的系統提示（在 Agent 管理頁維護，含版本）。<br>換模型或改提示後，用「用題庫評測這個模型」確認答案沒有變差再上線。</div>
-      <div class="note b">意圖判斷與合規檢核目前由語意層與護欄規則執行，畫面上這兩步的 tokens、延遲與成本是估算值。</div></div>
+      <div class="note b">意圖判斷與合規檢核目前由語意層與護欄規則執行，不呼叫模型、不計 tokens 與成本。對話紀錄與成效報告的用量只算真的呼叫模型的部分，回覆時間是實測值；上方候選模型目錄的延遲與成本是規劃用的估算值。</div></div>
       <div class="card dt" id="plcard"><div class="h2">模型規劃模式<small>接上模型時，複雜問題由模型自己決定查哪些資料</small></div>
       <div class="fr"><label>啟用</label><label class="chk"><input type="checkbox" id="pl_on" ${pl.enabled ? 'checked' : ''}> 接上模型時啟用（沒有模型時一律規則模式）</label></div>
       <div class="fr"><label>什麼時候用</label><select class="f" id="pl_when">${[['complex', '客戶要先後步驟時（「要先做什麼」「該怎麼準備」）'], ['always', '每一題（成本與等待時間高，只建議測試時用）']].map(([k, v]) => `<option value="${k}"${pl.when === k ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
