@@ -12,7 +12,7 @@ from http.server import ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import server  # noqa: E402
-from fp import capacity  # noqa: E402
+from fp import capacity, httpbench  # noqa: E402
 
 
 class CapacityTest(unittest.TestCase):
@@ -72,6 +72,82 @@ class CapacityApiTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertGreater(res["ok"], 0)
         self.assertEqual(res["errors"], 0)
+
+
+class HttpHardeningTest(unittest.TestCase):
+    """審查 R7：負數或不是數字的內容長度、太大、巢狀太深、送一半就停、連線太多，都要快速拒絕而且服務不中斷。"""
+    @classmethod
+    def setUpClass(cls):
+        server.make_store(":memory:", reset=True)
+        cls.old_timeout, server.Handler.timeout = server.Handler.timeout, 1
+        cls.old_max, server.Server.max_conn = server.Server.max_conn, 8
+        cls.srv = server.Server(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        server.Handler.timeout, server.Server.max_conn = cls.old_timeout, cls.old_max
+
+    def raw(self, length, body=b"", wait=5):
+        return httpbench._raw(self.port, httpbench._post_head(self.port, length), body, wait=wait)
+
+    def test_bad_lengths_and_bodies(self):
+        self.assertEqual(self.raw(b"-1")[0], 400)
+        self.assertEqual(self.raw(b"abc")[0], 400)
+        self.assertEqual(self.raw(b"999999999999")[0], 413)
+        deep = b"[" * 20000 + b"]" * 20000
+        self.assertEqual(self.raw(str(len(deep)).encode(), deep)[0], 400)
+        self.assertEqual(self.raw(b"7", b"[1,2,3]")[0], 400)  # 陣列不是物件
+        self.assertEqual(httpbench._normal(self.port), 200)
+        self.assertTrue(server.json_depth_ok(b'{"a":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["}'))  # 字串裡的括號不算
+
+    def test_slow_body_is_cut_and_others_still_served(self):
+        holder = {}
+        th = threading.Thread(target=lambda: holder.update(r=self.raw(b"1000", b"{}", wait=6)))
+        th.start()
+        self.assertEqual(httpbench._normal(self.port), 200)
+        th.join(8)
+        code, sec, closed = holder["r"]
+        self.assertTrue(closed)
+        self.assertLess(sec, 3)
+
+    def test_connection_cap_returns_503_then_recovers(self):
+        import socket
+        import time
+        socks = [socket.create_connection(("127.0.0.1", self.port), timeout=3) for _ in range(12)]
+        time.sleep(0.3)
+        busy = 0
+        for s in socks:
+            s.setblocking(False)
+            try:
+                busy += s.recv(64).startswith(b"HTTP/1.1 503")
+            except (BlockingIOError, OSError):
+                pass
+        self.assertGreaterEqual(busy, 3)
+        time.sleep(1.5)
+        for s in socks:
+            s.close()
+        time.sleep(0.3)
+        self.assertEqual(httpbench._normal(self.port), 200)
+
+    def test_bad_parameter_is_400_without_exception_class(self):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/capacity?mau=abc", headers={"X-User": "u_data"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req)
+        self.assertEqual(cm.exception.code, 400)
+        self.assertNotIn("Error", json.loads(cm.exception.read())["error"])
+
+
+class HttpBenchTest(unittest.TestCase):
+    def test_subprocess_bench(self):
+        r = httpbench.run(levels=(5,), seconds=1.0, max_conn=64)
+        self.assertEqual(r["rows"][0]["errors"], 0)
+        self.assertGreater(r["rows"][0]["ok"], 0)
+        bad = [c["what"] + "：" + c["got"] for c in r["checks"] if not c["ok"]]
+        self.assertEqual(bad, [])
+        self.assertTrue(r["alive"])
 
 
 if __name__ == "__main__":

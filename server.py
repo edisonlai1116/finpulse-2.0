@@ -20,7 +20,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -946,7 +946,23 @@ def capacity_get(req):
     last = capacity.LAST.get("curve")
     assume = {k: v for k, v in req.query.items() if k in capacity.ASSUME and v not in ("", None)}
     return {"last": last, "estimate": capacity.estimate(last["best"], assume) if last else None, "assume": dict(capacity.ASSUME, **{k: float(v) for k, v in assume.items()}),
-            "names": capacity.ASSUME_NAMES, "state": capacity.statefulness(), "cores": os.cpu_count()}
+            "names": capacity.ASSUME_NAMES, "state": capacity.statefulness(), "cores": os.cpu_count(), "http": httpbench.LAST.get("http"),
+            "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH}}
+
+
+@route("POST", "/api/capacity/http")
+def capacity_http(req):
+    """HTTP 實測：另開一個伺服器程序，真的建連線打 20／50／100 人，再用常見的占住連線手法打它（約 25 秒）。"""
+    if req.user["role"] not in ("data", "admin", "manager"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能執行容量實測")
+    try:
+        h = httpbench.run()
+    except RuntimeError as e:
+        raise Http(409, str(e))
+    passed = sum(1 for c in h["checks"] if c["ok"])
+    STORE.audit(req.user, "執行 HTTP 實測", f"攻擊手法擋下 {passed}／{len(h['checks'])}",
+                "；".join(f"{r['users']} 人：{r['rps']} 則／秒、P95 {r['p95_ms']} ms、錯誤 {r['error_rate_pct']}%" for r in h["rows"]))
+    return {"http": h}
 
 
 @route("POST", "/api/capacity/run")
@@ -1359,8 +1375,55 @@ def reset(req):
 
 # ---------------------------------------------------------------- HTTP
 
+class BadBody(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code, self.msg = code, msg
+
+
+JSON_MAX_DEPTH = 32  # 巢狀超過這層就拒絕（正常的請求不會超過 6 層）
+_JSON_STR = re.compile(rb'"(?:[^"\\]|\\.)*"')
+_JSON_BRACKET = re.compile(rb"[\[\]{}]")
+
+
+def json_depth_ok(raw, limit=JSON_MAX_DEPTH):
+    """不用遞迴算 JSON 最深幾層：先把字串拿掉，再數括號。避免深層巢狀讓解析器爆掉、連線直接中斷（審查 R7）。"""
+    depth = 0
+    for m in _JSON_BRACKET.finditer(_JSON_STR.sub(b'""', raw)):
+        depth += 1 if m.group(0) in b"[{" else -1
+        if depth > limit:
+            return False
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "FinPulse/0.1"
+    # 連線逾時：宣告了內容長度卻不送完、送一半就停的連線，逾時就關掉，不會一直占住處理緒（審查 R7）
+    timeout = float(os.environ.get("FP_SOCKET_TIMEOUT", "20") or 20)
+
+    def _read_body(self, limit):
+        """讀請求內容並解析成 JSON。內容長度不是正整數、太大、沒送完、巢狀太深、不是合法 JSON 都丟 BadBody。"""
+        raw_len = (self.headers.get("Content-Length") or "").strip()
+        if self.headers.get("Transfer-Encoding") and not raw_len:
+            raise BadBody(411, "請附上內容長度（Content-Length），不支援分段傳送")
+        if not raw_len:
+            return {}
+        if not raw_len.isdigit():
+            raise BadBody(400, "內容長度（Content-Length）不是正整數")
+        n = int(raw_len)
+        if n > limit:
+            raise BadBody(413, "內容太大")
+        if n == 0:
+            return {}
+        data = self.rfile.read(n)  # 對方不送完會在連線逾時後中斷
+        if len(data) < n:
+            raise BadBody(400, "請求內容沒有送完")
+        if not json_depth_ok(data):
+            raise BadBody(400, f"請求內容巢狀超過 {JSON_MAX_DEPTH} 層")
+        try:
+            return json.loads(data.decode("utf-8")) if data.strip() else {}
+        except (ValueError, RecursionError):
+            raise BadBody(400, "請求內容不是合法的 JSON")
 
     def log_message(self, fmt, *args):
         if os.environ.get("FP_ACCESS_LOG"):
@@ -1452,10 +1515,10 @@ class Handler(BaseHTTPRequestHandler):
         if accounts.mode(STORE) != "demo" and not path.startswith(("/download/", "/login", "/api/login", "/api/logout")):
             return False  # 已改成每人一組帳號：由帳號登入把關，不必再輸入整站共用的存取密碼
         if path == "/api/login" and method == "POST":
-            n = int(self.headers.get("Content-Length") or 0)
             try:
-                pw = json.loads(self.rfile.read(n) or b"{}").get("password", "") if n and n < 4096 else ""
-            except (ValueError, AttributeError):
+                b = self._read_body(4096)
+                pw = b.get("password", "") if isinstance(b, dict) else ""
+            except BadBody:
                 pw = ""
             ok, msg = GATE.login(self._client(), pw)
             if not ok:
@@ -1498,17 +1561,13 @@ class Handler(BaseHTTPRequestHandler):
         if u.path.startswith("/v1/"):  # 對外 API：不經過整站存取密碼與登入，改驗 API 金鑰
             if GATE.locked:
                 return self._send(503, {"error": {"code": "locked", "message": "這個環境尚未設定存取密碼，暫不開放"}})
-            self.body, n = {}, int(self.headers.get("Content-Length") or 0)
             self.query = {k: v[0] for k, v in parse_qs(u.query).items()}
-            if n > 64 * 1024:
-                return self._send(413, {"error": {"code": "too_large", "message": "內容太大"}})
-            if n:
-                try:
-                    self.body = json.loads(self.rfile.read(n) or b"{}")
-                    if not isinstance(self.body, dict):
-                        raise ValueError
-                except ValueError:
-                    return self._send(400, {"error": {"code": "bad_request", "message": "請求內容不是合法的 JSON 物件"}})
+            try:
+                self.body = self._read_body(64 * 1024)
+                if not isinstance(self.body, dict):
+                    raise BadBody(400, "請求內容不是合法的 JSON 物件")
+            except BadBody as e:
+                return self._send(e.code, {"error": {"code": "too_large" if e.code == 413 else "bad_request", "message": e.msg}})
             code, out, headers = _v1(self, method, u.path)
             return self._send(code, out, headers=headers)
         if self._gate(method, u.path):
@@ -1524,15 +1583,12 @@ class Handler(BaseHTTPRequestHandler):
         if not u.path.startswith("/api/"):
             return self._static(u.path) if method == "GET" else self._send(405, {"error": "不支援的方法"})
         self.query = {k: v[0] for k, v in parse_qs(u.query).items()}
-        self.body = {}
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 6 * 1024 * 1024:
-            return self._send(413, {"error": "內容太大"})
-        if n:
-            try:
-                self.body = json.loads(self.rfile.read(n) or b"{}")
-            except ValueError:
-                return self._send(400, {"error": "請求內容不是合法的 JSON"})
+        try:
+            self.body = self._read_body(6 * 1024 * 1024)
+        except BadBody as e:
+            return self._send(e.code, {"error": e.msg})
+        if not isinstance(self.body, dict):
+            return self._send(400, {"error": "請求內容要是 JSON 物件"})
         try:
             self.out_headers = []
             self._identify(method, u.path)
@@ -1565,10 +1621,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(422, {"error": str(e)})
         except KeyError as e:
             self._send(400, {"error": f"缺少或找不到 {e}"})
-        except Exception as e:  # 不把內部錯誤細節丟給前端，但印在伺服器端方便除錯
+        except (ValueError, TypeError):  # 參數型別不對（例如數字欄位給了文字）：回 400 白話訊息，不外露例外類別（審查 S2）
             import traceback
             traceback.print_exc()
-            self._send(500, {"error": f"伺服器內部錯誤：{type(e).__name__}"})
+            self._send(400, {"error": "參數格式不對，請檢查輸入的數字或欄位"})
+        except Exception:  # 不把內部錯誤細節（含例外類別）丟給前端；給一個錯誤代碼，伺服器紀錄用同一個代碼對得起來
+            import traceback
+            import uuid
+            ref = uuid.uuid4().hex[:8]
+            sys.stderr.write(f"[錯誤代碼 {ref}] {self.command} {u.path}\n")
+            traceback.print_exc()
+            self._send(500, {"error": f"伺服器內部錯誤（錯誤代碼 {ref}），請把代碼提供給系統管理員", "ref": ref})
 
     def do_GET(self):
         self._handle("GET")
@@ -1581,6 +1644,44 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self._handle("DELETE")
+
+
+class Server(ThreadingHTTPServer):
+    """多執行緒 HTTP 伺服器＋過載保護（審查 R7）：
+    - 等待佇列調大（預設只有 5，二十人同時連就開始被拒）；
+    - 同時處理的連線有上限，超過直接回 503＋Retry-After，不讓機器被拖垮；
+    - 每條連線有逾時（Handler.timeout）。"""
+    request_queue_size = int(os.environ.get("FP_BACKLOG", "512") or 512)
+    max_conn = int(os.environ.get("FP_MAX_CONN", "256") or 256)
+    daemon_threads = True
+    BUSY = json.dumps({"error": "目前同時使用的人太多，請稍後再試"}, ensure_ascii=False).encode()
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.slots = threading.BoundedSemaphore(self.max_conn)
+        self.rejected = 0
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.rejected += 1
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\nRetry-After: 1\r\nConnection: close\r\n"
+                                + b"Content-Length: " + str(len(self.BUSY)).encode() + b"\r\n\r\n" + self.BUSY)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 def make_store(path, reset=False):
@@ -1644,7 +1745,7 @@ def main():
     if p0 and p0.source == "free":  # 用到免費線上模型時，啟動後先自我測試一次，/healthz 看得到結果
         cfg0 = STORE.snapshot()
         threading.Thread(target=lambda: llm.self_test(llm.CONN, cfg0["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg0)), daemon=True).start()
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    srv = Server((a.host, a.port), Handler)
     url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}"
     print(f"FinPulse Agent Platform 已啟動：{url}　（Ctrl+C 結束）")
     act = llm.CONN.public()["active"]
