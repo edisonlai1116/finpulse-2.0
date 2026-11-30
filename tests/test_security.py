@@ -377,22 +377,22 @@ class FrontOnlyTest(LoginApiTest):
         a, b = self.client(), self.client()
         accounts._ip_fails.clear()
         rows = [{"id": "e10234", "name": "王小明", "dept": "客服中心"}, {"id": "e10567", "name": "李小華"}]
-        self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": rows}, user="u_pm")[0], 403)
-        self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": [{"id": "x y", "name": "壞"}]}, user="u_admin")[0], 422)
-        code, r, _ = self.call(a, "POST", "/api/accounts/batch", {"rows": rows}, user="u_admin")
-        self.assertEqual((code, [u["id"] for u in r["items"]]), (200, ["e10234", "e10567"]))
-        self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": rows}, user="u_admin")[0], 422)  # 重複
-        st = server.STORE
-        self.assertEqual(st.snapshot()["users"]["e10234"]["role"], "tester")
-        self.assertNotIn(r["items"][0]["password"], json.dumps(st.q("SELECT * FROM audit"), ensure_ascii=False))
-        admin = governance.user_of(st, "u_admin")
-        up = governance.submit(st, admin, "users", "e10234", dict(st.snapshot()["users"]["e10234"], role="pm"))
-        self.assertEqual((up["risk"], up["status"]), ("高", "待覆核"))  # 升級成維護者要風控法遵核准
-        off = governance.submit(st, admin, "users", "e10567", dict(st.snapshot()["users"]["e10567"], enabled=False))
-        self.assertEqual(off["status"], "已生效")  # 停用試用帳號不必覆核
-        # 帳號密碼登入：試用同仁用臨時密碼登入、改密碼之後只看得到自己
+        self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": rows}, user="u_admin")[0], 403)  # 示範模式：任何人都能冒充管理員，不准建帳號
         self.call(a, "POST", "/api/security/mode", {"mode": "accounts", "password": GOOD}, user="u_admin")
         try:
+            self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": [{"id": "x y", "name": "壞"}]})[0], 422)
+            code, r, _ = self.call(a, "POST", "/api/accounts/batch", {"rows": rows})
+            self.assertEqual((code, [u["id"] for u in r["items"]]), (200, ["e10234", "e10567"]))
+            self.assertEqual(self.call(a, "POST", "/api/accounts/batch", {"rows": rows})[0], 422)  # 重複
+            st = server.STORE
+            self.assertEqual(st.snapshot()["users"]["e10234"]["role"], "tester")
+            self.assertNotIn(r["items"][0]["password"], json.dumps(st.q("SELECT * FROM audit"), ensure_ascii=False))
+            admin = governance.user_of(st, "u_admin")
+            up = governance.submit(st, admin, "users", "e10234", dict(st.snapshot()["users"]["e10234"], role="pm"))
+            self.assertEqual((up["risk"], up["status"]), ("高", "待覆核"))  # 升級成維護者要風控法遵核准
+            off = governance.submit(st, admin, "users", "e10567", dict(st.snapshot()["users"]["e10567"], enabled=False))
+            self.assertEqual(off["status"], "已生效")  # 停用試用帳號不必覆核
+            # 帳號密碼登入：試用同仁用臨時密碼登入、改密碼之後只看得到自己
             pw = r["items"][0]["password"]
             self.assertEqual(self.call(b, "POST", "/api/auth/login", {"user": "e10234", "password": pw})[0], 200)
             self.assertEqual(self.call(b, "POST", "/api/auth/password", {"old": pw, "new": "Harbor-Lantern-88"})[0], 200)
@@ -404,6 +404,61 @@ class FrontOnlyTest(LoginApiTest):
             self.call(a, "POST", "/api/security/mode", {"mode": "demo"})
 
 
+class DemoModeTest(LoginApiTest):
+    """審查 R6：示範模式（X-User 就能換身分）的界線。"""
+    test_full_login_flow = None  # 不重跑父類別的流程
+
+    def test_unknown_user_and_account_actions_are_refused_in_demo_mode(self):
+        a = self.client()
+        self.assertEqual(self.call(a, "GET", "/api/bootstrap", user="u_nobody")[0], 401)  # 不認得的代號不再當成第一位使用者
+        self.assertEqual(self.call(a, "GET", "/api/bootstrap", user="")[0], 200)
+        self.assertEqual(self.call(a, "POST", "/api/accounts/u_pm/temp", {}, user="u_admin")[0], 403)
+        body = dict(server.STORE.snapshot()["users"]["u_pm"], role="admin")
+        self.assertEqual(self.call(a, "PUT", "/api/cfg/users/u_pm", {"body": body}, user="u_admin")[0], 403)
+        self.assertEqual(self.call(a, "PUT", "/api/cfg/settings/security", {"body": {}}, user="u_admin")[0], 403)
+
+    def test_on_server_means_this_computer(self):
+        self.assertFalse(server.on_server(type("R", (), {"client_address": ("10.1.2.3", 5000)})()))
+        self.assertTrue(server.on_server(type("R", (), {"client_address": ("127.0.0.1", 5000)})()))
+
+    def test_switching_back_to_demo_needs_risk_approval_off_the_server(self):
+        a, r_ = self.client(), self.client()
+        accounts._ip_fails.clear()
+        self.assertEqual(self.call(a, "POST", "/api/security/mode", {"mode": "accounts", "password": "Quiet-Meadow-5150!"}, user="u_admin")[0], 200)
+        old = server.on_server
+        try:
+            server.on_server = lambda req: False  # 模擬：管理員從自己的電腦連進來，不是在伺服器上
+            code, r, _ = self.call(a, "POST", "/api/security/mode", {"mode": "demo"})
+            self.assertEqual((code, r.get("pending")), (200, True))
+            self.assertEqual(accounts.mode(server.STORE), "accounts")  # 還沒生效
+            self.assertEqual(self.call(a, "POST", "/api/security/mode/decide", {"decision": "approve"})[0], 403)  # 申請人自己不能核准
+            pw = self.call(a, "POST", "/api/accounts/u_risk/temp", {})[1]["password"]
+            self.call(r_, "POST", "/api/auth/login", {"user": "u_risk", "password": pw})
+            self.assertEqual(self.call(r_, "POST", "/api/auth/password", {"old": pw, "new": "Copper-Willow-7731"})[0], 200)
+            self.assertEqual(self.call(r_, "GET", "/api/accounts")[1]["mode_req"]["by"], "u_admin")
+            code, r, _ = self.call(r_, "POST", "/api/security/mode/decide", {"decision": "approve"})
+            self.assertEqual((code, r["mode"]), (200, "demo"))
+            self.assertEqual(accounts.mode(server.STORE), "demo")
+            acts = [x["action"] for x in server.STORE.q("SELECT action FROM audit")]
+            self.assertIn("申請切回示範模式", acts)
+            self.assertIn("核准切回示範模式", acts)
+        finally:
+            server.on_server = old
+            if accounts.mode(server.STORE) != "demo":
+                accounts.set_mode(server.STORE, "demo")
+
+    def test_no_api_keys_in_demo_mode_but_can_try(self):
+        a = self.client()
+        code, r, _ = self.call(a, "POST", "/api/apiclients/app_backend/key", {}, user="u_data")
+        self.assertEqual(code, 403)
+        self.assertIn("示範模式", r["error"])
+        code, r, _ = self.call(a, "POST", "/api/apiclients/app_backend/try", {}, user="u_data")
+        self.assertEqual((code, r["status"]), (200, 200))
+        self.assertIn("4 次", json.dumps(r["body"]["messages"], ensure_ascii=False))
+        self.assertFalse({"trace", "spans", "meta"} & set(r["body"]))
+        self.assertFalse(server.STORE.q("SELECT 1 FROM api_keys"))
+
+
 class ApiGatewayTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -412,8 +467,11 @@ class ApiGatewayTest(unittest.TestCase):
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
+        accounts.set_mode(cls.s, "sso")  # 金鑰只能在正式登入下產生（審查 R6）；單一登入由本機代理帶員工代號
+
     @classmethod
     def tearDownClass(cls):
+        accounts.set_mode(cls.s, "demo")
         cls.srv.shutdown()
 
     def call(self, method, path, body=None, key=None, user=None):
@@ -421,7 +479,7 @@ class ApiGatewayTest(unittest.TestCase):
         if key:
             h["Authorization"] = "Bearer " + key
         if user:
-            h["X-User"] = user
+            h["X-Forwarded-User"], h["X-FP-Request"] = user, "1"
         req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None, headers=h)
         try:
             with urllib.request.urlopen(req) as r:
@@ -478,7 +536,7 @@ class ApiGatewayTest(unittest.TestCase):
             self.assertEqual(self.call("POST", "/v1/chat", ask, key=key)[0], 200)
             self.assertEqual(self.call("GET", "/api/bootstrap", user="u_data")[0], 401)
         finally:
-            accounts.set_mode(self.s, "demo")
+            accounts.set_mode(self.s, "sso")
         # 限流與配額
         c = dict(self.s.snapshot()["api_clients"]["app_backend"], rate_per_min=2)
         self.s.put("api_clients", "app_backend", c, "t")

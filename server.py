@@ -59,6 +59,17 @@ def demo_only(what):
         raise governance.Forbidden(f"「{what}」只在示範模式提供；正式登入後不能使用")
 
 
+def on_server(req):
+    """請求是否來自執行伺服器的這台電腦本身（等同有部署權限的人）。雲端示範站一律不算。"""
+    return req.client_address[0] in ("127.0.0.1", "::1") and not GATE.hosted
+
+
+def not_in_demo(req, what):
+    """示範模式下任何人都能冒充別人：帳號、密碼、金鑰這類動作不開放。"""
+    if req.auth_mode == "demo":
+        raise governance.Forbidden(f"示範模式下任何人都能切換身分，所以不能{what}；請先切換為帳號密碼登入")
+
+
 def admin_only(req):
     if not req.user.get("admin"):
         raise governance.Forbidden(f"這個動作需要系統管理員，{req.user['role_name']}沒有這個權限")
@@ -92,14 +103,21 @@ def cfg_list(req, coll):
     return {"items": list(cfg[coll].values()), "meta": STORE.meta(coll), "policy": cfg["policies"].get(coll), "rev": rev}
 
 
+def _account_coll(req, coll, doc_id):
+    if coll == "users" or (coll == "settings" and doc_id == "security"):
+        not_in_demo(req, "新增或修改帳號與密碼政策")
+
+
 @route("PUT", "/api/cfg/([a-z_]+)/([A-Za-z0-9_\\-]+)")
 def cfg_put(req, coll, doc_id):
+    _account_coll(req, coll, doc_id)
     before = STORE.snapshot().get(coll, {}).get(doc_id)
     return _to_vault(governance.submit(STORE, req.user, coll, doc_id, req.body.get("body") or {}, note=req.body.get("note", "")), before)
 
 
 @route("DELETE", "/api/cfg/([a-z_]+)/([A-Za-z0-9_\\-]+)")
 def cfg_delete(req, coll, doc_id):
+    _account_coll(req, coll, doc_id)
     return _to_vault(governance.submit(STORE, req.user, coll, doc_id, None, op="delete"))
 
 
@@ -331,12 +349,30 @@ def apiclients_act(req, cid, act):
         raise Http(404, "沒有這個 API 用戶端")
     if act == "key":
         had = bool(STORE.q("SELECT 1 FROM api_keys WHERE client_id=?", (cid,)))
+        not_in_demo(req, "產生 API 金鑰（可以先用「不發金鑰試打」看回應格式）")
         key = apigw.issue(STORE, cfg, cid, req.user["name"])
         STORE.audit(req.user, "重新產生 API 金鑰" if had else "產生 API 金鑰", cid, f"{c['name']}・fp_{key.split('_')[1]}_…" + ("・舊金鑰已失效" if had else ""))
         return {"ok": True, "key": key}
     apigw.revoke(STORE, cid)
     STORE.audit(req.user, "撤銷 API 金鑰", cid, c["name"])
     return {"ok": True}
+
+
+@route("POST", "/api/apiclients/([A-Za-z0-9_\\-]+)/try")
+def apiclients_try(req, cid):
+    """不發金鑰試打：用這個用戶端的通路，跑一次和 /v1/chat 完全相同的流程與回應格式。不產生任何憑證、不計入用量。
+    示範模式不發金鑰（任何人都能切換身分），用這個讓人看到對外 API 會回什麼。"""
+    cfg = STORE.snapshot()
+    c = apigw.clients(cfg).get(cid)
+    if not c:
+        raise Http(404, "沒有這個 API 用戶端")
+    chan = next((x for x in c.get("channels") or [] if x in cfg["channels"]), None)
+    if not chan:
+        raise Http(400, "這個用戶端沒有可用的通路")
+    text = "有沒有更適合我的卡？" if chan == "staff" else "幣倍卡機場貴賓室可以用幾次"
+    res = runtime.turn(STORE, "C001", text, channel=chan, polish=True)
+    return {"request": {"method": "POST", "path": "/v1/chat", "body": {"customer_id": "C001", "text": text}}, "status": 200,
+            "body": apigw.public_reply(res, cfg["channels"][chan])}
 
 
 # ---------------------------------------------------------------- 合規對照
@@ -403,7 +439,7 @@ def auth_password(req):
 def accounts_list(req):
     cfg = STORE.snapshot()
     can = req.user.get("admin") or req.user.get("readonly") or bool(req.user.get("approve"))
-    return {"mode": req.auth_mode, "modes": accounts.MODES, "pinned": bool(accounts.pinned()), "policy": accounts.policy(cfg), "labels": accounts.LABELS,
+    return {"mode": req.auth_mode, "modes": accounts.MODES, "pinned": bool(accounts.pinned()), "on_server": on_server(req), "mode_req": _mode_req(), "policy": accounts.policy(cfg), "labels": accounts.LABELS,
             "limits": accounts.LIMITS, "sso": {"header": os.environ.get("FP_SSO_HEADER", "X-Forwarded-User"), "proxies": os.environ.get("FP_SSO_PROXIES", "127.0.0.1,::1")},
             "audit_signed": bool(os.environ.get("FP_AUDIT_KEY")),
             "items": accounts.status(STORE, cfg) if can else [a for a in accounts.status(STORE, cfg) if a["id"] == req.user["id"]]}
@@ -412,6 +448,8 @@ def accounts_list(req):
 @route("POST", "/api/accounts/([A-Za-z0-9_\\-]+)/(temp|unlock|revoke)")
 def accounts_act(req, uid, act):
     admin_only(req)
+    if act == "temp":
+        not_in_demo(req, "發臨時密碼")
     cfg = STORE.snapshot()
     target = cfg["users"].get(uid)
     if not target:
@@ -435,6 +473,7 @@ def accounts_act(req, uid, act):
 def accounts_batch(req):
     """一次建立多個試用帳號並發臨時密碼（只限「只能用對話體驗」的角色）。密碼只在這次回應出現。"""
     admin_only(req)
+    not_in_demo(req, "建立帳號、發臨時密碼")
     cfg = STORE.snapshot()
     role = next((r for r in cfg["roles"].values() if r.get("front_only")), None)
     rows = req.body.get("rows") or []
@@ -459,12 +498,44 @@ def accounts_batch(req):
     return {"items": out, "role": role["name"]}
 
 
+def _mode_req():
+    r = STORE.q("SELECT v FROM sysmeta WHERE k='auth_mode_req'")
+    return json.loads(r[0]["v"]) if r and r[0]["v"] else None
+
+
+@route("POST", "/api/security/mode/decide")
+def security_mode_decide(req):
+    """核准或退回「切回示範模式」的申請。申請人自己不能核准；只有可核准高風險變更的角色（風控法遵）能決定。"""
+    ask = _mode_req()
+    if not ask:
+        raise Http(404, "沒有待核准的切換申請")
+    if "高" not in req.user.get("approve", []):
+        raise governance.Forbidden(f"切回示範模式屬高風險，需要風控法遵核准，{req.user['role_name']}沒有這個權限")
+    if req.user["id"] == ask["by"]:
+        raise governance.Forbidden("申請人不能核准自己的申請")
+    ok = req.body.get("decision") == "approve"
+    STORE.x("DELETE FROM sysmeta WHERE k='auth_mode_req'")
+    if ok:
+        try:
+            accounts.set_mode(STORE, "demo")
+        except accounts.Denied as e:
+            raise Http(422, str(e))
+        _session_cookie(req, "", clear=True)
+    STORE.audit(req.user, "核准切回示範模式" if ok else "退回切回示範模式", "登入方式", f"申請人 {ask['by_name']}（{ask['at']}）")
+    return {"ok": True, "mode": "demo" if ok else req.auth_mode}
+
+
 @route("POST", "/api/security/mode")
 def security_mode(req):
     admin_only(req)
     cfg, want = STORE.snapshot(), req.body.get("mode", "")
     if want == req.auth_mode:
         raise Http(400, "已經是這個登入方式")
+    if want == "demo" and not on_server(req):
+        # 切回示範模式＝之後任何人都能切換身分：屬高風險，要另一位有高風險核准權的人（風控法遵）核准（審查 R6）
+        STORE.x("INSERT OR REPLACE INTO sysmeta(k,v) VALUES('auth_mode_req',?)", (json.dumps({"by": req.user["id"], "by_name": req.user["name"], "at": now()}, ensure_ascii=False),))
+        STORE.audit(req.user, "申請切回示範模式", "登入方式", f"目前為{accounts.MODES[req.auth_mode]}；待風控法遵核准")
+        return {"ok": True, "pending": True, "mode": req.auth_mode}
     try:
         if want == "accounts":
             # 切過去之前，操作的管理員要先替自己設好密碼，否則切完沒有人進得來
@@ -1294,8 +1365,13 @@ class Handler(BaseHTTPRequestHandler):
         """依登入方式確認身分，設定 self.user／auth_mode／must_change。沒登入時 user 是 None。"""
         cfg = STORE.snapshot()
         self.auth_mode, self.must_change, self.user = accounts.mode(STORE), False, None
+        self.unknown_user = False
         if self.auth_mode == "demo":
-            self.user = governance.user_of(STORE, self.headers.get("X-User", ""))
+            uid = self.headers.get("X-User", "")
+            if uid and uid not in cfg["users"]:
+                self.unknown_user = True  # 不認得的代號一律拒絕，不再當成第一位使用者（審查 R6）
+            else:
+                self.user = governance.user_of(STORE, uid)
         elif self.auth_mode == "accounts":
             s = accounts.session(STORE, cfg, self._cookie(accounts.COOKIE), touch=not (method == "GET" and path in QUIET))
             if s:
@@ -1423,6 +1499,8 @@ class Handler(BaseHTTPRequestHandler):
             if method != "GET" and not self._same_site():
                 return self._send(403, {"error": "來源不明的請求，已拒絕"})
             if not u.path.startswith("/api/auth/"):
+                if self.unknown_user:
+                    return self._send(401, {"error": "沒有這個使用者代號", "auth": "demo"})
                 if self.user is None:
                     return self._send(401, {"error": "請先登入" if self.auth_mode == "accounts" else "單一登入沒有帶入可辨識的員工代號，請洽系統管理員", "auth": self.auth_mode})
                 if self.must_change:
@@ -1533,6 +1611,8 @@ def main():
     print(f"回覆生成：{act['label']} {act['model']}".rstrip() + "　｜　存取密碼：" + ("已啟用" if GATE.enabled else "未啟用"))
     if a.host not in ("127.0.0.1", "localhost", "::1") and not GATE.enabled:
         print("⚠ 伺服器開放給其他電腦連線，但沒有設定存取密碼（環境變數 FP_PASSWORD）。" + ("雲端環境未設密碼，整站不開放。" if GATE.locked else ""))
+    if a.host not in ("127.0.0.1", "localhost", "::1") and accounts.mode(STORE) == "demo" and not GATE.hosted:
+        print("⚠ 目前是示範模式：連得進來的人都能在右上角切換身分。給多人試用請先切換為帳號密碼登入（或設 FP_AUTH=accounts）。")
     if a.open:
         import webbrowser
         threading.Timer(0.6, webbrowser.open, (url,)).start()

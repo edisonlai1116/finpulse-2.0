@@ -1072,8 +1072,10 @@ const P = {
     const modeTxt = {demo: '右上角自由切換身分，不用密碼。給展示與教育訓練用，不能放真實資料。', accounts: '每人一組帳號密碼；密碼只存雜湊、連續錯誤會鎖定、閒置自動登出、定期更換。', sso: `由行內的單一登入閘道驗證後帶入員工代號（標頭 ${esc(acc.sso.header)}），平台不保存密碼。部署時指定。`};
     const top = `<div class="card dt"><div class="h2">登入方式<small>同一套角色與權限，只差「怎麼確認你是誰」</small></div>
       <div class="grid" style="grid-template-columns:repeat(3,1fr)">${Object.entries(acc.modes).map(([k, v]) => `<div class="mode${k === acc.mode ? ' on' : ''}"><b>${esc(v)}${k === acc.mode ? '<span class="tag ok">目前</span>' : ''}</b><span>${modeTxt[k]}</span></div>`).join('')}</div>
-      ${acc.pinned ? '<div class="note b">登入方式已由部署設定指定，不能在畫面上切換。</div>' : admin ? `<div class="syn">${acc.mode === 'demo' ? '<button class="b" onclick="A.modeAsk()">切換為帳號密碼登入</button>' : '<button class="b l" onclick="A.modeSet(\'demo\')">切回示範模式</button>'}<span class="mut sm">切換會寫入稽核紀錄</span></div>` : `<div class="note b">切換登入方式需要系統管理員${acc.mode === 'demo' ? '（示範模式可在右上角切換成「林管理員」）' : ''}。</div>`}</div>`;
-    const seg = `<div class="seg2" style="max-width:520px;margin-bottom:10px">${[['acc', '帳號'], ['pol', '密碼與登入政策'], ['role', '角色與變更政策']].map(([k, v]) => `<button class="${tab === k ? 'on' : ''}" onclick="A.accTab('${k}')">${v}</button>`).join('')}</div>`;
+      ${acc.pinned ? '<div class="note b">登入方式已由部署設定指定，不能在畫面上切換。</div>' : admin ? `<div class="syn">${acc.mode === 'demo' ? '<button class="b" onclick="A.modeAsk()">切換為帳號密碼登入</button>' : acc.mode_req ? '' : `<button class="b l" onclick="A.modeSet('demo')">${acc.on_server ? '切回示範模式' : '申請切回示範模式'}</button>`}<span class="mut sm">${acc.mode === 'demo' || acc.on_server ? '切換會寫入稽核紀錄' : '切回示範模式後任何人都能切換身分，屬高風險：送出後要風控法遵核准才生效'}</span></div>` : `<div class="note b">切換登入方式需要系統管理員${acc.mode === 'demo' ? '（示範模式可在右上角切換成「林管理員」）' : ''}。</div>`}</div>`;
+    const mr = acc.mode_req, canDecide = mr && (me().approve || []).includes('高') && me().id !== mr.by;
+    const pend = mr ? `<div class="card dt" id="modereq"><div class="note">${esc(mr.by_name)} 在 ${esc(mr.at.slice(5, 16))} 申請「切回示範模式」，待風控法遵核准（申請人不能自己核准）。</div>${canDecide ? '<div class="syn"><button class="b ok" onclick="A.modeDecide(\'approve\')">核准切回示範模式</button><button class="b l" onclick="A.modeDecide(\'reject\')">退回</button></div>' : ''}</div>` : '';
+    const seg = pend + `<div class="seg2" style="max-width:520px;margin-bottom:10px">${[['acc', '帳號'], ['pol', '密碼與登入政策'], ['role', '角色與變更政策']].map(([k, v]) => `<button class="${tab === k ? 'on' : ''}" onclick="A.accTab('${k}')">${v}</button>`).join('')}</div>`;
     const pw = a => !a.has_password ? '<span class="mut">未設定</span>' : a.must_change ? '<span class="tag g">臨時，須變更</span>' : a.password_expired ? '<span class="tag bad">已到期</span>' : `<span class="mut">${a.password_days ? a.password_days + ' 天前設定' : '今天設定'}</span>`;
     let body;
     if (tab === 'acc') {
@@ -1088,10 +1090,10 @@ const P = {
         bottom: (items, doc) => !doc.id || !st[doc.id] ? '' : `<div class="card dt"><div class="h2">${esc(doc.name)} 的登入管理<small>${real ? '立即生效，並寫入稽核紀錄' : '帳號密碼登入時才用得到'}</small></div>
           ${admin && real ? `<div class="syn"><button class="b" onclick="A.accAct('${doc.id}','temp')"${doc.id === me().id ? ' disabled title="自己的密碼請用右上角「變更密碼」"' : ''}>發臨時密碼</button><button class="b l" onclick="A.accAct('${doc.id}','unlock')"${st[doc.id].locked_minutes ? '' : ' disabled'}>解除鎖定</button><button class="b l" onclick="A.accAct('${doc.id}','revoke')"${st[doc.id].sessions ? '' : ' disabled'}>強制登出</button></div>` : `<div class="note b">${real ? '發臨時密碼、解除鎖定、強制登出需要系統管理員。' : '目前是示範模式，沒有密碼可以管理。切換為帳號密碼登入後，這裡可以發臨時密碼、解除鎖定、強制登出。'}</div>`}</div>`});
     } else if (tab === 'pol') {
-      const canPol = admin;
+      const canPol = admin && acc.mode !== 'demo';
       body = `<div class="card dt"><div class="h2">密碼與登入政策<small>帳號密碼登入時套用；變更屬高風險，風控法遵核准後生效</small></div>
         ${Object.keys(acc.policy).map(k => `<div class="fr polr"><label>${esc(acc.labels[k])}</label><div><input type="number" id="pol_${k}" min="${acc.limits[k][0]}" max="${acc.limits[k][1]}" value="${acc.policy[k]}"${canPol ? '' : ' disabled'}></div><span class="mut sm">可設 ${acc.limits[k][0]}～${acc.limits[k][1]}</span></div>`).join('')}
-        ${canPol ? '<div class="syn"><button class="b" onclick="A.polSave()">送出覆核</button></div>' : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改。可修改的角色：系統管理員</div>`}</div>
+        ${canPol ? '<div class="syn"><button class="b" onclick="A.polSave()">送出覆核</button></div>' : `<div class="note b">${admin ? '示範模式下任何人都能切換身分，所以不能改密碼政策；請先切換為帳號密碼登入。' : `目前身分「${esc(me().role_name)}」不能修改。可修改的角色：系統管理員`}</div>`}</div>
         <div class="card dt"><div class="h2">平台怎麼保護登入</div><table class="kgp">
           <tr><td>密碼保存</td><td>只存 PBKDF2-HMAC-SHA256 雜湊（每人一把鹽、60 萬次運算），資料庫、設定匯出、稽核紀錄都看不到密碼</td></tr>
           <tr><td>登入狀態</td><td>代碼只放在瀏覽器的 HttpOnly Cookie（程式讀不到、不跨站送出），伺服器只存代碼的雜湊；可由管理員強制登出</td></tr>
@@ -1105,8 +1107,8 @@ const P = {
       <div class="card"><div class="dt"><div class="h2">通路<small>Agent 上架時要指定開放哪些通路</small></div></div><table><tr><th>通路</th><th>對象</th><th>狀態</th><th>顯示客戶重點</th></tr>${D.channels.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.audience)}</td><td>${esc(c.status)}</td><td>${c.show_insight ? '是' : '否'}</td></tr>`).join('')}</table></div>`;
     if (tab === 'acc' && admin) body += `<div class="card dt" id="batchcard"><div class="h2">批次新增試用帳號<small>「試用同仁」只能用對話體驗，進不了管理平台；新增後立即生效並發臨時密碼</small></div>
       ${S.tab.batchOut ? `<div class="note">以下臨時密碼只顯示這一次，請複製後分別交給本人；第一次登入時系統會要求改掉。</div><table id="batchout"><tr><th>帳號</th><th>姓名</th><th>單位</th><th>臨時密碼</th></tr>${S.tab.batchOut.map(u => `<tr><td><b>${esc(u.id)}</b></td><td>${esc(u.name)}</td><td>${esc(u.dept)}</td><td class="mono">${esc(u.password)}</td></tr>`).join('')}</table><div class="syn"><button class="b l" onclick="S.tab.batchOut=null;A.accTab('acc')">我已經複製好了，關閉</button></div>`
-        : `<textarea id="batchrows" rows="4" placeholder="一行一位：帳號,姓名,單位（單位可省略）&#10;例如：&#10;e10234,王小明,客服中心&#10;e10567,李小華,信義分行"></textarea><div class="syn"><button class="b" onclick="A.batchUsers()">建立帳號並產生臨時密碼</button><span class="mut sm">一次最多 200 位${real ? '' : '；目前是示範模式，切換為帳號密碼登入後這些帳號才用得到'}</span></div>`}</div>`;
-    return head('帳號與權限', '誰可以登入、誰可以改什麼、誰可以核准什麼。帳號異動與政策調整都走覆核，並留下稽核紀錄', tab === 'acc' ? `<span class="mut sm">變更風險 ${riskTag('高')}</span><button class="b g" onclick="A.sel('users','__new')">＋ 新增帳號</button>` : '') + top + seg + body;
+        : acc.mode === 'demo' ? '<div class="note b">示範模式下任何人都能切換身分，所以不能建立帳號、發臨時密碼。請先在上方切換為帳號密碼登入。</div>' : `<textarea id="batchrows" rows="4" placeholder="一行一位：帳號,姓名,單位（單位可省略）&#10;例如：&#10;e10234,王小明,客服中心&#10;e10567,李小華,信義分行"></textarea><div class="syn"><button class="b" onclick="A.batchUsers()">建立帳號並產生臨時密碼</button><span class="mut sm">一次最多 200 位${real ? '' : '；目前是示範模式，切換為帳號密碼登入後這些帳號才用得到'}</span></div>`}</div>`;
+    return head('帳號與權限', '誰可以登入、誰可以改什麼、誰可以核准什麼。帳號異動與政策調整都走覆核，並留下稽核紀錄', tab === 'acc' ? `<span class="mut sm">變更風險 ${riskTag('高')}</span>${acc.mode === 'demo' ? '<span class="mut sm">示範模式不能新增帳號</span>' : '<button class="b g" onclick="A.sel(\'users\',\'__new\')">＋ 新增帳號</button>'}` : '') + top + seg + body;
   },
 
   async report() {
@@ -1164,7 +1166,8 @@ const P = {
           <tr><td>近 7 天</td><td>${(u.week || 0).toLocaleString('en-US')} 次呼叫${u.week_limited ? `，其中 ${u.week_limited} 次因超過上限被擋` : ''}${u.today_errors ? `；今日錯誤 ${u.today_errors} 次` : ''}</td></tr></table>
         ${key && key.id === doc.id ? `<div class="tmpw" id="apikey" style="font-size:15px">${esc(key.key)}</div><div class="note">請立刻複製到對方系統的密碼庫。離開這一頁就看不到了；遺失只能重新產生（舊的同時失效）。</div>
           <div class="syn"><button class="b l" onclick="A.apiTry()">用這把金鑰試打一次</button></div>${S.tab.apiOut ? `<pre class="apipre" id="apiout">${esc(S.tab.apiOut)}</pre>` : ''}` : ''}
-        ${canKey ? `<div class="syn"><button class="b" onclick="A.apiKey('${doc.id}','key',${u.has_key})">${u.has_key ? '重新產生金鑰' : '產生金鑰'}</button><button class="b bad" onclick="A.apiKey('${doc.id}','revoke',true)"${u.has_key ? '' : ' disabled'}>撤銷金鑰</button></div>` : '<div class="note b">產生與撤銷金鑰需要系統管理員或數據團隊。</div>'}</div>`; }});
+        ${demoMode() ? `<div class="note b">示範模式下任何人都能切換身分，所以不發 API 金鑰（切換為帳號密碼或單一登入後才能產生）。可以先按下方按鈕試打，看對方系統會收到什麼（不產生任何憑證）。</div><div class="syn"><button class="b l" onclick="A.apiTryDemo('${doc.id}')">試打一次（不發金鑰）</button>${u.has_key ? `<button class="b bad" onclick="A.apiKey('${doc.id}','revoke',true)">撤銷金鑰</button>` : ''}</div>${S.tab.apiOut && S.tab.apiOutId === doc.id ? `<pre class="apipre" id="apiout">${esc(S.tab.apiOut)}</pre>` : ''}`
+          : canKey ? `<div class="syn"><button class="b" onclick="A.apiKey('${doc.id}','key',${u.has_key})">${u.has_key ? '重新產生金鑰' : '產生金鑰'}</button><button class="b bad" onclick="A.apiKey('${doc.id}','revoke',true)"${u.has_key ? '' : ' disabled'}>撤銷金鑰</button></div>` : '<div class="note b">產生與撤銷金鑰需要系統管理員或數據團隊。</div>'}</div>`; }});
     const ep = [['POST', '/v1/chat', '送出一則客戶訊息，取得回覆、是否轉真人、建議按鈕、來源'], ['POST', '/v1/feedback', '回報客戶按了滿意或不滿意；不滿意的會進回覆審核'],
       ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因），專員不用請客戶再說一次'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
     return head('對外 API', '讓行內的 App 後端、客服系統用程式呼叫 Agent。每個系統一把金鑰、限定通路、有流量上限；和管理畫面的登入分開', `<span class="mut sm">變更風險 ${riskTag('高')}</span><a class="b l" href="/v1/openapi.json" target="_blank" rel="noopener">OpenAPI 規格</a><button class="b g" onclick="A.sel('api_clients','__new')">＋ 新增用戶端</button>`)
@@ -1297,7 +1300,9 @@ const A = {
   async modeSet(m) { await guard(async () => { const body = {mode: m};
     if (m === 'accounts') { if ($('md_p').value !== $('md_p2').value) throw new Error('兩次輸入的密碼不一樣'); body.password = $('md_p').value; }
     else if (!confirm('切回示範模式後，任何人都能在右上角切換身分、不用密碼。確定嗎？')) return;
-    await api('POST', '/api/security/mode', body); $('drawer').classList.remove('on'); await boot(); toast(m === 'accounts' ? '✓ 已改為帳號密碼登入' : '已切回示範模式', m === 'accounts' ? '' : 'w'); await render(); }); },
+    const r = await api('POST', '/api/security/mode', body); if (r.pending) { toast('已送出申請；風控法遵核准後才會切回示範模式', 'w'); return renderBack(); } $('drawer').classList.remove('on'); await boot(); toast(m === 'accounts' ? '✓ 已改為帳號密碼登入' : '已切回示範模式', m === 'accounts' ? '' : 'w'); await render(); }); },
+  async modeDecide(d) { await guard(async () => { if (d === 'approve' && !confirm('核准後整站切回示範模式，所有人登出，之後任何人都能切換身分。確定嗎？')) return;
+    const r = await api('POST', '/api/security/mode/decide', {decision: d}); if (r.mode === 'demo') { await boot(); toast('已切回示範模式', 'w'); return render(); } toast('已退回申請'); await renderBack(); }); },
   async accAct(id, act) { await guard(async () => { if (act === 'temp' && !confirm('發臨時密碼會讓這個帳號原本的密碼失效，並登出它所有裝置。確定嗎？')) return;
     const r = await api('POST', `/api/accounts/${id}/${act}`, {});
     if (act === 'temp') drawer(closeBtn('臨時密碼') + `<div class="g"><b>請當面或以行內安全管道交給本人</b>這組密碼只顯示這一次，關閉後無法再查；本人第一次登入時系統會要求改掉。</div><div class="tmpw" id="tmpw">${esc(r.password)}</div><div class="note">平台不會寄出密碼，也不會寫進稽核紀錄；稽核只記「誰在何時替誰發了臨時密碼」。</div>`);
@@ -1313,6 +1318,8 @@ const A = {
     const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get('Content-Disposition') || '').replace(/.*filename="([^"]+)".*/, '$1') || 'report.html'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('✓ 已下載；用瀏覽器開啟後可列印或另存 PDF'); }); },
   async apiKey(id, act, had) { await guard(async () => { if (act === 'revoke' ? !confirm('撤銷後，對方系統立刻無法呼叫。確定嗎？') : had && !confirm('重新產生後，舊金鑰立刻失效，對方系統要換上新的才能繼續呼叫。確定嗎？')) return;
     const r = await api('POST', `/api/apiclients/${id}/${act}`, {}); S.tab.apiKey = act === 'key' ? {id, key: r.key} : null; S.tab.apiOut = ''; toast(act === 'key' ? '✓ 金鑰已產生，請立刻複製' : '已撤銷', act === 'key' ? '' : 'w'); await renderBack(); }); },
+  async apiTryDemo(id) { await guard(async () => { const r = await api('POST', `/api/apiclients/${id}/try`, {});
+    S.tab.apiOutId = id; S.tab.apiOut = `${r.request.method} ${r.request.path}\n${JSON.stringify(r.request.body)}\n\nHTTP ${r.status}\n` + JSON.stringify(r.body, null, 2); await renderBack(); }); },
   async apiTry() { await guard(async () => { const k = S.tab.apiKey, c = byId('api_clients', k.id), staff = (c.channels || [])[0] === 'staff';
     const r = await fetch('/v1/chat', {method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + k.key}, body: JSON.stringify({customer_id: 'C001', text: staff ? '有沒有更適合我的卡？' : '幣倍卡機場貴賓室可以用幾次'})});
     S.tab.apiOut = 'HTTP ' + r.status + '\n' + JSON.stringify(await r.json(), null, 2); await renderBack(); }); },

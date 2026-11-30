@@ -539,27 +539,24 @@ async def main():
         await pg.evaluate("A.view('back')")
         await settle()
 
-        # 14c 對外 API：產生金鑰（只顯示一次）→ 用金鑰試打 → 用量跟著增加
+        # 14c 對外 API：示範模式不發金鑰（任何人都能切換身分）→ 不發金鑰試打，看對方系統會收到什麼
         await pg.select_option("#user", "u_data")
         await settle()
         await open_("api")
         await pg.evaluate("A.sel('api_clients','app_backend')")
         await settle()
-        assert "尚未發金鑰" in await pg.inner_text("#main")
-        await pg.click("text=產生金鑰")
-        await pg.wait_for_selector("#apikey")
-        api_key = await pg.inner_text("#apikey")
-        assert api_key.startswith("fp_")
-        await pg.click("text=用這把金鑰試打一次")
+        body = await pg.inner_text("#main")
+        assert "尚未發金鑰" in body and "不發 API 金鑰" in body, body[:300]
+        assert not await pg.is_visible("text=產生金鑰"), "示範模式不應該有產生金鑰的按鈕"
+        await pg.click("button:has-text('試打一次（不發金鑰）')")
         await pg.wait_for_selector("#apiout")
         out = await pg.inner_text("#apiout")
         assert "HTTP 200" in out and '"messages"' in out and "4 次" in out and "trace" not in out, out[:300]
-        body = await pg.inner_text("#main")
-        assert "可呼叫" in body and "/v1/chat" in body
+        assert "/v1/chat" in await pg.inner_text("#main")
         await shot("api")
         await pg.evaluate("A.sel('api_clients','cc_desk')")
         await settle()
-        assert api_key not in await pg.inner_text("#main"), "換一個用戶端後不應該還看得到金鑰"
+        assert not await pg.is_visible("#apiout"), "換一個用戶端後不應該還看得到上一個的試打結果"
 
         # 14d 成效報告：有門檻、有結果；含模擬流量時要明講
         await open_("report")
