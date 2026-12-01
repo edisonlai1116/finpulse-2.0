@@ -31,7 +31,19 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     low = (text or "").lower()
     # 情境可以要求「問題裡還要有這些字之一」（need_words）或「有這些字就不是」（unless_words）：
     # 例如投資婉拒只在「推薦／要買／建議」這類請教時才攔，「刷卡買基金算不算一般消費」是信用卡問題，不攔
-    word_ok = lambda s: (not s.get("need_words") or any(w.lower() in low for w in s["need_words"])) and not any(w.lower() in low for w in s.get("unless_words", []))
+    word_ok = lambda s: (not s.get("need_words") or any(w.lower() in low for w in s["need_words"])) and not any(w.lower() in low for w in s.get("unless_words", [])) \
+        and (not s.get("need_named") or names_card())
+    _nc = []
+
+    def names_card():
+        """問題有沒有點名某張卡（商品資料庫或知識庫的信用卡筆記）。情境設 need_named 時才算，例如「我要申請幣倍卡」才走申辦。"""
+        if not _nc:
+            flat = low.replace(" ", "")
+            hit = any(len(n) >= 2 and n in flat for p in cfg.get("products", {}).values()
+                      for n in (str(p.get("name", "")).lower().replace(" ", ""), str(p.get("short", "")).lower().replace(" ", ""), str(p.get("short", "")).lower().replace(" ", "").replace("卡", "")))
+            hit = hit or any(cfg["notes"][i].get("type") == "信用卡" for i in knowledge.mentions(cfg, text or "", channel))
+            _nc.append(hit)
+        return _nc[0]
     triggered = [s for s in cfg["skills"].values() if set(U["ids"]) & set(s["triggers"]) and word_ok(s)]
     matched = [s for s in triggered if s["id"] in owner]
     keep = {}
@@ -80,7 +92,7 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
                     break
             if not chosen and kb:
                 chosen = [kb]  # 最後一道：知識庫也沒有，就老實說不知道並記成知識缺口
-    elif chosen and kb_ok and named and kb not in chosen and not resumed and not excl and all(s["risk"] != "高" for s in chosen):
+    elif chosen and kb_ok and named and kb not in chosen and not resumed and not excl and all(s["risk"] != "高" and not s.get("no_kb") for s in chosen):
         chosen = chosen + [kb]  # 點名了某個商品或活動 → 補上知識庫的正式內容
     return {"plan": [(owner[s["id"]], s) for s in chosen], "unavailable": unavailable, "resumed": resumed, "kb_reason": why, "triggered": bool(matched),
             "agents_online": [a["name"] for a in agents]}

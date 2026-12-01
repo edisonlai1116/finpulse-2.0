@@ -219,6 +219,64 @@ def fee_status(ctx):
     return dict(first, items=items, n=len(items))
 
 
+def _named_product(ctx):
+    """問題點名的商品（不限客戶持有）；名稱長的先比，避免「現金回饋 JCB 卡」被「現金回饋」吃掉。"""
+    low = (ctx.text or "").lower().replace(" ", "")
+    best = None
+    for p in ctx.cfg["products"].values():
+        if p.get("status", "已發布") != "已發布":
+            continue
+        for n in (p.get("name", ""), p.get("short", ""), p.get("short", "").replace("卡", "")):
+            n = n.lower().replace(" ", "")
+            if len(n) >= 2 and n in low and (not best or len(n) > best[0]):
+                best = (len(n), p)
+    return best[1] if best else None
+
+
+@tool("apply_info")
+def apply_info(ctx):
+    """申辦：點名哪張卡就給那張的官網申辦入口（商品欄位 apply_url；商品資料庫沒有的卡，用知識庫卡片筆記的官網來源）。
+    沒點名時列出客戶還沒有的卡，請客戶選。"""
+    held = {k["id"] for k in ctx.bank.cards(ctx.cid)}
+    others = [{"short": p["short"], "reward": p.get("reward", ""), "domestic": p.get("domestic", 0), "overseas": p.get("overseas", 0)}
+              for p in ctx.cfg["products"].values() if p["id"] not in held and p.get("status", "已發布") == "已發布"]
+    out = {"found": False, "held": False, "others": others, "first": others[0]["short"] if others else "幣倍卡",
+           "name": "", "short": "", "url": "", "reward": "", "domestic": 0, "overseas": 0, "fee_note": ""}
+    p = _named_product(ctx)
+    if p:
+        out.update(found=bool(p.get("apply_url")), held=p["id"] in held, name=p["name"], short=p["short"], url=p.get("apply_url", ""),
+                   reward=p.get("reward", ""), domestic=p.get("domestic", 0), overseas=p.get("overseas", 0), fee_note=p.get("fee_note", "依官網公告"))
+        ctx.access("商品資料庫", "申辦入口", f"{p['name']}：{out['url'] or '未登錄'}" + ("（客戶已持有）" if out["held"] else ""))
+        return out
+    today = ctx.cfg["settings"]["business"]["today"]
+    for nid in knowledge.mentions(ctx.cfg, ctx.text or "", ctx.channel):
+        n = ctx.cfg["notes"][nid]
+        if n.get("type") == "信用卡" and str(n.get("source", "")).startswith("https://") and knowledge.usable(n, today, ctx.channel):
+            out.update(found=True, name=n["title"], short=n["title"], url=n["source"])
+            ctx.access("知識庫", "申辦入口", f"{n['title']}：{n['source']}（查核 {n.get('checked', '—')}）")
+            return out
+    ctx.access("商品資料庫", "還沒持有的卡", "、".join(o["short"] for o in others) or "全部都有")
+    return out
+
+
+@tool("fx_fee_info")
+def fx_fee_info(ctx):
+    """國外交易手續費：點名哪張卡就答那張，沒點名就列客戶持有的卡（商品欄位 fx_fee、fx_fee_note、fx_fee_src），並附國外一般回饋（含等級加碼）。"""
+    p = _named_product(ctx)
+    pids = [p["id"]] if p else [k["id"] for k in ctx.bank.cards(ctx.cid) if k["id"] in ctx.cfg["products"]]
+    items = []
+    for pid in pids:
+        q = ctx.cfg["products"][pid]
+        add, _, _ = _tier_add(ctx, pid) if pid in {k["id"] for k in ctx.bank.cards(ctx.cid)} else (0, "", 0)
+        items.append({"name": q["name"], "fee": q.get("fx_fee", 1.5), "overseas": round(q.get("overseas", 0) + add, 2)})
+    first = ctx.cfg["products"][pids[0]] if pids else {}
+    fee = first.get("fx_fee", 1.5)
+    ctx.access("商品資料庫", "國外交易手續費", "、".join(f"{i['name']} 約 {i['fee']}%・國外回饋 {i['overseas']}%" for i in items) or f"約 {fee}%")
+    src = first.get("fx_fee_src", "")
+    return {"fee": fee, "note": first.get("fx_fee_note", "依官網公告"), "items": items, "src": src,
+            "src_name": "永豐銀行信用卡收費一覽表" if "fee_zh-tw" in src else "官網公告"}
+
+
 @tool("benefit_status")
 def benefit_status(ctx, kind="lounge"):
     """權益：先看持有的卡在商品資料庫有沒有這項權益，再向權益系統查今年剩幾次。
@@ -251,7 +309,7 @@ def recent_transaction(ctx):
 
 RESTORE_WORDS = ("恢復", "解除暫停", "找到了", "卡片找到", "卡找到", "解凍")
 RESTORE_NOT = ("不要恢復", "別恢復", "不用恢復", "先不要恢復", "不想恢復", "還沒找到", "沒找到", "找不到")
-STOP_WORDS = ("掉", "遺失", "不見", "被偷", "盜刷", "不是我刷", "沒有刷", "沒刷", "暫停", "停卡", "凍結", "冒用")
+STOP_WORDS = ("掉", "遺失", "不見", "被偷", "盜刷", "不是我刷", "沒有刷", "沒刷", "暫停", "停卡", "停用", "鎖卡", "凍結", "冒用")
 DISPUTE_WORDS = ("盜刷", "不是我刷", "沒有刷", "沒刷", "重複扣款", "這筆")
 
 
@@ -344,7 +402,7 @@ TARGET_LIMIT = re.compile(r"(調高|調整|提高|拉高|調低|降低|調降|�
 LOWER_LIMIT = re.compile(r"調低|降低|調降|減少|降到|降為|降至")
 
 
-CATEGORY_RATE = {"網購": "online"}  # 消費類別用商品資料庫的哪一個回饋欄位；沒列的用國內一般回饋
+CATEGORY_RATE = {"網購": "online", "行動支付": "domestic"}  # 消費類別用商品資料庫的哪一個回饋欄位；沒列的用國內一般回饋
 
 
 @tool("compare_domestic")
@@ -362,9 +420,18 @@ def compare_domestic(ctx):
         rows.append({"id": k["id"], "rate": round(base + add, 2), "base": base, "tier": tier if add else "", "cap": cap})
     rows.sort(key=lambda r: -r["rate"])
     cat_name = cat + ("消費" if not cat.endswith("消費") else "")
+    # 問題點名的通路（例如 LINE Pay）有進行中的加碼活動：一起列出，持有與沒持有分開講
+    low, held = (ctx.text or "").lower().replace(" ", ""), {k["id"] for k in cards}
+    camps = []
+    for k in ctx.cfg.get("campaigns", {}).values():
+        words = [w.lower().replace(" ", "") for w in k.get("merchants", [])]
+        if k.get("status") == "已發布" and k["start"] <= ctx.today <= k["end"] and words and any(w in low for w in words):
+            camps.append({"name": k["name"], "card": k["card"], "bonus": k.get("bonus", 0), "note": k.get("exclusions", "依官網公告"), "end": k["end"], "held": k["card"] in held})
+    if camps:
+        ctx.access("活動資料庫", "通路加碼活動", "、".join(f"{c['name']}（{_nm(ctx, c['card'])}）" for c in camps))
     ctx.access("商品資料庫", f"{cat_name}一般回饋", "、".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows))
     ctx.session["best_card"] = rows[0]["id"]
-    return {"cat_name": cat_name, "n_cards": len(rows), "best": rows[0], "second": rows[1] if len(rows) > 1 else None,
+    return {"cat_name": cat_name, "n_cards": len(rows), "best": rows[0], "second": rows[1] if len(rows) > 1 else None, "camps": camps,
             "calc": f"{cat_name}：" + " ＞ ".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows)}
 
 

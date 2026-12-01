@@ -70,7 +70,18 @@ class FollowUpTest(unittest.TestCase):
         r = self.talk(["幣倍卡年費多少", "這期卡費多少？"])[-1]
         self.assertEqual(r["meta"]["skills"], ["bill"], "完整的問題不受上一題影響")
 
+    def _kb_only_fx_fee(self):
+        """0.26.4 起國外交易手續費由商品欄位的情境回答；這裡把那個情境拿掉（停用的情境會回「尚未開放」），測知識庫本身的引用規則。"""
+        self.s.delete("skills", "fx_fee")
+
+    def test_fx_fee_is_answered_from_product_fields(self):
+        r = self.talk(["幣倍卡國外交易手續費多少"])[0]
+        self.assertEqual(r["meta"]["skills"], ["fx_fee"])
+        self.assertIn("1.5%", runtime.reply_text(r))
+        self.assertTrue(any(a["source"] == "商品資料庫" and "國外交易手續費" in a["what"] for a in r["trace"]["accesses"]))
+
     def test_pointer_section_is_resolved_to_the_note_it_points_at(self):
+        self._kb_only_fx_fee()
         a, b = self.talk(["幣倍卡國外交易手續費多少", "那年費呢"])
         self.assertIn("1.5%", runtime.reply_text(a))
         self.assertEqual(a["trace"]["retrieval"]["top"], "《海外刷卡手續費》〈手續費多少〉")
@@ -82,6 +93,7 @@ class FollowUpTest(unittest.TestCase):
         r = self.talk(["保倍卡機場貴賓室"])[0]
         self.assertNotIn("免費 4 次", runtime.reply_text(r), "幣倍卡的權益不能拿來回答保倍卡")
         self.assertFalse(r["trace"].get("retrieval"))
+        self._kb_only_fx_fee()
         r = self.talk(["DAWAY卡國外手續費多少"])[0]
         self.assertEqual(r["trace"]["retrieval"]["top"], "《海外刷卡手續費》〈手續費多少〉", "卡片筆記沒寫、常見問題有寫 → 引用常見問題")
         self.assertEqual(self.talk(["DAWAY卡國外回饋多少"])[0]["trace"]["retrieval"]["top"], "《永豐DAWAY卡》〈回饋〉")
@@ -247,6 +259,7 @@ class VectorTest(unittest.TestCase):
 
     def test_vector_only_hit_is_dropped_when_the_model_says_it_cannot_answer(self):
         self.on()
+        self.s.delete("skills", "fx_fee")  # 0.26.4 起這題由商品欄位情境回答；拿掉它才測得到「只靠向量」的路徑
         text, r = self.ask("出國刷卡會被收什麼服務費")     # 語意找得到段落，但假對話模型回「無法回答」
         self.assertIn("沒有把握", text)
         self.assertNotIn("來源：", text)
