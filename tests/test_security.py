@@ -244,7 +244,7 @@ class ComplianceTest(unittest.TestCase):
     def test_mapping_is_backed_by_live_evidence_and_never_overclaims(self):
         d = compliance.assess(self.s, self.cfg, llm.CONN.public()["active"])
         self.assertEqual(sum(d["tally"].values()), len(d["items"]))
-        self.assertEqual({r["source"] for r in d["items"]}, {"ai", "agent", "aiact", "bank"})
+        self.assertEqual({r["source"] for r in d["items"]}, {"ai", "agent", "aiact", "bank", "sec"})
         for r in d["items"]:
             self.assertFalse(r["status"] == compliance.OK and r["gap"], r["ask"])  # 還有缺口就不能標已具備
         by = {r["ask"]: r for r in d["items"]}
@@ -260,7 +260,20 @@ class ComplianceTest(unittest.TestCase):
         by = {r["ask"]: r for r in d2["items"]}
         self.assertIn("變更單 1 張", by["對 AI 的使用負責，有明確的權責與覆核"]["proof"])
         self.assertIn("轉真人 1 則", by["人類可控：重要決定不交給 AI"]["proof"])
+        # 金管會資安強化措施（五大防線）：依公開報導整理、標明非原文；舉證即時算，缺口照寫
+        src = next(x for x in d2["sources"] if x["id"] == "sec")
+        self.assertIn("非金管會原文", src["note"])
+        sec = {r["ref"]: r for r in d2["items"] if r["source"] == "sec"}
+        self.assertEqual(len({k.split("｜")[0] for k in sec}), 6)  # 五大防線＋董事會提報
+        self.assertEqual(sec["防線二｜身分與多因子驗證"]["status"], compliance.TODO)  # 示範模式：不能說有多因子
+        self.assertIn("多因子", sec["防線二｜身分與多因子驗證"]["gap"])
+        self.assertIn("沒有有效期限", sec["防線二｜API 金鑰與服務帳號"]["proof"])
+        self.assertEqual(sec["防線二｜API 金鑰與服務帳號"]["status"], compliance.PART)
+        self.assertIn("轉真人", json.dumps(d2["items"], ensure_ascii=False))
+        f = compliance.assess(self.s, self.s.snapshot(), None, {"csp_script_self": False, "max_conn": 1, "backlog": 1, "timeout_s": 1, "json_depth": 1})
+        self.assertIn("仍允許內嵌程式", next(r for r in f["items"] if r["ref"] == "防線一｜縮減曝險面")["proof"])
         html = compliance.report_html(dict(d2, audit_head="abc"), "9.9.9", "測試<b>")
+        self.assertIn("五大防線", html)
         self.assertIn("信用卡 Agent", html)
         self.assertIn("測試&lt;b&gt;", html)
         self.assertNotIn("<script", html)

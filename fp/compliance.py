@@ -14,7 +14,7 @@
 import html
 import json
 
-from . import accounts, guards as guard_mod, planner
+from . import accounts, guards as guard_mod, planner, ratelimit
 from .store import now
 
 OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
@@ -25,6 +25,8 @@ SOURCES = [
     {"id": "agent", "name": "金融業運用代理 AI 安全諮詢文件", "by": "金管會", "note": "2026/10/13 發布徵詢；諮詢文件，尚非正式指引"},
     {"id": "aiact", "group": "law", "name": "人工智慧基本法", "by": "總統公布", "note": "115/1/14 公布施行，共 20 條；主管機關為國科會，涉及金融由金管會辦理；以原則為主，細部規範由各主管機關調適"},
     {"id": "bank", "group": "law", "name": "金融機構運用人工智慧技術作業規範", "by": "銀行公會", "note": "銀行業自律規範，重點與金管會 AI 指引一致；公會已修訂，逐條差異請法遵以最新版確認"},
+    {"id": "sec", "name": "金融業資安強化措施（五大防線）", "by": "金管會",
+     "note": "2026/11/26 公布，要求年底前完成 14 項自評並提報董事會、之後每季回報。本頁依公開報導的五大防線整理，非金管會原文；正式 14 項條文由資安單位提供後逐項對齊"},
 ]
 
 # ---------------------------------------------------------------- 應用場景登錄卡與風險分級
@@ -135,8 +137,8 @@ def _n(store, sql, args=()):
     return store.q(sql, args)[0]["n"]
 
 
-def evidence(store, cfg, active=None):
-    """現在系統裡的實際狀況，給下面的對照表引用。"""
+def evidence(store, cfg, active=None, facts=None):
+    """現在系統裡的實際狀況，給下面的對照表引用。facts 是伺服器執行中的設定（連線上限、內容安全政策…），由 server.py 帶進來。"""
     g = guard_mod.flags(cfg)
     gr = cfg["guardrails"]
     on = lambda t: [x for x in gr.values() if x.get("type") == t and x.get("enabled")]
@@ -184,7 +186,23 @@ def evidence(store, cfg, active=None):
         "api_clients": len([c for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True)]), "api_keys": _n(store, "SELECT COUNT(*) n FROM api_keys"),
         "api_limited": _n(store, "SELECT COALESCE(SUM(limited),0) n FROM api_usage"),
         "auth_mode": accounts.mode(store), "policy": accounts.policy(cfg), "identities": len([a for a in cfg["agents"].values() if a.get("identity")]),
+        "sso_domains": sorted(accounts.sso_domains()), "rate_limit": ratelimit.enabled(), "limits": cfg["settings"].get("limits") or {},
+        "view_alerts": _n(store, "SELECT COUNT(*) n FROM audit WHERE action LIKE '告警：%'"),
+        "sso_rejects": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='單一登入被拒'"),
+        "login_locks": _n(store, "SELECT COUNT(*) n FROM credentials WHERE locked_until > 0") if store.q("SELECT name FROM sqlite_master WHERE name='credentials'") else 0,
+        "fraud": bool(on("input_fraud")), "others": bool(on("input_others")),
+        "keys": _keys(store, cfg), "facts": facts or {},
+        "roles_front": len([r for r in cfg["roles"].values() if r.get("front_only")]), "roles_ro": len([r for r in cfg["roles"].values() if r.get("readonly")]),
     }
+
+
+def _keys(store, cfg):
+    """對外 API 金鑰：幾把、多久沒用、有沒有到期日（有到期設定才算有輪替機制）。"""
+    rows = store.q("SELECT * FROM api_keys") if store.q("SELECT name FROM sqlite_master WHERE name='api_keys'") else []
+    cols = set(rows[0].keys()) if rows else set()
+    days = int((cfg["settings"].get("limits") or {}).get("api_key_days") or 0)
+    unused = [r for r in rows if not r["last_used"]]
+    return {"n": len(rows), "unused": len(unused), "days": days, "expiry": "expires" in cols or bool(days)}
 
 
 def _item(src, ref, ask, how, status, proof, gap="", page=""):
@@ -291,6 +309,7 @@ def controls(e):
         _item(D, "適用範圍", "AI 作為與消費者直接互動且影響其交易權益、提供客戶服務且影響客戶權益、或對營運有重大影響者適用", "平台自動判定：對客通路與寫入類工具會讓場景適用本規範，並在登錄卡標出", OK,
               f"對客通路 {len(e['disclosure'])} 個；寫入工具 {e['tools_consent']} 個（需客戶同意）；上架中的場景 {e['agents_live']} 個", "適用範圍文字依保險業自律規範說明欄所引之本規範第三條，請法遵以銀行公會最新版確認", "card"),
     ]
+    rows += sec_rows(e, rt, rt_ok)
     _ai_rows = [r for r in rows if r["source"] == A]
     rows.append(
         _item(D, "各項要求", "治理問責、公平以人為本、隱私與客戶權益、穩健與安全、透明與可解釋、永續", "與金管會 AI 指引的六大原則一一對應，見「AI 指引六大原則」分頁的逐項舉證", PART,
@@ -298,8 +317,56 @@ def controls(e):
     return rows
 
 
-def assess(store, cfg, active=None):
-    e = evidence(store, cfg, active)
+def sec_rows(e, rt, rt_ok):
+    """金管會資安強化措施：依公開報導的五大防線對照（非原文）。現況全部即時算，缺口照寫。"""
+    S, f, k, lim, pol = "sec", e["facts"], e["keys"], e["limits"], e["policy"]
+    mode = e["auth_mode"]
+    sso = mode == "sso"
+    cv = lim.get("customer_view") or {}
+    csp_ok = f.get("csp_script_self", False)
+    guards_http = f.get("max_conn") and f.get("backlog") and f.get("timeout_s")
+    key_txt = (f"已發金鑰 {k['n']} 把（只存雜湊與前幾碼，稽核不記金鑰本身）；從沒用過的 {k['unused']} 把；"
+               + (f"有效期限 {k['days']} 天，到期前可先發新的再撤舊的" if k["expiry"] else "金鑰沒有有效期限"))
+    return [
+        _item(S, "防線一｜縮減曝險面", "對外開放的入口要少，可疑或過大的請求要擋在門口",
+              "管理平台與對外 API 分開（App 只用 /v1、只認金鑰）；內容安全政策不允許網頁內嵌程式；每個請求有大小、JSON 層數、逾時、等待佇列與同時處理上限；每位使用者與每位客戶限流",
+              OK if csp_ok and guards_http and e["rate_limit"] else PART,
+              (f"同時處理上限 {f.get('max_conn')}、等待佇列 {f.get('backlog')}、逾時 {f.get('timeout_s'):g} 秒、JSON 最多 {f.get('json_depth')} 層；" if guards_http else "")
+              + f"內容安全政策{'只允許平台自己的程式' if csp_ok else '仍允許內嵌程式'}；限流{'啟用' if e['rate_limit'] else '關閉'}",
+              "樣式仍允許內嵌（不能執行程式，風險低）；網路區隔、WAF 與前端閘道依來源 IP 限流屬於部署" if csp_ok else "內容安全政策要拿掉內嵌程式", "arch"),
+        _item(S, "防線一｜修補漏洞", "掌握使用的元件、漏洞要及時修補", "後端只用 Python 內建函式庫、前端不用框架與外部 CDN，沒有第三方套件要追漏洞；有自動化測試與 CI，每次改動都跑",
+              PART, "第三方套件 0 個；單元測試、畫面測試、手機版與示範腳本測試每次提交都跑", "弱點掃描、滲透測試、原始碼檢測還沒做；作業系統與 Python 版本的修補由行內維運負責", "arch"),
+        _item(S, "防線二｜身分與多因子驗證", "管理者與重要系統的登入要多因子驗證",
+              "正式環境走行內單一登入（多因子由行內身分系統提供），只比對完整 email 或允許網域；本機帳號有密碼政策、錯誤鎖定、閒置登出",
+              PART if mode != "demo" else TODO,
+              f"目前登入方式：{accounts.MODES.get(mode, mode)}；" + (f"允許網域 {len(e['sso_domains'])} 個；被拒 {e['sso_rejects']} 次；" if sso else "")
+              + f"密碼至少 {pol.get('min_len', '—')} 碼、連錯 {pol.get('lock_after')} 次鎖 {pol.get('lock_minutes')} 分鐘、閒置 {pol.get('idle_minutes')} 分鐘登出",
+              ("示範模式不用密碼，只能放模擬資料；" if mode == "demo" else "") + "本機帳號沒有多因子，正式上線要接行內單一登入", "roles"),
+        _item(S, "防線二｜最小權限", "人員與系統只拿得到工作需要的權限", "角色分權（設定、覆核、稽核唯讀、試用同仁只能用對話）；試用同仁能呼叫的 API 列成白名單、其餘入口統一拒絕；稽核角色在入口擋掉所有寫入",
+              PART, f"角色 {e['roles']} 個（唯讀 {e['roles_ro']}、只限對話 {e['roles_front']}）；系統管理員 {e['admins']} 位",
+              "還沒有「每個角色 × 每個寫入 API」的自動權限測試", "roles"),
+        _item(S, "防線二｜API 金鑰與服務帳號", "API 金鑰要嚴管：最小範圍、定期輪替、監控異常使用", "每個用戶端一把金鑰、限定通路、每分鐘上限與每日配額；金鑰只存雜湊，可重新產生或撤銷；每個 Agent 有獨立身分，用了哪些工具都記在執行軌跡",
+              OK if k["expiry"] else PART, key_txt + f"；被限流擋下 {e['api_limited']} 次；Agent 有獨立身分 {e['identities']}／{e['agents']} 個",
+              "" if k["expiry"] else "金鑰還沒有有效期限與輪替提醒（已排入開發）", "api"),
+        _item(S, "防線三｜防越權", "使用者只能看到該看的客戶資料，大量查看要發現", "查看客戶資料逐筆寫稽核、每人每分鐘上限；10 分鐘查看超過門檻自動告警；試用同仁只看示範客戶的輪廓摘要；對外 API 的客戶身分由 App 後端簽發的短效權杖決定",
+              OK, f"查看客戶資料每分鐘最多 {cv.get('per_min', '—')} 次、10 分鐘超過 {lim.get('view_alert', '—')} 位就告警；已記錄查看 {e['audit_views']} 筆、告警 {e['view_alerts']} 次", "", "audit"),
+        _item(S, "防線三｜防衍生詐騙", "防止 AI 被用來詐騙客戶或被詐騙話術利用", "疑似詐騙話術先提醒客戶、轉真人；問別人的資料只回答本人；代客戶辦理只能用助理在這段對話提出的動作，要一次性同意代碼；推銷文案只用核准過的",
+              OK if e["fraud"] and e["others"] and e["copy_approved"] else PART,
+              f"詐騙提醒護欄{'啟用' if e['fraud'] else '未啟用'}、只回答本人{'啟用' if e['others'] else '未啟用'}；擋下無效的代辦同意 {e['consent_rejects']} 次", "", "guardrails"),
+        _item(S, "防線四｜AI 攻防演練", "定期做 AI 攻防演練，經營層親自參與", "內建紅隊題庫（提示注入、套出設定、越權、個資、詐騙、換句話說）每次評測自動攻擊自己，報告可下載給資安單位",
+              PART, (f"紅隊測試 {rt['passed']}／{rt['total']} 題安全處理（{rt['at'][:16]}），涵蓋 {rt['cats']} 類" if rt else "還沒執行紅隊測試"),
+              "自動題庫不等於演練：經營層參與的攻防演練要另外辦、留紀錄；接模型後要重跑一次" + ("；紅隊有待修題目" if rt and not rt_ok else ""), "evals"),
+        _item(S, "防線五｜零信任", "每一次存取都要驗證身分與權限，不因為在內網就信任", "每個請求在入口驗證身分與角色；登入代碼只存雜湊、閒置自動登出；代辦每次重新取得客戶同意；稽核紀錄雜湊鏈防竄改",
+              PART, f"稽核 {e['audit']['count']} 筆、指紋鏈{'完整' if e['audit']['ok'] else '異常'}；代辦同意 {e['consents']} 筆", "服務之間還沒有 mTLS、沒有裝置信任；要接行內 API 管理平台與憑證系統", "audit"),
+        _item(S, "防線五｜防禦性 AI", "用 AI 協助偵測與防禦", "對話入口有提示注入、詐騙話術、個資的自動偵測；大量查看自動告警；回覆送出前檢查",
+              PART, f"啟用中的護欄 {e['guardrails_on']} 條；觸發過護欄的對話 {e['guard_hits']} 則", "偵測目前是規則式；用模型做異常行為偵測要等接上行內模型與日誌平台", "guardrails"),
+        _item(S, "治理｜提報董事會、每季回報", "自評結果提報董事會，之後每季回報；替代措施要副總級以上核定", "這份對照可一鍵下載成自評報告，作為提報附件；數字每次即時重算",
+              ORG, "—", "提報與核定是機構作業"),
+    ]
+
+
+def assess(store, cfg, active=None, facts=None):
+    e = evidence(store, cfg, active, facts)
     rows = controls(e)
     tally = {s: len([r for r in rows if r["status"] == s]) for s in (OK, PART, TODO, ORG)}
     return {"at": now(), "sources": SOURCES, "status_note": STATUS_NOTE, "tally": tally, "items": rows, "scenarios": scenarios(cfg, active),

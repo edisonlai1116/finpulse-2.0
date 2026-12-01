@@ -457,8 +457,17 @@ def customer_token(req):
 
 # ---------------------------------------------------------------- 合規對照
 
+# 只載入本站的程式與樣式、不准被別的網站內嵌。程式不允許內嵌（審查 R10）：畫面按鈕走 app.js 的事件委派，
+# 設定裡就算藏了 <img onerror=…> 也不會執行；唯一例外是登入頁那一段固定程式，以雜湊列入白名單。
+CSP = ("default-src 'self'; script-src 'self' " + auth.LOGIN_SCRIPT_HASH + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+       "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+
+
 def _assess():
-    data = compliance.assess(STORE, STORE.snapshot(), llm.CONN.public()["active"])
+    script_src = CSP.split("script-src", 1)[1].split(";", 1)[0]
+    facts = {"csp_script_self": "'unsafe-inline'" not in script_src, "max_conn": Server.max_conn, "backlog": Server.request_queue_size,
+             "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH}
+    data = compliance.assess(STORE, STORE.snapshot(), llm.CONN.public()["active"], facts)
     data["audit_head"] = STORE.audit_verify()["head"]
     return data
 
@@ -1563,8 +1572,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         # 只載入本站的程式與樣式、不准被別的網站內嵌。程式不允許內嵌（審查 R10）：畫面按鈕走 app.js 的事件委派，
         # 設定裡就算藏了 <img onerror=…> 也不會執行；唯一例外是登入頁那一段固定程式，以雜湊列入白名單。
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' " + auth.LOGIN_SCRIPT_HASH + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-                         "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", CSP)
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if self.headers.get("X-Forwarded-Proto", "") == "https":
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
