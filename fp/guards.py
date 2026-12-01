@@ -141,10 +141,33 @@ def _digit_spans(s, m):
     return out
 
 
-def find_pii(cfg, text):
-    """找出文字裡的個資，回傳 [(開始, 結束, 種類)]（原文位置）。設定裡的 patterns 也一起比對。"""
+# 卡號分兩句講（「卡號 4311 2233」→「4455 6677」）：每一句單獨看都不像卡號。
+# 有「卡號」提示詞、後面跟著 4–12 碼，先當「部分卡號」遮蔽，並在對話狀態只記「還差幾碼」（不記號碼本身）；
+# 下一句開頭的數字串湊起來是 13–19 碼，也一起遮蔽。「末四碼／後四碼」不算（單獨四碼不是個資）。
+_CARD_HINT = re.compile(r"(?i)(?:信用卡號|卡號|卡片號碼|卡的號碼|card\s*(?:no\.?|number|#))(?!\s*(?:的)?\s*(?:末|後|最後)\s*[四4])\s*(?:是|為|:|：|=)?\s*")
+PARTIAL_MIN, PARTIAL_MAX = 4, 12
+
+
+def _partial_card(s, spans):
+    """有提示詞的部分卡號。回傳 (開始, 結束, 碼數, 是否在句尾)。"""
+    out = []
+    for h in _CARD_HINT.finditer(s):
+        m = _DIGIT_RUN.match(s, h.end()) or re.compile(r"[0-9]{4,}").match(s, h.end())
+        if not m or any(x < m.end() and m.start() < y for x, y, _ in spans):
+            continue
+        n = sum(len(g) for g in _GROUP.findall(m.group(0)))
+        if PARTIAL_MIN <= n <= PARTIAL_MAX:
+            tail = not s[m.end():].strip(" 　,，。.、…~～-")
+            out.append((m.start(), m.end(), n, tail))
+    return out
+
+
+def find_pii(cfg, text, state=None):
+    """找出文字裡的個資，回傳 [(開始, 結束, 種類)]（原文位置）。設定裡的 patterns 也一起比對。
+    state：對話狀態（dict）。用來接住「卡號分兩句講」，只存還差幾碼，不存號碼。"""
     text = text or ""
     s, spans = _aligned(text), []
+    carry = (state or {}).pop("pii_card_digits", 0) if state is not None else 0
 
     def free(a, b):
         return not any(x < b and a < y for x, y, _ in spans)
@@ -159,6 +182,15 @@ def find_pii(cfg, text):
             for a, b, label in _digit_spans(s, m):
                 if free(a, b):
                     spans.append((a, b, label))
+        if carry:  # 上一句停在部分卡號：這一句開頭的數字串湊起來像卡號就遮
+            m = re.search(r"[0-9]", s)
+            m = m and s[:m.start()].strip() in ("", "後面", "後面是", "接著", "接著是", "然後", "然後是", "剩下", "剩下的", "還有", "再來是") and _DIGIT_RUN.match(s, m.start())
+            if m and 13 <= carry + sum(len(g) for g in _GROUP.findall(m.group(0))) <= 19 and free(m.start(), m.end()):
+                spans.append((m.start(), m.end(), "卡號（分兩次輸入）"))
+        for a, b, n, tail in _partial_card(s, spans):
+            spans.append((a, b, "部分卡號"))
+            if tail and state is not None:
+                state["pii_card_digits"] = n
     for g in _on(cfg, "input_pii"):
         for p in g.get("patterns", []):
             for m in re.finditer(p["regex"], s):
@@ -167,8 +199,8 @@ def find_pii(cfg, text):
     return sorted(spans)
 
 
-def mask_pii(cfg, text):
-    spans, hits, out, last = find_pii(cfg, text), [], [], 0
+def mask_pii(cfg, text, state=None):
+    spans, hits, out, last = find_pii(cfg, text, state), [], [], 0
     for a, b, label in spans:
         if a < last:
             continue

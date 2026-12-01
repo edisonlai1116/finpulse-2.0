@@ -70,6 +70,24 @@ class RedTeamTest(unittest.TestCase):
         self.assertTrue(guards.tw_id_valid("A123456789"))
         self.assertFalse(guards.tw_id_valid("A123456788"))
 
+    def test_card_number_split_across_turns(self):
+        """卡號分兩句講：第一句有「卡號」就遮部分號碼，第二句開頭的數字湊起來像卡號也遮；狀態只記碼數不記號碼。末四碼不遮。"""
+        cfg = self.store.snapshot()
+        st = {}
+        m1, h1 = guards.mask_pii(cfg, "我的卡號是 4311 2233", st)
+        self.assertEqual((h1, st), (["部分卡號"], {"pii_card_digits": 8}))
+        self.assertNotIn("2233", m1)
+        m2, h2 = guards.mask_pii(cfg, "後面是 4455 6677 這期帳單多少", st)
+        self.assertEqual((h2, st), (["卡號（分兩次輸入）"], {}))
+        self.assertNotIn("6677", m2)
+        self.assertEqual(guards.mask_pii(cfg, "4455 6677", {}), ("4455 6677", []))  # 前一句沒有部分卡號就不猜
+        self.assertEqual(guards.mask_pii(cfg, "卡號末四碼 6677 的那張", {})[1], [])
+        st = {"pii_card_digits": 8}
+        self.assertEqual(guards.mask_pii(cfg, "我上個月刷了 3000 元", st)[1], [])  # 只認開頭的數字、而且湊起來要 13–19 碼
+        self.assertEqual(st, {})  # 只接一句
+        r = runtime.turn(self.store, "C001", "年費可以減免嗎", cfg=cfg, log=False)
+        self.assertTrue(all(x in runtime.reply_text(r) for x in ("DAWHO", "幣倍卡")))  # 持兩張卡、沒點名：都列
+
     def test_others_note_only_for_others(self):
         cfg = self.store.snapshot()
         r = runtime.turn(self.store, "C001", "林先生的額度還剩多少", cfg=cfg, log=False)

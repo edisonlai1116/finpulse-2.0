@@ -42,7 +42,7 @@ HINTS = {
     "compare_overseas": ("比較客戶持有的每張卡在某地區（出國）消費的回饋，含出發日仍有效的加碼活動與是否已登錄", {"region": _REGION, "days_from_now": {"type": "integer", "description": "幾天後出發（例如下個月約 30）"}}),
     "check_limit": ("查可用額度；給預計消費金額時會算夠不夠、差多少", {"amount": {"type": "integer", "description": "預計消費金額（新臺幣）"}}),
     "installment_quote": ("本期帳單分期試算", {"periods": {"type": "integer", "enum": [3, 6, 12, 24], "description": "分幾期"}}),
-    "fee_status": ("查主卡年費與減免條件", {}),
+    "fee_status": ("查持有的卡的年費與減免條件（問題點名哪張就只查那張）", {}),
     "benefit_status": ("查機場貴賓室或機場接送權益：有沒有、今年還剩幾次", {"kind": {"type": "string", "enum": ["lounge", "pickup"], "description": "lounge＝機場貴賓室、pickup＝機場接送"}}),
     "customer_profile": ("查客群與近兩個月消費結構（只取級距）", {}),
     "market_digest": ("取最新一則市場摘要（僅供參考，不是投資建議）", {"topic": _REGION}),

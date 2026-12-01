@@ -193,7 +193,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
 
     # 1 輸入護欄
     ts = time.perf_counter()
-    safe_text, pii = guards.mask_pii(cfg, text)
+    safe_text, pii = guards.mask_pii(cfg, text, session)
     if pii:
         out["guards"].append("輸入含" + "、".join(sorted(set(pii))) + " → 已遮蔽，不進入紀錄與模型")
     blk = guards.blocked_input(cfg, safe_text)

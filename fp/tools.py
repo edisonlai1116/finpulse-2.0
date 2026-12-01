@@ -193,12 +193,29 @@ def _named_held(ctx):
     return next((k for k in cards if k["id"] == ctx.session.get("best_card")), cards[0])
 
 
+def _named_only(ctx):
+    """問題裡有點名、而且客戶持有的卡；沒點名回 None（不猜）。"""
+    low = (ctx.text or "").lower().replace(" ", "")
+    for k in ctx.bank.cards(ctx.cid):
+        p = ctx.cfg["products"].get(k["id"], {})
+        names = [p.get("short", ""), p.get("name", "")] + [p.get("short", "").replace("卡", "")]
+        if any(len(n.replace(" ", "")) >= 2 and n.lower().replace(" ", "") in low for n in names):
+            return k
+    return None
+
+
 @tool("fee_status")
 def fee_status(ctx):
-    card = _named_held(ctx)
-    p = ctx.cfg["products"][card["id"]]
-    ctx.access("商品資料庫", "年費", f"{p['name']} {expr.fmt_nt(p['fee']) if p['fee'] else '—'}・{p['fee_note']}")
-    return {"name": p["name"], "fee": p["fee"], "note": p["fee_note"]}
+    """年費：點名哪張卡就答那張；沒點名而且持有多張，每張都列（審查：持多張卡問年費減免要列全部）。"""
+    named = _named_only(ctx)
+    cards = [named] if named else [k for k in ctx.bank.cards(ctx.cid) if k["id"] in ctx.cfg["products"]]
+    items = []
+    for k in cards:
+        p = ctx.cfg["products"][k["id"]]
+        ctx.access("商品資料庫", "年費", f"{p['name']} {expr.fmt_nt(p['fee']) if p['fee'] else '—'}・{p['fee_note']}")
+        items.append({"name": p["name"], "fee": p["fee"], "note": p["fee_note"]})
+    first = items[0] if items else {"name": "", "fee": 0, "note": ""}
+    return dict(first, items=items, n=len(items))
 
 
 @tool("benefit_status")
