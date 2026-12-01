@@ -319,7 +319,13 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         cross = any(a.get("cross_sell") for a, _ in plan["plan"])
         rec = reco.recommend(cfg, bank, cid, x, session["shown"])
         trace["reco"]["excluded"] = [e for e in rec["excluded"] if not e.get("silent")]
-        if cross and risk != "高" and not plan["resumed"] and not handoff:
+        # 高風險（盜刷、遺失、客訴）或情境標「不推薦」（繳款困難、停卡）：這一則與這段對話之後都不推薦，首頁的「為您推薦」也收起來（審查 T11）
+        quiet_why = next((s["name"] for _, s in plan["plan"] if s["risk"] == "高" or s.get("no_reco")), "")
+        if quiet_why and not session.get("quiet"):
+            session["quiet"] = quiet_why
+        if session.get("quiet") and cross and rec["list"]:
+            trace["reco"]["excluded"].append({"offer": "全部推薦", "reason": f"這段對話處理過「{session['quiet']}」→ 這段對話不再推銷"})
+        if cross and risk != "高" and not plan["resumed"] and not handoff and not session.get("quiet"):
             proactive = next((r for r in rec["list"] if set(r["contexts"]) & set(skills_run)), None)
             said = " ".join(b["text"] for b in out["blocks"])
             named = [n for n in re.findall(r"「([^」]{2,30})」", proactive["text"])] if proactive else []
@@ -546,7 +552,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     # 這一則的文字是誰寫的：模型真的寫了（規劃的回答被採用，或潤飾至少採用一段）才算「AI 產生」；否則是依核准規則與資料組出來的（審查 R13）
     made_by = "model" if ((planned and planned.get("answer")) or (called and not (live or {}).get("planned") and (live or {}).get("accepted", 0) > 0)) else "rules"
     reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight,
-             "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses)), "made_by": made_by}
+             "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses)), "made_by": made_by, "quiet": bool(session.get("quiet"))}
     if ctx.action_card and any(a in actions for a in ("先暫停這張卡", "恢復這張卡")):
         reply["action_card"] = ctx.action_card  # 代辦時照這張卡辦（確認文字與執行都讀這裡，不再自己猜）
     conv_id = None

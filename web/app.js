@@ -270,7 +270,8 @@ function blocksHtml(blocks) {
   return blocks.map(b => `<p class="${b.kind === 'note' ? 'nt' : b.kind === 'followup' ? 'fq' : ''}">${rich(b.text)}</p>`).join('');
 }
 function renderFront() {
-  const p = S.prof, f = p.features, staff = S.chan === 'staff', top = S.home.top, unread = (S.inbox || []).filter(n => n.status === '已送出');
+  const lastA_ = [...S.msgs].reverse().find(m => m.a), quiet = !!(lastA_ && lastA_.a.reply.quiet);  // 這段對話處理過盜刷、遺失、客訴、繳款困難：收起推薦（審查 T11）
+  const p = S.prof, f = p.features, staff = S.chan === 'staff', top = quiet ? null : S.home.top, unread = (S.inbox || []).filter(n => n.status === '已送出');
   const c = S.boot.customers.find(k => k.id === S.cust) || {id: S.cust, name: p.profile.name, age: p.profile.age, segment: f.segment, personas: f.personas, samples: ['這期卡費多少？', '上個月刷了多少？', '額度還剩多少？可以調高嗎？', '有沒有更適合我的卡？', '下週去東京，刷哪張卡最划算？', '幣倍卡機場貴賓室可以用幾次']};
   const cl = S.boot.customers.map(k => `<div class="card cu${k.id === S.cust ? ' on' : ''}" data-fp="${ONK}" data-onclick="A.cust('${k.id}')"><b>${esc(k.name)}<span class="mut sm">　${k.age} 歲</span></b><div class="syn">${[k.segment, ...k.personas].map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div></div>`).join('');
   const msgs = S.msgs.map((m, mi) => {
@@ -309,7 +310,7 @@ function renderFront() {
     <div class="hd">${staff ? '行員助理' : '永豐 App'}<span>示意</span>${staff ? '' : `<button class="bell" title="通知" data-fp="${ONK}" data-onclick="A.nudgeList()">🔔${unread.length ? `<i>${unread.length}</i>` : ''}</button>`}</div>
     ${!staff && unread.length && !S.pushHidden ? `<div class="push" id="push"><div class="pt2"><b>永豐 App</b><span>主動提醒・${esc(unread[0].event.name || '')}</span><button data-fp="${ONK}" data-onclick="S.pushHidden=1;renderFront()" title="關閉">✕</button></div><p>${esc(unread[0].text)}</p><button class="cta" data-fp="${ONK}" data-onclick="A.nudgeOpen(${unread[0].id})">${esc(unread[0].cta || '看看怎麼辦')}</button></div>` : ''}
     ${p.cards.some(k => k.frozen) ? `<div class="frz">🔒 ${p.cards.filter(k => k.frozen).map(k => esc(k.name)).join('、')}已暫停交易，新的刷卡會被拒絕。${staff ? '' : '要恢復時跟我說「恢復這張卡」。'}</div>` : ''}
-    ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}<span class="tag m">${esc(top.rule)}</span>${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}</div></div>`}
+    ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}<span class="tag m">${esc(top.rule)}</span>${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">${quiet ? '先處理您的問題，這段對話不推薦商品' : `目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}`}</div></div>`}
     <div class="aidisc">${esc(discText(staff))}</div>
     <div class="ms" id="ms">${msgs || `<div class="empty">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
     <div class="chips">${c.samples.map(q => `<button data-q="${esc(q)}" data-fp="${ONK}" data-onclick="send(this.dataset.q)">${esc(q)}</button>`).join('')}${staff ? '<button data-q="最近日圓走勢怎麼樣？" data-fp="' + ONK + '" data-onclick="send(this.dataset.q)">最近日圓走勢怎麼樣？</button>' : ''}</div>
@@ -699,7 +700,7 @@ const DEMOS = [
       await ask(); }},
   {t: '接模型', d: '打開模型連線：看目前用哪個模型，可填公司 LiteLLM 的網址與金鑰。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。接上模型後，執行軌跡第 7 步會顯示模型實際改寫了什麼；沒接時標「未使用模型」，用量是 0。',
     run: async () => { await toFront('C002'); await askQ('這期卡費多少？', 1200); await A.llmQuick(); }},
-  {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡（王先生按同意才執行）→ 轉真人。再看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄、之後可恢復），再轉真人，這則對話也進入回覆審核清單。',
+  {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡（王先生按同意才執行）→ 轉真人。再看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄、之後可恢復），再轉真人，這則對話也進入回覆審核清單。這段對話也不再推銷，App 上方的「為您推薦」收起來了。',
     run: async () => { say('切換到客戶：王先生'); await toFront('C003'); const lastA = () => [...S.msgs].reverse().find(m => m.a), agree = async (act) => {
         const l = lastA(); if (!l || !l.a.reply.actions.includes(act)) return false; await A.actAsk(l.a.conv_id, act); await wait(1500);
         const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { say('王先生按「同意，幫我辦」才會執行'); await A.actDo(i, true); await wait(1200); } return true; };

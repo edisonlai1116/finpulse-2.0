@@ -53,12 +53,30 @@ class EngineTest(unittest.TestCase):
         self.s = fresh()
         self.addCleanup(self.s.close)
 
+    def test_high_risk_pauses_marketing_for_the_rest_of_the_conversation(self):
+        # 審查 T11：盜刷、繳款困難之後，這段對話都不推銷；回覆帶 quiet 讓 App 收起首頁推薦
+        sess = {}
+        a = say(self.s, "C003", "年費可以減免嗎？", session=sess, channel="cust")
+        self.assertFalse(a["reply"]["quiet"])
+        b = say(self.s, "C003", "這筆不是我刷的", session=sess, channel="cust")
+        self.assertTrue(b["reply"]["quiet"])
+        self.assertIsNone(b["reply"]["proactive"])
+        c = say(self.s, "C003", "有沒有更適合我的卡？", session=sess, channel="cust")
+        self.assertTrue(c["reply"]["quiet"])
+        self.assertIsNone(c["reply"]["proactive"])
+        self.assertTrue(any("不再推銷" in e["reason"] for e in c["trace"]["reco"]["excluded"]))
+        d = say(self.s, "C001", "卡費繳不出來怎麼辦", session={}, channel="cust")
+        self.assertTrue(d["reply"]["quiet"])
+        self.assertIsNone(d["reply"]["proactive"])
+        self.assertFalse(say(self.s, "C001", "這期卡費多少？", session={}, channel="cust")["reply"]["quiet"])  # 新的對話不受影響
+
     def test_tokyo_then_budget(self):
         sess = {}
         r = say(self.s, "C001", "下週去東京，刷哪張卡最划算？額度夠嗎？", session=sess)
         text = runtime.reply_text(r)
         self.assertEqual(r["meta"]["skills"], ["overseas", "limit"])
-        self.assertIn("幣倍卡較划算", text)
+        self.assertIn("現在刷DAWHO 卡較划算", text)   # 還沒完成任務：先依目前狀態下結論（審查 T15）
+        self.assertIn("出發前完成就改刷幣倍卡", text)
         self.assertIn("NT$32,000", text)
         self.assertIsNone(r["reply"]["proactive"])  # 回答已經講到同一件事（6%、到 12/31），推薦不再重複一次
         self.assertIn("幣倍卡精選通路加碼任務", [e["offer"] for e in r["trace"]["reco"]["excluded"]])
@@ -194,7 +212,7 @@ class GovernanceTest(unittest.TestCase):
     def test_change_needs_approval_and_changes_answer(self):
         ch = self._camp_change()
         self.assertEqual((ch["risk"], ch["status"]), ("中", "待覆核"))
-        self.assertIn("幣倍卡較划算", runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？")))
+        self.assertIn("改刷幣倍卡", runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？")))
         governance.decide(self.s, self.mgr, ch["id"], True)
         text = runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？"))
         self.assertIn("只到 12/5", text)

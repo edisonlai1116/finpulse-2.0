@@ -384,7 +384,9 @@ def compare_overseas(ctx):
             out.update(case="live", best={"id": live["card"], "rate": live["rate"]}, alt=others[0] if others else None,
                        camp={"name": live["name"], "card": live["card"], "rate": live["rate"], "end_md": expr.fmt_md(live["end"]),
                              "need_register": live["need_register"], "registered": registered, "base": base,
-                             "add": round(live["rate"] - base, 2), "cap": live.get("cap", 0), "todo": todo})
+                             "add": round(live["rate"] - base, 2), "cap": live.get("cap", 0), "todo": todo,
+                             # 還沒完成任務時，現在刷哪張比較好（別張卡高於活動卡的基本回饋）：先講現況，再講完成後（審查 T15）
+                             "now_best": others[0] if others and not registered and others[0]["rate"] > base else None})
             out["calc"] = (f"{_nm(ctx, live['card'])} {live['rate']}%（{'已' + todo if registered else todo + '後'}）"
                            + (f" ＞ {_nm(ctx, others[0]['id'])} {others[0]['rate']}%" if others else "") + f" ＞ {_nm(ctx, live['card'])} {base}%（未{todo}）")
     elif ended:

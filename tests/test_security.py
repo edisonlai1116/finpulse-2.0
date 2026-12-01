@@ -590,7 +590,7 @@ class ApiGatewayTest(unittest.TestCase):
         self.assertEqual((code, r["answered"], r["handoff"]), (200, True, False))
         self.assertIn("4 次", " ".join(m["text"] for m in r["messages"]))
         # 審查 R13：沒接模型時不寫「由 AI 產生」，改用依規則的揭露（仍要講明不是真人）
-        self.assertEqual(r["generated_by"], "rules")
+        self.assertEqual((r["generated_by"], r["marketing_paused"]), ("rules", False))
         self.assertIn("不是真人", r["disclosure"])
         self.assertNotIn("由 AI 產生", r["disclosure"])
         self.assertFalse({"trace", "spans", "meta", "customer_insight"} & set(r))

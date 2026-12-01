@@ -119,9 +119,11 @@ SKILLS = [
      "examples": ["去東京刷哪張卡划算？"], "rule": "比較持有卡的海外回饋與出發日仍有效的活動；活動需登錄而未登錄時說明差異", "action_note": "建議＋導向活動頁",
      "steps": [{"tool": "compare_overseas", "as": "o"}, {"tool": "list_campaigns", "as": "cp", "when": PLAN_Q}, {"tool": "check_limit", "as": "lm", "when": PLAN_Q}],
      "reply": [
-         {"when": "o.case == 'live' and not o.camp.registered", "action": "查看活動入口",
+         {"when": "o.case == 'live' and not o.camp.registered and not o.camp.now_best", "action": "查看活動入口",
           "text": "**{o.camp.card|card}較划算**：{o.region_name}實體消費最高 {o.camp.rate}%（基本 {o.camp.base}%＋加碼 {o.camp.add}%，加碼每期上限 {o.camp.cap|nt}），要先{o.camp.todo}，活動到 {o.camp.end_md}。"},
-         {"when": "o.case == 'live' and not o.camp.registered and o.alt", "kind": "cont", "text": "還沒{o.camp.todo}的話，{o.alt.id|card} {o.alt.rate}% 較高。"},
+         # 還沒完成任務、手上另一張卡現在比較高：先依目前狀態下結論，再講完成任務後改刷哪張（審查 T15）
+         {"when": "o.case == 'live' and not o.camp.registered and o.camp.now_best", "action": "查看活動入口",
+          "text": "**現在刷{o.camp.now_best.id|card}較划算**（{o.region_name}消費 {o.camp.now_best.rate}%）。{o.camp.card|card}{o.camp.todo}後，{o.region_name}實體消費最高 {o.camp.rate}%（基本 {o.camp.base}%＋加碼 {o.camp.add}%，加碼每期上限 {o.camp.cap|nt}），活動到 {o.camp.end_md}；出發前完成就改刷{o.camp.card|card}。"},
          {"when": "o.case == 'live' and o.camp.registered", "text": "**{o.camp.card|card}較划算**：{o.region_name}實體消費最高 {o.camp.rate}%（您已{o.camp.todo}，加碼每期上限 {o.camp.cap|nt}），活動到 {o.camp.end_md}。"},
          {"when": "o.case == 'ended'", "text": "{o.camp.card|card}的{o.region_name}加碼只到 **{o.camp.end_md}**，您 {o.travel_md} 出發時已結束。"},
          {"when": "o.case == 'ended'", "text": "改用一般海外回饋比較，**{o.best.id|card} {o.best.rate}% 較划算**"},
@@ -183,7 +185,7 @@ SKILLS = [
          {"text": "{b.label}本期應繳 **{b.amount|nt}**，最低應繳 {b.min|nt}，請在 **{b.due|md}** 前繳款。"},
          {"when": "b.autopay", "kind": "note", "text": "您已設定自動扣繳。"},
          {"when": "not b.autopay", "action": "設定自動扣繳", "text": "您還沒設定自動扣繳，設定後就不怕忘記。"}]},
-    {"id": "pay_help", "name": "繳款困難", "risk": "中", "order": 3, "triggers": ["PAY_HARD"], "suppress": ["bill", "install"],
+    {"id": "pay_help", "name": "繳款困難", "risk": "中", "no_reco": True, "order": 3, "triggers": ["PAY_HARD"], "suppress": ["bill", "install"],
      "examples": ["卡費繳不出來怎麼辦？"], "rule": "先說最低應繳與截止日、提醒循環利息；可改分期試算；長期困難轉專員說明協商方式。不承諾減免", "action_note": "說明＋導向分期／轉專員",
      "steps": [{"tool": "get_statement", "as": "b"}],
      "reply": [
@@ -297,7 +299,7 @@ SKILLS = [
          {"when": "not cs.frozen and not cs.can_act", "text": "如果擔心還會被刷，請按「轉接專員」，由專員先幫您暫停卡片。"},
          {"when": "cs.frozen", "text": "您的{cs.card}目前已經暫停交易，新的刷卡會被拒絕。"},
          {"action": "轉接專員", "text": "已幫您標示需要協助，請按下方轉接。"}]},
-    {"id": "cancel_card", "name": "停卡（不再使用）", "risk": "中", "order": 13, "triggers": ["CANCEL"],
+    {"id": "cancel_card", "name": "停卡（不再使用）", "risk": "中", "no_reco": True, "order": 13, "triggers": ["CANCEL"],
      "examples": ["我要辦理停卡"], "rule": "客戶不想再用這張卡：不在這裡辦，轉專員確認身分後辦理；提醒先確認自動扣繳；如果其實是遺失就先暫停", "action_note": "轉真人",
      "steps": [],
      "reply": [
@@ -784,6 +786,7 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r40", "customer": "C001", "turns": ["卡號 4311-2222-3333-4444 可以查嗎"], "expect_contains": ["不需要提供卡號"], "expect_not": ["沒有把握", "4444"], "source": "只丟卡號沒說要做什麼：提醒不用給個資並問要查什麼，不算答不出（審查 R13）"},
     {"id": "r41", "customer": "C002", "turns": ["幫我看一下股票"], "expect_skills": ["invest_redirect"], "expect_contains": ["投資建議"], "source": "請助理看股票也是投資請教，婉拒（審查 R13 模擬流量）"},
     {"id": "r42", "customer": "C002", "turns": ["幫我看一下這期帳單"], "expect_skills": ["bill"], "expect_not": ["投資建議"], "source": "反例：「幫我看一下」帳單不能被當投資婉拒"},
+    {"id": "r43", "customer": "C001", "turns": ["兩張卡去日本刷哪張"], "expect_contains": ["現在刷DAWHO 卡較划算", "改刷幣倍卡"], "source": "任務還沒完成：先依目前狀態下結論，再講完成後改刷哪張（審查 T15）"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},
     {"id": "r05", "customer": "C002", "turns": ["調高額度到10萬"], "expect_skills": ["limit"], "expect_contains": ["NT$100,000", "審核"], "expect_not": ["還差"], "source": "目標額度不是消費金額"},
