@@ -21,7 +21,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, package, population, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -45,8 +45,15 @@ def route(method, pattern):
 
 
 class Http(Exception):
-    def __init__(self, code, msg):
-        self.code, self.msg = code, msg
+    def __init__(self, code, msg, retry_after=0):
+        self.code, self.msg, self.retry_after = code, msg, retry_after
+
+
+def limit(req, kind):
+    """使用者層限流（審查 S2）：同一個登入身分＋來源位址連續狂送就回 429，不影響其他人。"""
+    ok, wait = ratelimit.check(STORE.snapshot(), kind, f"{req.user.get('id', '')}@{req._client()}")
+    if not ok:
+        raise Http(429, f"送出太頻繁了，請 {wait} 秒後再試", retry_after=wait)
 
 
 class Raw:
@@ -295,6 +302,9 @@ def _v1(h, method, path):
             if chan not in cfg["channels"] or chan not in client.get("channels", []):
                 raise apigw.ApiError(403, "channel_not_allowed", f"這個用戶端不能使用通路 {chan}")
             cid = apigw.customer_of(client, b, h.headers)
+            ok, wait = ratelimit.check(cfg, "v1_customer", f"{client['id']}:{cid}")
+            if not ok:  # 一位客戶狂送不能把整個 App 用戶端的額度吃光
+                raise apigw.ApiError(429, "rate_limited", f"這位客戶的對話太頻繁，請 {wait} 秒後再試", wait)
             sid = b.get("session_id")
             if sid:  # 對話編號綁客戶與通路：拿別人的 session_id 接不上（審查 R4）
                 own = STORE.q("SELECT customer_id, channel FROM sessions WHERE id=?", (str(sid),))
@@ -602,6 +612,7 @@ def chat(req):
     b = req.body
     if not isinstance(b.get("text"), str) or not isinstance(b.get("customer"), str) or not b["text"].strip():
         raise Http(400, "請輸入問題（text 與 customer 要是文字）")
+    limit(req, "chat")
     seen = ()
     if b.get("nudge"):  # 從主動提醒點進來：那則提醒推的東西算已經看過
         n = STORE.q("SELECT rule_id FROM nudges_sent WHERE id=? AND customer_id=?", (int(b["nudge"]), str(b["customer"])))
@@ -951,7 +962,8 @@ def capacity_get(req):
     assume = {k: v for k, v in req.query.items() if k in capacity.ASSUME and v not in ("", None)}
     return {"last": last, "estimate": capacity.estimate(last["best"], assume) if last else None, "assume": dict(capacity.ASSUME, **{k: float(v) for k, v in assume.items()}),
             "names": capacity.ASSUME_NAMES, "state": capacity.statefulness(), "cores": os.cpu_count(), "http": httpbench.LAST.get("http"),
-            "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH}}
+            "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH},
+            "limits": ratelimit.status(STORE.snapshot())}
 
 
 @route("POST", "/api/capacity/http")
@@ -1246,6 +1258,7 @@ def nudges_open(req, nid):
 def act(req):
     """代客戶辦理（寫入類）。confirm=false 時回確認文字與一次性同意代碼（token）；客戶按同意後送 confirm=true＋token 才執行。
     代碼綁客戶、動作、通路、對話與顯示確認的人，幾分鐘內有效、只能用一次；沒有代碼一律不辦。"""
+    limit(req, "act")
     b = req.body
     cfg = STORE.snapshot()
     cid, name, chan = str(b.get("customer", "")), str(b.get("action", "")), str(b.get("channel") or "cust")
@@ -1653,7 +1666,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, out, headers=self.out_headers)
             self._send(404, {"error": "找不到這個 API"})
         except Http as e:
-            self._send(e.code, {"error": e.msg})
+            self._send(e.code, dict({"error": e.msg}, **({"retry_after": e.retry_after} if e.retry_after else {})),
+                       headers=[("Retry-After", str(e.retry_after))] if e.retry_after else ())
         except governance.Forbidden as e:
             self._send(403, {"error": str(e)})
         except governance.Invalid as e:

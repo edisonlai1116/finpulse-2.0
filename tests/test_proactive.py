@@ -84,6 +84,10 @@ class ProactiveApiTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.srv.shutdown()
 
+    def setUp(self):
+        from fp import ratelimit
+        ratelimit.reset()  # 這裡測的是代辦流程，不是限流：每題從滿的桶子開始（限流在 test_capacity）
+
     def call(self, method, path, body=None, user="u_pm"):
         req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Content-Type": "application/json", "X-User": user, "X-FP-Request": "1"})

@@ -604,6 +604,21 @@ class ApiGatewayTest(unittest.TestCase):
         acts = [a["action"] for a in self.s.q("SELECT action FROM audit")]
         self.assertTrue({"產生 API 金鑰", "重新產生 API 金鑰", "撤銷 API 金鑰"} <= set(acts))
 
+    def test_v1_per_customer_limit(self):
+        """一位客戶狂送不能把整個 App 用戶端的額度吃光：同一客戶超過上限回 429 rate_limited，其他客戶照常。"""
+        from fp import ratelimit
+        apigw._hits.clear()
+        ratelimit.reset()
+        key = self.call("POST", "/api/apiclients/app_backend/key", {}, user="u_data")[1]["key"]
+        burst = ratelimit.settings(self.s.snapshot())["v1_customer"]["burst"]
+        ask = lambda c: self.call("POST", "/v1/chat", {"customer_token": identity.sign(c), "text": "年費多少"}, key=key)  # noqa: E731
+        res = [ask("C002") for _ in range(burst + 2)]
+        self.assertEqual([r[0] for r in res].count(429), 2)
+        self.assertEqual(res[-1][1]["error"]["code"], "rate_limited")
+        self.assertTrue(int(res[-1][2].get("Retry-After")) >= 1)
+        self.assertEqual(ask("C003")[0], 200)
+        ratelimit.reset()
+
     def test_api_clients_are_governed(self):
         data, risk = governance.user_of(self.s, "u_data"), governance.user_of(self.s, "u_risk")
         body = {"name": "網銀後端", "owner": "數位金融處", "channels": ["cust"], "rate_per_min": 30, "daily_quota": 1000, "enabled": True}

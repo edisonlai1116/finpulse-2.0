@@ -54,7 +54,7 @@ def risk_of(cfg, coll, before, after):
         risk = "高"
     if coll == "glossary" and before is None:
         risk = "低"
-    if coll == "settings" and doc.get("id") in ("governance", "security"):
+    if coll == "settings" and doc.get("id") in ("governance", "security", "limits"):  # 限流門檻放寬等於拿掉一道防護
         risk = "高"
     if coll == "rollouts" and after and after.get("status") == "已退回" and (before or {}).get("status") == "灰度中":
         risk = "低"  # 退回是「止血」：讓所有客戶回到核准過的原版，立即生效、不必等覆核（仍留稽核）
@@ -109,6 +109,12 @@ def validate(cfg, coll, body):
             for k, lo, hi, label in (("max_calls", 1, 10, "最多查幾次"), ("max_rounds", 1, 6, "最多幾輪"), ("budget_s", 5, 60, "整題時間上限")):
                 if not isinstance(body.get(k, lo), int) or not lo <= body.get(k, lo) <= hi:
                     raise Invalid(f"「{label}」要是 {lo} 到 {hi} 的整數")
+        elif coll == "settings" and body["id"] == "limits":
+            for k in ("chat", "act", "v1_customer"):
+                v = body.get(k) or {}
+                for f, lo, hi in (("per_min", 1, 600), ("burst", 1, 200)):
+                    if not isinstance(v.get(f), int) or not lo <= v[f] <= hi:
+                        raise Invalid(f"限流「{k}」的 {f} 要是 {lo} 到 {hi} 的整數")
         elif coll == "settings" and body["id"] == "poc":
             bad = report.check_targets(body)
             if bad:

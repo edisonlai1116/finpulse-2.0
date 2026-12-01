@@ -25,17 +25,24 @@ def main():
                     help="模擬 App 登入系統簽客戶身分權杖用的金鑰（與伺服器的 FP_CUSTOMER_TOKEN_SECRET 相同）；用戶端要求權杖時必填")
     ap.add_argument("--users", type=int, default=10, help="同時對話的使用者數")
     ap.add_argument("--seconds", type=float, default=20)
-    ap.add_argument("--customers", default="C001,C002,C003", help="輪流使用的客戶代號，逗號分隔；也可用 S0000001 這類模擬母體代號")
+    ap.add_argument("--customers", default="C001,C002,C003", help="輪流使用的客戶代號，逗號分隔；也可用 S0000001 這類模擬母體代號，或 S1-5000 表示一段")
     a = ap.parse_args()
     base = a.base.rstrip("/")
-    custs = [c.strip() for c in a.customers.split(",") if c.strip()]
+    custs = []
+    for c in (x.strip() for x in a.customers.split(",") if x.strip()):
+        lo, _, hi = c.partition("-")
+        if hi and lo[:1] in "Ss" and lo[1:].isdigit() and hi.lstrip("Ss").isdigit():  # S1-2000：模擬母體一段客戶
+            custs += ["S%07d" % n for n in range(int(lo[1:]), int(hi.lstrip("Ss")) + 1)]
+        else:
+            custs.append(c)
     res = httpbench.http_load(base, users=a.users, seconds=a.seconds, key=a.key, token_secret=a.token_secret.encode(), customers=custs, identity=identity)
     codes = res["status_codes"]
     print(f"對象 {base}{res['api']}　同時 {a.users} 人　{res['seconds']} 秒")
     print(f"成功 {res['ok']} 則、錯誤 {res['errors']} 則（{res['error_rate_pct']}%）　每秒 {res['rps']} 則")
     print(f"回覆時間 P50 {res['p50_ms']} ms　P95 {res['p95_ms']} ms　P99 {res['p99_ms']} ms")
     if "429" in codes:
-        print("注意：有 429（超過 API 用戶端的每分鐘上限），請在「對外 API」調高上限後再測")
+        print("注意：有 429。可能是 API 用戶端的每分鐘上限（到「對外 API」調高），或每位使用者／每位客戶的上限（同一身分或同一客戶連續狂送）。"
+              "量容量時請用很多位客戶（--customers S1-5000）、調高用戶端上限；或在測試環境以 FP_RATE_LIMIT=0 啟動伺服器，數字只代表伺服器本身的能力")
     print(json.dumps(res, ensure_ascii=False))
     return 0 if res["ok"] else 1
 

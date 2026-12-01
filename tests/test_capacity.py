@@ -12,7 +12,7 @@ from http.server import ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import server  # noqa: E402
-from fp import capacity, httpbench  # noqa: E402
+from fp import capacity, httpbench, ratelimit  # noqa: E402
 
 
 class CapacityTest(unittest.TestCase):
@@ -66,12 +66,50 @@ class CapacityApiTest(unittest.TestCase):
         self.assertTrue(len(g["state"]) >= 5)
 
     def test_http_loadtest_tool(self):
-        out = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "loadtest.py"), self.base, "--users", "2", "--seconds", "1"],
-                             capture_output=True, text=True, timeout=60)
+        os.environ["FP_RATE_LIMIT"] = "0"  # 負載程式全部用同一個身分：量伺服器本身的能力時關掉使用者層限流
+        try:
+            out = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "loadtest.py"), self.base, "--users", "2", "--seconds", "1"],
+                                 capture_output=True, text=True, timeout=60)
+        finally:
+            os.environ.pop("FP_RATE_LIMIT", None)
         res = json.loads(out.stdout.strip().splitlines()[-1])
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertGreater(res["ok"], 0)
         self.assertEqual(res["errors"], 0)
+        ratelimit.reset()
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "loadtest.py"), self.base, "--users", "2", "--seconds", "1.5", "--customers", "S1-3"],
+                             capture_output=True, text=True, timeout=60)
+        self.assertIn("429", json.loads(out.stdout.strip().splitlines()[-1])["status_codes"])  # 開著限流：同一身分狂送會被擋，工具會說明原因
+        self.assertIn("FP_RATE_LIMIT=0", out.stdout)
+
+    def test_per_user_rate_limit(self):
+        """審查 S2：同一身分＋來源連續狂送 /api/chat，超過桶子容量回 429＋Retry-After；其他使用者照常；容量評估看得到擋下次數。"""
+        ratelimit.reset()
+        burst = ratelimit.settings(server.STORE.snapshot())["chat"]["burst"]
+        codes, retry = [], None
+        for _ in range(burst + 5):
+            req = urllib.request.Request(self.base + "/api/chat", method="POST", data=json.dumps({"customer": "C001", "text": "這期卡費多少？"}).encode(),
+                                         headers={"Content-Type": "application/json", "X-User": "u_pm", "X-FP-Request": "1"})
+            try:
+                with urllib.request.urlopen(req) as r:
+                    codes.append(r.status)
+            except urllib.error.HTTPError as e:
+                codes.append(e.code)
+                retry = retry or e.headers.get("Retry-After")
+                body = json.loads(e.read())
+        self.assertEqual((codes.count(200), codes.count(429)), (burst, 5))
+        self.assertTrue(int(retry) >= 1 and "秒後再試" in body["error"] and body["retry_after"] >= 1)
+        self.assertEqual(self.call("POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？"}, user="u_mgr")[0], 200)  # 別人不受影響
+        lim = {x["kind"]: x for x in self.call("GET", "/api/capacity")[1]["limits"]["items"]}
+        self.assertEqual(lim["chat"]["limited"], 5)
+
+    def test_bucket_refills(self):
+        ratelimit.reset()
+        cfg = {"settings": {"limits": {"chat": {"per_min": 60, "burst": 2}}}}
+        self.assertEqual([ratelimit.check(cfg, "chat", "k", now=100)[0] for _ in range(3)], [True, True, False])
+        self.assertEqual(ratelimit.check(cfg, "chat", "k", now=100), (False, 1))
+        self.assertTrue(ratelimit.check(cfg, "chat", "k", now=101.1)[0])  # 每秒補一個
+        self.assertTrue(ratelimit.check(cfg, "chat", "other", now=100)[0])  # 不同的人各自一個桶
 
 
 class HttpHardeningTest(unittest.TestCase):

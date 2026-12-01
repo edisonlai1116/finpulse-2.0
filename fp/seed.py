@@ -38,6 +38,8 @@ SETTINGS = [
                                 "恢復這張卡": {"tool": "unfreeze_card", "confirm": "要幫您恢復{card}的交易嗎？恢復後就可以正常刷卡。如果卡片仍下落不明，或還有不明的交易，建議先不要恢復、請專員協助確認。",
                                            "done": "已恢復{card}的交易，可以正常刷卡了。", "undo": "如果又擔心被冒用，可以再請我暫停。"}}},
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
+    # 使用者層限流（每分鐘補幾則 per_min、最多可連續 burst 則）：對話與代辦依「登入身分＋來源位址」、對外 API 依客戶（fp/ratelimit.py）
+    {"id": "limits", "chat": {"per_min": 30, "burst": 15}, "act": {"per_min": 20, "burst": 10}, "v1_customer": {"per_min": 20, "burst": 10}},
     {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30, "fcr": 80},
      # 分批上線（灰度）：每組至少多少位客戶看過才比較效果、至少多少則對話才判斷服務；min_harm_pp 服務指標至少差幾個百分點才算變差；auto_stop 新版讓服務明顯變差時自動改回原版
      "ab": {"min_per_arm": 100, "conv_min_per_arm": 30, "min_harm_pp": 3, "auto_stop": True}},

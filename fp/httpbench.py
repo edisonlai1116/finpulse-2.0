@@ -113,16 +113,31 @@ def _post_head(port, length, extra=b""):
     return (b"POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX-User: u_data\r\nContent-Type: application/json\r\nContent-Length: " % port) + length + b"\r\n" + extra + b"\r\n"
 
 
-def _normal(port):
+def _normal(port, user="u_data", with_headers=False):
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/api/chat", data=json.dumps({"customer": "C001", "text": "這期卡費多少？"}).encode(),
-                                     headers={"X-User": "u_data", "Content-Type": "application/json"}, method="POST")
+                                     headers={"X-User": user, "Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status
+            return (r.status, r.headers) if with_headers else r.status
     except urllib.error.HTTPError as e:
-        return e.code
+        return (e.code, e.headers) if with_headers else e.code
     except Exception:
-        return None
+        return (None, {}) if with_headers else None
+
+
+def flood_check(port, n=40, burst=None):
+    """同一位使用者連續狂送 n 則對話：前面幾則（桶子容量）過、其餘回 429＋Retry-After；另一位使用者不受影響。"""
+    codes, retry = {}, ""
+    for _ in range(n):
+        code, h = _normal(port, with_headers=True)
+        codes[code] = codes.get(code, 0) + 1
+        retry = retry or (h.get("Retry-After") if code == 429 else "")
+    other = _normal(port, user="u_mgr")
+    ok = codes.get(429, 0) > 0 and (burst is None or codes.get(200, 0) <= burst + 2) and bool(retry) and other == 200
+    return {"what": "同一位使用者連續狂送對話", "how": f"同一身分、同一來源連送 {n} 則",
+            "expect": "前面幾則照常回覆、之後回 429 並告知幾秒後再試；其他使用者照常",
+            "got": f"{codes.get(200, 0)} 則回覆、{codes.get(429, 0)} 則 429（Retry-After {retry or '—'} 秒）；另一位使用者 {other or '失敗'}", "ok": ok,
+            "note": "這是應用程式內每位使用者的上限（門檻在 settings/limits）；依來源 IP 的總量與連線數放在前端閘道或 WAF。"}
 
 
 def abuse_checks(port, timeout=BENCH_TIMEOUT, max_conn=None, deadline=None):
@@ -244,14 +259,20 @@ def run(levels=LEVELS, seconds=5.0, max_conn=256, backlog=512, force=False):
         _LOCK.release()
         raise RuntimeError(f"剛跑過 HTTP 實測，請 {int(wait // 60) + 1} 分鐘後再試（實測會占用這台機器的運算資源）")
     tmp = tempfile.mkdtemp(prefix="fp_httpbench_")
-    proc = None
-    try:
+    proc = proc2 = None
+
+    def spawn(name, **extra):
         port = _free_port()
         env = {k: v for k, v in os.environ.items() if not k.startswith("FP_") and k not in ("RENDER", "PORT")}
-        env.update(FP_POP_N="2000", FP_AUTOLEARN="0", FP_FREE_LLM="0", FP_VAULT=os.path.join(tmp, "vault"), FP_SOCKET_TIMEOUT=str(BENCH_TIMEOUT), FP_REQUEST_DEADLINE=str(BENCH_DEADLINE),
-                   FP_MAX_CONN=str(max_conn), FP_BACKLOG=str(backlog), PYTHONIOENCODING="utf-8")
-        proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py"), "--db", os.path.join(tmp, "bench.db"), "--reset", "--host", "127.0.0.1", "--port", str(port)],
-                                cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        env.update(FP_POP_N="2000", FP_AUTOLEARN="0", FP_FREE_LLM="0", FP_VAULT=os.path.join(tmp, name + "_vault"), FP_SOCKET_TIMEOUT=str(BENCH_TIMEOUT), FP_REQUEST_DEADLINE=str(BENCH_DEADLINE),
+                   FP_MAX_CONN=str(max_conn), FP_BACKLOG=str(backlog), PYTHONIOENCODING="utf-8", **extra)
+        p = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py"), "--db", os.path.join(tmp, name + ".db"), "--reset", "--host", "127.0.0.1", "--port", str(port)],
+                             cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return port, p
+    try:
+        # 量容量的那一份關掉使用者層限流（負載程式全部用同一個身分，開著會全被擋）；限流另開一份、照正式預設檢查
+        port, proc = spawn("bench", FP_RATE_LIMIT="0")
+        port2, proc2 = spawn("limit")
         if not _wait_up(port, proc):
             raise RuntimeError("實測用的伺服器沒有啟動成功")
         base = f"http://127.0.0.1:{port}"
@@ -261,6 +282,9 @@ def run(levels=LEVELS, seconds=5.0, max_conn=256, backlog=512, force=False):
             r = http_load(base, users=u, seconds=seconds, seed=i)
             rows.append({k: r[k] for k in ("users", "rps", "p50_ms", "p95_ms", "p99_ms", "ok", "errors", "error_rate_pct", "status_codes")})
         checks = abuse_checks(port, BENCH_TIMEOUT, max_conn, BENCH_DEADLINE)
+        if _wait_up(port2, proc2):
+            from . import ratelimit
+            checks.append(flood_check(port2, 40, ratelimit.DEFAULTS["chat"]["burst"]))
         alive = _normal(port) == 200 and proc.poll() is None
         res = {"rows": rows, "checks": checks, "alive": alive, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds_each": seconds, "cores": os.cpu_count(),
                "settings": {"backlog": backlog, "max_conn": max_conn, "timeout_s": BENCH_TIMEOUT, "prod_timeout_s": 20, "deadline_s": BENCH_DEADLINE, "prod_deadline_s": 30, "body_mb": 6, "v1_body_kb": 64, "json_depth": 32},
@@ -268,11 +292,12 @@ def run(levels=LEVELS, seconds=5.0, max_conn=256, backlog=512, force=False):
         LAST["http"], LAST["ts"] = res, time.time()
         return res
     finally:
-        if proc and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        for p in (proc, proc2):
+            if p and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
         shutil.rmtree(tmp, ignore_errors=True)
         _LOCK.release()
