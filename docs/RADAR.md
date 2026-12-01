@@ -2,6 +2,44 @@
 
 每三天由排程檢視一次（也可隨時手動補充）。每條寫：看到什麼、對 FinPulse 的意義、建議（採用／觀望／不適用）、來源。最新的在最上面；超過五期的舊段落濃縮成摘要。
 
+## 2026-12-01 雷達（第二期）
+
+### 監理
+- **金管會 11/26 要求金融業年底前完成 14 項資安自評、提報董事會**：起因是 AI 讓攻擊變快（韓國 9 月底起多家金融機構遭結合 AI 工具攻擊）。14 項分五大防線：縮減曝險與修補漏洞、嚴管身分與 API 金鑰（多因子驗證、最小權限、服務帳號監控）、防越權與衍生詐騙、經營層親自參與的 AI 攻防演練、零信任與防禦性 AI；之後每季向董事會回報，替代措施要副總級以上核定。同一篇經濟日報也寫到金管會「研議代理 AI 治理」，但沒有時程；「代理 AI 正式納入 AI 指引」目前只見 5 月的二手報導，還沒有正式條文。
+  - 意義：行內資安單位這個月正在填這 14 項，IT 審 FinPulse 時一定會拿同一張表來問。FinPulse 的現況：管理者帳號只有密碼（正式走行內 SSO，多因子由行內身分系統提供）、`/v1` 金鑰只存雜湊但**沒有到期與輪替**、角色權限有入口統一擋但沒有逐角色×逐 API 的自動測試、紅隊有題庫但沒有「演練紀錄」。
+  - 建議：採用——合規對照加一份「金管會資安強化措施（五大防線）」對照，現況舉證即時算、缺口照寫；補 API 金鑰到期與輪替。正式 14 項條文請資安單位提供後再逐項對齊。代理 AI 指引修訂：觀望，有正式公告再對照。來源（2026-11-26～28）：https://www.mnews.tw/story/mm-20261126-178fin-181414 、https://money.udn.com/money/story/5613/9906522 、https://n.yam.com/Article/20261128305400
+
+### 同業
+- **美國大銀行擋外部 AI 代理、把責任推給客戶，但自家 AI 不在此限**：Chase（10/27 生效）不准外部 AI 用登入帳密、只走核准的 API；Citi 11 月條款把客戶授權的外部代理行為視同本人，但明文排除 Citi 自己提供的 AI；Wells Fargo（11/24）、PNC（12/19）也跟進，PNC 不准代理發起付款轉帳。
+  - 意義：方向很清楚——**能代客戶辦事的是銀行自己的 Agent**，外部代理最多唯讀。這正是 FinPulse 的定位（同意代碼、留紀錄、可歸責），簡報可直接用這個對照。也提醒主線 8「讓其他平台叫用」若對行外開放，第一步只能唯讀。
+  - 建議：採用（說法與主線 8 範圍）。來源（2026-11-12～29）：https://www.foxnews.com/tech/banks-warn-ai-agents-could-leave-you-paying-mistakes 、https://atomic.financial/insights/banks-are-blocking-ai-agents-but-it%E2%80%99s-just-an-opening-move/
+- **中國招商銀行信用卡以 A2A 接進通義千問的智能體**，在微信 AI 助手上線辦卡、帳單查詢；同時大陸今年已有十多家銀行關閉或整併獨立 App。專家看法是深度交易短期仍會回到主 App。
+  - 意義：「銀行服務被外部超級助理叫用」已有信用卡實例，和美國的封鎖路線相反。永豐要走哪一條是業務決策，不是技術決策。
+  - 建議：觀望（列入需要使用者決定）。來源（2026-11-20）：https://m.21jingji.com/article/20261120/herald/8165b4f2dad58c29ef9a080313d88731.html
+- **規模參考**：Bank of America 的 Erica 自 2018 年上線，近 5,000 萬使用者、累計超過 30 億次互動（i10x 整理自該行新聞稿）。
+  - 意義：「數百萬人」在國外已是成熟規模，容量推算（主線 2）可以用這個量級當上限情境。
+  - 建議：採用（簡報引用）。來源（2026-11-16）：https://i10x.ai/news/finance/banks-using-ai
+- **金融大語言模型 FinLLM**：中信領軍、永豐金控等 16 家參與，規劃今年底完成最終版並發表。
+  - 意義：行內很可能拿到第一個「可以合法用」的模型。FinPulse 的模型走 OpenAI 相容端點，介面形式公布後要確認接得上，並用題庫跑一次規劃模式。
+  - 建議：觀望（發表後採用）。來源（2026-04-23）：https://abmedia.io/taiwan-banks-build-own-ai-model-finllm
+
+### 平台與標準
+- **Microsoft Foundry（Ignite，11/17–20）**：外部 Agent 登錄已正式提供——外部 Agent 只要送 OpenTelemetry 軌跡、最上層 `invoke_agent` 帶 `gen_ai.agent.id`，就能在 Foundry 一起監控與評測；A2A 工具正式提供；工具箱把工具收在一個 MCP 端點、可設哪些工具可用；Agent Optimizer「絕不自動改正式環境的 Agent」；預覽中的 Agent controls 用規則＋分類器＋模型裁判審核 Agent 想做的動作；自主 Agent 要指定負責人。
+  - 意義：FinPulse 的 OTLP 匯出現在根節點叫 `agent.turn`、屬性多是自訂 `fp.*`，**沒有照 GenAI 語意慣例**（`invoke_agent`／`execute_tool`、`gen_ai.agent.id`、`gen_ai.conversation.id`、`gen_ai.provider.name`、輸入／輸出 tokens 分開），接 Azure、GCP 或 Datadog 都要另寫轉換。「學習只提建議、不自動改」與 Agent 負責人欄位，FinPulse 已有，可直接對照。
+  - 建議：採用——OTLP 匯出改用 GenAI 慣例名稱（保留 `fp.*` 當補充）。來源（2026-11-18～24）：https://devblogs.microsoft.com/foundry/whats-new-in-foundry-agent-service-at-ignite-2026/ 、https://devblogs.microsoft.com/foundry/whats-new-in-microsoft-foundry-ignite-2026/
+- **Google Agent Platform**：Agent Gateway 的「語意治理」預設比對**工具呼叫是否符合使用者原本的意圖**，官方說關掉會降低對間接提示注入的防護（10/26）；閘道用 IAM、mTLS、DPoP 管 Agent 身分。
+  - 意義：FinPulse 規劃模式已限授權工具與參數檢查，但沒有「這一步跟客戶問的事有關嗎」的檢查；這是間接注入（知識庫被塞指令）的主流防法，紅隊剩下的「間接注入」可以照這個做。
+  - 建議：採用（主線 3／5，接模型時）。來源：https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes
+- **AWS（re:Invent 11/30 起）**：AgentCore 付款（Stripe、PayPal、Amazon Pay）讓 Agent 代為付款，但**買方要確認確切品項與總額、卡號不給 Agent**；「Harness connections」預覽：管理者核准連接器與動作，開發者用不到憑證。主題演講尚未全部發表，下期再補。
+  - 意義：和 FinPulse 的代辦設計一致（確認畫面顯示要做的事、同意代碼、工具閘道握憑證）。主線 6 的 `/v1/act` 規格要寫明：確認內容必須是確切的動作與金額、Agent 永遠拿不到卡號與憑證。
+  - 建議：採用（規格寫法）。來源（2026-11-30）：https://www.aboutamazon.com/news/aws/aws-re-invent-2026-ai-news-updates 、https://dev.to/amazonappdev/amazon-dev-news-aws-reinvent-2026-agentcore-payments-nov-30-2026-37l1
+- **MCP 2026-07-28 版**：核心改成無狀態（不用 session、每個請求自帶版本與身分，負載平衡隨便分）、動態註冊用戶端改為不建議、長時間任務移到擴充；下一版 2027-03-30，之後每半年一版。
+  - 意義：無狀態版用標準函式庫就做得出來，正好配合 FinPulse 已經無狀態化的執行期。主線 8 做 MCP 端點時直接以這版為準。
+  - 建議：觀望到主線 8。來源（2026-07-28；11-24 兩週年整理）：https://blog.modelcontextprotocol.io/posts/2026-07-28/ 、https://innfactory.ai/en/blog/mcp-two-years-whats-new-outlook/
+- **OpenTelemetry GenAI 語意慣例仍是「開發中」**，已搬到獨立的 semantic-conventions-genai 倉庫；名稱曾改過（`gen_ai.system`→`gen_ai.provider.name`、prompt/completion tokens→input/output tokens）。
+  - 意義：照慣例做，但在交接文件寫明採用的版本，名稱集中一處、改名時只改一處。
+  - 建議：採用（與上面 OTLP 對齊一起做）。來源（2026-07-16）：https://dev.to/azena-ai/opentelemetrys-genai-semantic-conventions-are-not-stable-yet-heres-what-actually-shipped-in-2026-3mke
+
 ## 2026-11-30 雷達（第一期）
 
 ### 同業
