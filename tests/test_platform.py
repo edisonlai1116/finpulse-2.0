@@ -209,6 +209,14 @@ class GovernanceTest(unittest.TestCase):
         k = dict(self.s.get("campaigns", "K1"), end="2026-12-05")
         return governance.submit(self.s, self.pm, "campaigns", "K1", k)
 
+    def test_impact_lists_old_amounts_left_in_approved_copy(self):
+        # 獨立審查：上限 NT$800 → NT$1,000 題庫不退步，但推薦文案裡寫死的 NT$800 要被列出來
+        ch = governance.submit(self.s, self.pm, "campaigns", "K1", dict(self.s.get("campaigns", "K1"), cap=1000))
+        im = evals.impact(self.s, ch["id"])
+        self.assertEqual(im["regressions"], 0)
+        self.assertTrue(any(x["coll"] == "offers" and x["old"] == "NT$800" and x["new"] == "NT$1,000" for x in im["stale"]), im["stale"])
+        self.assertFalse(evals.impact(self.s, self._camp_change()["id"])["stale"])  # 只改日期：不列
+
     def test_change_needs_approval_and_changes_answer(self):
         ch = self._camp_change()
         self.assertEqual((ch["risk"], ch["status"]), ("中", "待覆核"))

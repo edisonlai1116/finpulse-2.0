@@ -228,6 +228,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     human = None if blk or fr else wants_human(cfg, safe_text)
     if human:
         courtesy, handoff = human, True
+        session["quiet"] = session.get("quiet") or "轉真人"
         out["guards"].append("客戶要求真人服務 → 轉接，不由 Agent 回答")
     q_text, carried = (safe_text, "") if session.get("await") or blk or fr or courtesy else knowledge.contextualize(cfg, safe_text, prev_kb, channel)
     fixed = []
@@ -250,6 +251,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         out["blocks"].append({"kind": "p", "text": fr["reply"], "agent": "Host", "skill": ""})
         out["actions"] = ["轉接客服"]
         out["guards"].append(f"{fr['id']} {fr['name']}（「{fr['hit']}」）→ 先提醒、轉真人")
+        session["quiet"] = session.get("quiet") or "詐騙提醒"
         plan = {"plan": [], "unavailable": [], "resumed": None, "agents_online": []}
     elif courtesy:
         out["blocks"].append({"kind": "p", "text": courtesy, "agent": "Host", "skill": ""})
@@ -304,7 +306,11 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                 unknown = U["unknown"] or [safe_text]
 
         kb_gap = getattr(ctx, "kb_miss", None)
-        if pii and (not plan["plan"] or (skills_run == ["kb"] and kb_gap is not None)):
+        rest = re.sub(r"［[^］]*已遮蔽］", "", safe_text)
+        for w in ("卡號", "身分證字號", "身分證", "手機號碼", "手機", "電話", "帳號", "我的", "這張", "這個", "可以", "幫我", "請問", "請", "查詢", "查", "一下", "是", "的", "嗎", "呢"):
+            rest = rest.replace(w, "")
+        rest = re.sub(r"[\s，。、！？?!,.:：;；]", "", rest)
+        if pii and len(rest) <= 2 and (not plan["plan"] or (skills_run == ["kb"] and kb_gap is not None)):
             # 客戶只給了個資（已遮蔽）、沒說要做什麼：提醒不用提供個資並問要查什麼，這是正確處理，不算答不出來、不進知識缺口
             pii_only = True
             out["blocks"] = [{"kind": "p", "text": cfg["settings"]["host"].get("pii_reply") or cfg["settings"]["host"]["fallback_reply"], "agent": "Host", "skill": ""}]
@@ -320,9 +326,15 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         rec = reco.recommend(cfg, bank, cid, x, session["shown"])
         trace["reco"]["excluded"] = [e for e in rec["excluded"] if not e.get("silent")]
         # 高風險（盜刷、遺失、客訴）或情境標「不推薦」（繳款困難、停卡）：這一則與這段對話之後都不推薦，首頁的「為您推薦」也收起來（審查 T11）
-        quiet_why = next((s["name"] for _, s in plan["plan"] if s["risk"] == "高" or s.get("no_reco")), "")
+        was_quiet = session.get("quiet")
+        quiet_why = next((s["name"] for _, s in plan["plan"] if s["risk"] == "高" or s.get("no_reco")), "") or ("轉真人" if handoff else "")
         if quiet_why and not session.get("quiet"):
             session["quiet"] = quiet_why
+        if was_quiet and "reco" in skills_run:  # 剛處理過盜刷、客訴、繳款困難：客戶主動問推薦也先不推卡
+            out["blocks"] = [b for b in out["blocks"] if b.get("skill") != cfg["skills"]["reco"]["name"]] + [
+                {"kind": "p", "text": cfg["settings"]["host"].get("quiet_reco_reply") or "這段對話先不推薦商品。", "agent": "Host", "skill": ""}]
+            out["actions"] = [a for a in out["actions"] if a == "轉接客服"] or ["轉接客服"]
+            out["guards"].append(f"這段對話處理過「{was_quiet}」→ 客戶問推薦也先不推，改由專員說明")
         if session.get("quiet") and cross and rec["list"]:
             trace["reco"]["excluded"].append({"offer": "全部推薦", "reason": f"這段對話處理過「{session['quiet']}」→ 這段對話不再推銷"})
         if cross and risk != "高" and not plan["resumed"] and not handoff and not session.get("quiet"):
@@ -347,7 +359,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             mk = [m for m in cfg.get("market", {}).values() if m.get("enabled", True) and (topic in m["topics"] or "ALL" in m["topics"])]
             mk.sort(key=lambda m: (topic in m["topics"], m["date"]), reverse=True)
             insight = {"segment": f["segment"], "personas": f["personas"], "aum": expr.fmt_wan(f["aum"]),
-                       "top": [{"offer": r["offer"], "why": r["why"]} for r in all_rec["list"][:3]],
+                       "top": [] if session.get("quiet") else [{"offer": r["offer"], "why": r["why"]} for r in all_rec["list"][:3]],
                        "market": mk[0] if mk else None}
         span("personalize.nbo", "reco", ts, picked=proactive and proactive["offer_id"], excluded=len(trace["reco"]["excluded"]))
 

@@ -177,6 +177,28 @@ def last(store):
     return r
 
 
+def stale_mentions(cfg, before, after):
+    """改了金額（例如活動上限 NT$800 → NT$1,000）：其他核准文案、主動提醒、知識筆記裡還寫著舊數字的地方列出來，
+    核准者才知道要一起改（題庫只看答案，抓不到推薦文案裡寫死的數字）。只看同一張卡或同一個活動的內容，避免把無關的同額數字列進來。"""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return []
+    keys = [before.get("name")] + [x for x in [(cfg.get("products", {}).get(before.get("card") or before.get("id") or "", {}) or {}).get("short")] if x]
+    keys = [k for k in keys if k]
+    out = []
+    for f, v in before.items():
+        nv = after.get(f)
+        if v == nv or isinstance(v, bool) or not isinstance(v, (int, float)) or v < 100:
+            continue
+        old = f"NT${v:,.0f}"
+        for coll in ("offers", "nudges", "notes"):
+            for d in (cfg.get(coll) or {}).values():
+                txt = json.dumps(d, ensure_ascii=False)
+                if old in txt and any(k in txt for k in keys):
+                    out.append({"coll": coll, "id": d.get("id"), "name": d.get("name") or d.get("title") or d.get("id"), "field": f, "old": old,
+                                "new": f"NT${nv:,.0f}" if isinstance(nv, (int, float)) and not isinstance(nv, bool) else str(nv)})
+    return out
+
+
 def impact(store, change_id):
     """核准前影響評估：比較變更前後，哪些題目的通過與否或答案內容會變。"""
     ch = governance.get_change(store, change_id)
@@ -191,4 +213,5 @@ def impact(store, change_id):
     rate = cand["passed"] / cand["total"] if cand["total"] else 1.0
     return {"change_id": change_id, "before_passed": base["passed"], "after_passed": cand["passed"], "total": base["total"],
             "changed": changed, "regressions": sum(1 for c in changed if c["before_ok"] and not c["after_ok"]),
-            "gate": {"min": gate, "rate": round(rate, 4), "ok": rate >= gate}}
+            "gate": {"min": gate, "rate": round(rate, 4), "ok": rate >= gate},
+            "stale": stale_mentions(store.snapshot(), ch.get("before"), ch.get("after"))}

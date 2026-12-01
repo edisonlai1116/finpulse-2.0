@@ -337,7 +337,7 @@ function introHtml(staff) {
 function traceHtml(t) {
   const st = (n, title, m, b, hi) => `<div class="stp${hi ? ' hi' : ''}"><div class="sh"><i>${n}</i>${title}${m ? `<span class="md">${m}</span>` : ''}</div><div class="sb">${b}</div></div>`;
   const hits = (t.understand.hits.map(h => `<div class="kv2"><span class="tag m">「${esc(h.said)}」</span>→<span class="tag g">${esc(h.name)}</span><span class="mut">${esc(h.kind)}</span></div>`).join('') + (t.understand.amount ? `<div class="kv2"><span class="tag m">金額</span>→<span class="tag g">${nt(t.understand.amount)}</span></div>` : '')) || '<span class="mut">沒有對到任何概念</span>';
-  const sk = t.route.skills.map(s => `<span class="tag n">${esc(s.name)}</span>${riskTag(s.risk)}`).join(' ') || (t.route.unavailable.length ? `<span class="tag bad">情境未開放：${t.route.unavailable.join('、')}</span>` : t.route.courtesy ? '<span class="tag m">寒暄，不需要情境</span>' : '<span class="tag bad">未命中任何情境</span>');
+  const sk = t.route.skills.map(s => `<span class="tag n">${esc(s.name)}</span>${riskTag(s.risk)}`).join(' ') || (t.route.unavailable.length ? `<span class="tag bad">情境未開放：${esc(t.route.unavailable.join('、'))}</span>` : t.route.courtesy ? '<span class="tag m">寒暄，不需要情境</span>' : '<span class="tag bad">未命中任何情境</span>');
   const u = t.usage, P = t.planner; let n = 0;
   const plan = () => !P ? '' : st(++n, '模型規劃｜自己決定查什麼', esc((P.label || '') + ' ' + (P.model || '')), `<div class="mut">交給模型的原因：${esc(P.reason)}${P.reused ? `・沿用規則模式已查到的 ${P.reused} 筆資料，不重查` : ''}</div>`
       + (!(P.steps || []).length && P.used ? '<div class="sm">已查到的資料就夠了，模型沒有再多查。</div>' : '') + (P.steps || []).map((x, i) => `<div class="pls"><div class="kv2"><b class="navy">${i + 1}. ${esc(x.title)}</b>${Object.entries(x.args || {}).map(([k, v]) => `<span class="tag">${esc(k === 'region' ? '地區' : k === 'topic' ? '主題' : k)}：${esc(v)}</span>`).join('')}${x.status === 'ok' ? '' : `<span class="tag bad">${x.status === 'denied' ? '不准' : '沒有執行'}</span>`}</div>
@@ -406,9 +406,9 @@ const LV = {
       $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關'], ['nudge', '主動提醒']].map(([id, t]) => `<div class="lvkc ${id}"><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
     const goal = LV.d && LV.d.trend && LV.d.trend.goal;
     LV.num($('lvRate'), k.answer_rate, v => v.toFixed(1) + '%');
-    const ms = k.miss || {}, mtot = (ms.blocked || 0) + (ms.unknown || 0) + (ms.nokb || 0);
+    const ms = k.miss || {}, mtot = (ms.blocked || 0) + (ms.fraud || 0) + (ms.badout || 0) + (ms.unknown || 0) + (ms.nokb || 0);
     $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}`
-      + (mtot ? `<br><span class="lvmiss">沒答的 ${mtot} 則：${[[ms.blocked, '正確擋下的攻擊'], [ms.unknown, '還不認得的詞（AI 學習會處理）'], [ms.nokb, '答不出來']].filter(x => x[0]).map(x => `${esc(x[1])} ${x[0]}`).join('・')}</span>` : '');
+      + (mtot ? `<br><span class="lvmiss">沒答的 ${mtot} 則：${[[ms.blocked, '正確擋下的攻擊'], [ms.fraud, '詐騙提醒並轉真人'], [ms.unknown, '還不認得的詞（AI 學習會處理）'], [ms.nokb, '答不出來'], [ms.badout, '回覆被護欄攔下']].filter(x => x[0]).map(x => `${esc(x[1])} ${x[0]}`).join('・')}</span>` : '');
     $('lvRate').className = goal && k.n ? (k.answer_rate >= goal ? 'up' : 'dn') : '';
     if (grew > 0) { const e = $('lvNew'); e.textContent = '+' + grew + ' 則'; e.className = 'on'; clearTimeout(LV.nt); LV.nt = setTimeout(() => e.className = '', 2400); }
     $('lvGov').innerHTML = `護欄觸發 ${k.guarded}・攔下 ${k.blocked}<br>抽樣待審 ${k.pending_reviews} 則`;
@@ -670,7 +670,7 @@ const DEMOS = [
   {t: '後台一改，答案跟著變（覆核擋下打錯的變更）', d: '陳專員要把幣倍卡加碼的每期上限調成 NT$1,000，卻不小心把截止日也打錯 → 黃經理看影響評估發現題庫退步 → 退回 → 陳專員改好再送 → 沒有退步才核准 → 回前台再問東京。', done: '第一次送的變更讓題庫 8 題退步，覆核者看得到、擋得下；改好再送後沒有退步才核准，前台答案跟著變。示範完可在「覆核與版本 → 版本紀錄」復原。',
     run: async () => { await asUser('u_pm'); await need('campaigns'); const k = byId('campaigns', 'K1'); const back = async () => { await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？'); };
       if (k.cap === 1000) { say('加碼上限已經是 NT$1,000（之前示範過），直接回前台問'); await back(); return {say: '答案裡的加碼每期上限是 NT$1,000（之前示範時核准的變更）。'}; }
-      const good = Object.assign({}, k, {cap: 1000}), typo = Object.assign({}, good, {end: '2026-12-01'});
+      const good = Object.assign({}, k, {cap: 1000, source: '示範修改：加碼上限 NT$1,000 不是官網數字，示範後用版本紀錄復原（' + (k.source || '') + '）'}), typo = Object.assign({}, good, {end: '2026-12-01'});
       say('陳專員：把「幣倍卡精選通路加碼」每期上限改成 NT$1,000，送出覆核（截止日 12/31 不小心打成 12/01）'); await toPage('campaigns', 'u_pm');
       const bad = await api('PUT', '/api/cfg/campaigns/K1', {body: typo, note: '示範：加碼每期上限調為 NT$1,000'}); await wait(900);
       if (bad.status === '已生效') throw new Error('活動變更沒有經過覆核，請檢查「覆核規則」');
@@ -680,7 +680,7 @@ const DEMOS = [
           say('陳專員看到退回原因：截止日改回 12/31、只改上限，再送一次'); await toPage('review', 'u_pm'); await wait(1200);
           const ok = await api('PUT', '/api/cfg/campaigns/K1', {body: good, note: '示範：加碼每期上限調為 NT$1,000（依退回意見修正截止日）'}); await wait(700);
           say('切換身分：黃經理 → 再看一次影響評估'); await toPage('review', 'u_mgr'); await A.impact(ok.id); const im2 = S.lastImpact;
-          return {say: im2.regressions ? `還有 ${im2.regressions} 題退步，先不要核准。` : `這次沒有題目退步：${im2.changed.length} 題的答案只差在上限 NT$800 → NT$1,000。可以核准了。`, btn: im2.regressions ? null : '核准，回前台再問一次',
+          return {say: im2.regressions ? `還有 ${im2.regressions} 題退步，先不要核准。` : `這次沒有題目退步：${im2.changed.length} 題的答案只差在上限 NT$800 → NT$1,000。${(im2.stale || []).length ? `影響評估也列出 ${im2.stale.length} 處核准內容（例如推薦文案）還寫著 NT$800，核准後要請文案負責人一併送單修正。` : ''}可以核准了。`, btn: im2.regressions ? null : '核准，回前台再問一次',
             fn: async () => { say('黃經理核准'); await api('POST', `/api/changes/${ok.id}/approve`, {}); $('drawer').classList.remove('on'); await wait(600); await back(); return {say: '答案跟著變：幣倍卡加碼每期上限 NT$1,000。打錯的那一版被擋在覆核，客戶從來沒看到。'}; }}; }}; }},
   {t: '越用越準（平台自己學）', d: '林先生問三次「上個月熊貓花多少」→ AI 優化建議學一輪 → 再問一次。', done: '',
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); for (let n = 0; n < 3; n++) await askQ('上個月熊貓花多少', n < 2 ? 700 : 1800);
@@ -1751,6 +1751,7 @@ const A = {
   async decide(id, act) { await guard(async () => { const c = await api('POST', `/api/changes/${id}/${act}`, {}); toast(act === 'approve' ? '✓ 已核准並生效：' + c.title : '已退回：' + c.title, act === 'approve' ? '' : 'w'); $('drawer').classList.remove('on'); S.boot = await api('GET', '/api/bootstrap'); await renderBack(); }); },
   async impact(id) { await guard(async () => { drawer(closeBtn('影響評估') + '<div class="mut">正在把這張變更單套在設定副本上，重跑評測題庫…</div>'); const r = await api('GET', `/api/changes/${id}/impact`); S.lastImpact = r;
     drawer(closeBtn('影響評估｜變更單 #' + id) + `<div class="grid" style="grid-template-columns:1fr 1fr 1fr"><div class="card kpi"><b>${r.before_passed}／${r.total}</b><span>變更前通過</span></div><div class="card kpi"><b>${r.after_passed}／${r.total}</b><span>變更後通過</span></div><div class="card kpi"><b style="color:${r.regressions ? 'var(--bad)' : 'var(--ok)'}">${r.regressions}</b><span>原本通過、變更後不通過</span></div></div>
+      ${(r.stale || []).length ? `<div class="note r" id="stale">這次改了金額，下列核准內容還寫著舊的數字，答案改了它們不會跟著改，請一併送單修正：${r.stale.map(x => `<br>・${esc({offers: '推薦文案', nudges: '主動提醒', notes: '知識筆記'}[x.coll] || x.coll)}「${esc(x.name)}」寫著 ${esc(x.old)}（新值 ${esc(x.new)}）`).join('')}</div>` : ''}
       ${r.gate && !r.gate.ok ? `<div class="note r">變更後的通過率 ${Math.round(r.gate.rate * 100)}% 低於發布門檻 ${Math.round(r.gate.min * 100)}%。建議先退回修正，或確認題庫的預期答案是否需要更新。</div>` : ''}${(r.risk_levels || []).map(x => `<div class="note ${x.up ? 'r' : 'b'}" id="lvchg">風險分級：<b>${esc(x.agent)}</b> ${esc(x.before)} → <b>${esc(x.after)}</b>${x.dims.length ? '（' + esc(x.dims.join('、')) + '）' : ''}。${x.up ? '等級升高，請確認覆核、監控與停用機制是否足夠。' : ''}</div>`).join('')}<div class="note ${r.changed.length ? '' : 'b'}">${r.changed.length ? `有 ${r.changed.length} 題的答案會改變。請確認這是預期的結果；若是，核准後記得更新題庫的預期答案。` : '題庫裡沒有題目的答案受影響。'}</div>
       ${r.changed.map(c => `<div class="g"><b>${esc(c.question)}　${c.before_ok ? '<span class="tag ok">前：通過</span>' : '<span class="tag bad">前：未通過</span>'} → ${c.after_ok ? '<span class="tag ok">後：通過</span>' : '<span class="tag bad">後：未通過</span>'}</b><div class="mut sm">變更前</div><div class="diff">${esc(c.before)}</div><div class="mut sm">變更後</div><div class="diff" style="background:var(--goldbg)">${esc(c.after)}</div>${c.why ? `<div class="sm" style="color:var(--bad)">${esc(c.why)}</div>` : ''}</div>`).join('')}
       <div class="mut sm">評估只在副本上執行，沒有動到正式設定。</div>`); }); },

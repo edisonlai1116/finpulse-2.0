@@ -158,9 +158,13 @@ def board(store, cfg, since=0, n=40, poc=None):
            "guarded": len(flagged), "blocked": blocked, "pending_reviews": store.q("SELECT COUNT(*) n FROM conversations WHERE review_status='待審'")[0]["n"]}
     nb = {r["status"]: r["n"] for r in store.q("SELECT status, COUNT(*) n FROM nudges_sent GROUP BY status")}
     # 沒答的拆開看：正確擋下的攻擊、平台還不認得的詞（AI 學習會處理）、真的答不出來（審查 R13：首屏數字要講得清楚）
-    miss = {"blocked": 0, "unknown": 0, "nokb": 0}
+    miss = {"blocked": 0, "fraud": 0, "badout": 0, "unknown": 0, "nokb": 0}
     for r in store.q("SELECT guards, review_reason FROM conversations WHERE ok=0"):
-        if any(k in r["guards"] for k in BLOCK):
+        if "回覆含禁用詞" in r["guards"]:  # 我們自己的回覆出錯被攔下：不算「擋下攻擊」
+            miss["badout"] += 1
+        elif "先提醒、轉真人" in r["guards"]:  # 詐騙話術：提醒並轉真人是正確處理
+            miss["fraud"] += 1
+        elif any(k in r["guards"] for k in BLOCK):
             miss["blocked"] += 1
         elif "有對不到的詞" in (r["review_reason"] or ""):
             miss["unknown"] += 1
