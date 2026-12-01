@@ -303,7 +303,8 @@ def _v1(h, method, path):
                 raise apigw.ApiError(403, "channel_not_allowed", f"這個用戶端不能使用通路 {chan}")
             cid = apigw.customer_of(client, b, h.headers)
             ok, wait = ratelimit.check(cfg, "v1_customer", f"{client['id']}:{cid}")
-            if not ok:  # 一位客戶狂送不能把整個 App 用戶端的額度吃光
+            if not ok:  # 一位客戶狂送不能把整個 App 用戶端的額度吃光：被擋的這則不算進用戶端次數
+                apigw.refund(STORE, client)
                 raise apigw.ApiError(429, "rate_limited", f"這位客戶的對話太頻繁，請 {wait} 秒後再試", wait)
             sid = b.get("session_id")
             if sid:  # 對話編號綁客戶與通路：拿別人的 session_id 接不上（審查 R4）
@@ -1504,8 +1505,27 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, page.encode("utf-8"), "text/html; charset=utf-8", headers)
 
     def _client(self):
-        fwd = self.headers.get("X-Forwarded-For", "")
-        return fwd.split(",")[0].strip() if GATE.hosted and fwd else self.client_address[0]
+        """來源位址（限流、登入鎖定、稽核用）。本機直接連線就用連線位址。
+        雲端示範站在代理後面（2026-12-01 審查：X-Forwarded-For 最左邊是用戶端自己可以亂填的，換一個就能繞過限流與鎖定）：
+        1. 有設 FP_CLIENT_IP_HEADER 就用那個標頭（由最外層代理覆寫、用戶端改不了的，例如 CF-Connecting-IP）；
+           Render 前面是 Cloudflare，沒設時預設用 CF-Connecting-IP／True-Client-IP。
+        2. 否則從 X-Forwarded-For 右邊數「信任的代理層數」（FP_TRUSTED_PROXIES，預設 1）那一段——代理親眼看到的位址。
+        正式環境由行內閘道帶可信任的來源標頭，部署時設定這兩個環境變數。"""
+        if not GATE.hosted:
+            return self.client_address[0]
+        names = [h.strip() for h in os.environ.get("FP_CLIENT_IP_HEADER", "").split(",") if h.strip()] or (["CF-Connecting-IP", "True-Client-IP"] if os.environ.get("RENDER") else [])
+        for h in names:
+            v = (self.headers.get(h) or "").strip()
+            if v:
+                return v[:64]
+        fwd = [p.strip() for p in self.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        if not fwd:
+            return self.client_address[0]
+        try:
+            n = max(1, int(os.environ.get("FP_TRUSTED_PROXIES", "1")))
+        except ValueError:
+            n = 1
+        return fwd[-n] if len(fwd) >= n else fwd[0]
 
     def _cookie(self, name=auth.COOKIE):
         for part in (self.headers.get("Cookie") or "").split(";"):

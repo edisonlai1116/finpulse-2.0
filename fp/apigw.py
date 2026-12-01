@@ -157,6 +157,20 @@ def authenticate(store, cfg, header):
     return client
 
 
+def refund(store, client):
+    """這一則被更細的上限（每位客戶）擋下：退回剛記的用戶端次數與當日配額，改記成被限流。
+    否則一位客戶狂送，被擋下的請求照樣吃掉整個 App 用戶端的額度（2026-12-01 審查）。"""
+    cid = client["id"]
+    with _lock:
+        q = _hits.get(cid)
+        if q:
+            q.pop()
+    day = now()[:10]
+    with store.lock:
+        store.db.execute("UPDATE api_usage SET calls=MAX(calls-1,0), limited=limited+1 WHERE client_id=? AND day=?", (cid, day))
+        store.db.commit()
+
+
 def failed(store, client):
     if client:
         _bump(store, client["id"], "errors")

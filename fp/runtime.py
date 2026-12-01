@@ -272,7 +272,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                 handoff = True
             if skill["risk"] == "高" and g.get("high_risk_handoff", True):
                 handoff = True
-                out["guards"].append(f"高風險情境「{skill['name']}」→ 轉真人，不由 Agent 處理")
+                out["guards"].append(f"高風險情境「{skill['name']}」→ 轉真人判定與處理（Agent 不自行判定）")
             span(f"skill.{skill['id']}", "skill", ts, agent=agent["id"], risk=skill["risk"], tool_calls=len(ctx.accesses) - n0)
         if not plan["plan"]:
             host = cfg["settings"]["host"]
@@ -509,8 +509,18 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     if risk == "高":
         reasons.append("高風險")
 
+    if not ({"dispute", "lost"} & set(skills_run)):  # 回答提到暫停中的卡（例如「刷哪張」比較）：提醒現在刷不過
+        texts = " ".join(b.get("text", "") for b in out["blocks"])
+        for k in bank.frozen(cid):
+            nm = expr.CARD_NAMES.get(k, k)
+            if nm and nm in texts:
+                out["blocks"].append({"kind": "note", "text": f"提醒：您的{nm}目前暫停交易，新的刷卡會被拒絕；確認沒問題後，跟我說「恢復這張卡」即可恢復。",
+                                      "agent": "Host", "skill": ""})
+                out["guards"].append(f"{nm}暫停中 → 加註提醒")
     reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight,
              "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses))}
+    if ctx.action_card and any(a in actions for a in ("先暫停這張卡", "恢復這張卡")):
+        reply["action_card"] = ctx.action_card  # 代辦時照這張卡辦（確認文字與執行都讀這裡，不再自己猜）
     conv_id = None
     total_ms = round((time.perf_counter() - t0) * 1000, 1)
     if log:

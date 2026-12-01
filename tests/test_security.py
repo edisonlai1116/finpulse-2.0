@@ -617,7 +617,41 @@ class ApiGatewayTest(unittest.TestCase):
         self.assertEqual(res[-1][1]["error"]["code"], "rate_limited")
         self.assertTrue(int(res[-1][2].get("Retry-After")) >= 1)
         self.assertEqual(ask("C003")[0], 200)
+        # 被「每位客戶」擋下的不能吃掉整個 App 用戶端的額度：把用戶端上限調到剛好，被擋的那些退回後其他客戶仍要回 200
+        from fp import apigw as gw
+        used = len(gw._hits.get("app_backend", []))
+        self.assertEqual(used, burst + 1)  # C002 成功的 burst 則＋C003 一則；被擋的 2 則已退回
+        day = self.s.q("SELECT calls, limited FROM api_usage WHERE client_id='app_backend' ORDER BY day DESC LIMIT 1")[0]
+        self.assertGreaterEqual(day["limited"], 2)
         ratelimit.reset()
+
+    def test_client_ip_cannot_be_spoofed_behind_proxy(self):
+        """獨立審查：雲端示範站在代理後面時，X-Forwarded-For 最左邊可以亂填；限流與登入鎖定要用代理看到的位址。"""
+        fake = type("H", (), {})()
+        fake.client_address = ("10.9.8.7", 1234)
+        hosted, env = server.GATE.hosted, {k: os.environ.get(k) for k in ("FP_CLIENT_IP_HEADER", "FP_TRUSTED_PROXIES", "RENDER")}
+        try:
+            server.GATE.hosted = True
+            for k in env:
+                os.environ.pop(k, None)
+            fake.headers = {"X-Forwarded-For": "1.1.1.1, 203.0.113.5"}
+            self.assertEqual(server.Handler._client(fake), "203.0.113.5")
+            fake.headers = {"X-Forwarded-For": "6.6.6.6, 1.1.1.1, 203.0.113.5"}
+            self.assertEqual(server.Handler._client(fake), "203.0.113.5")  # 換左邊幾段都一樣
+            os.environ["FP_TRUSTED_PROXIES"] = "2"
+            self.assertEqual(server.Handler._client(fake), "1.1.1.1")
+            os.environ["RENDER"] = "1"
+            fake.headers = {"X-Forwarded-For": "6.6.6.6, 172.70.1.1", "CF-Connecting-IP": "198.51.100.9"}
+            self.assertEqual(server.Handler._client(fake), "198.51.100.9")
+            server.GATE.hosted = False
+            self.assertEqual(server.Handler._client(fake), "10.9.8.7")  # 本機直接連線：不看任何標頭
+        finally:
+            server.GATE.hosted = hosted
+            for k, v in env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_api_clients_are_governed(self):
         data, risk = governance.user_of(self.s, "u_data"), governance.user_of(self.s, "u_risk")

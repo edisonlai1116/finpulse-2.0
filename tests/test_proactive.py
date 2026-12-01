@@ -187,6 +187,30 @@ class ProactiveApiTest(unittest.TestCase):
         rec = [r["action"] for r in server.STORE.q("SELECT action FROM consents WHERE customer_id='C003' ORDER BY id")]
         self.assertEqual(rec[-2:], ["先暫停這張卡", "恢復這張卡"])
 
+    def test_freeze_targets_the_named_card_and_restore_needs_clear_intent(self):
+        """獨立審查：持多張卡要暫停點名的那張、沒點名先問；「又掉了／不要恢復／還沒找到」不能當成要恢復；模擬母體客戶不出按鈕。"""
+        from fp import tools
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "我的幣倍卡掉了", "channel": "cust"})
+        self.assertIn("先暫停這張卡", t["reply"]["actions"])
+        p = self.call("POST", "/api/act", {"customer": "C001", "action": "先暫停這張卡", "conv_id": t["conv_id"]})[1]
+        self.assertIn("暫停幣倍卡", p["confirm"])
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "先暫停這張卡", "conv_id": t["conv_id"], "confirm": True, "token": p["token"]})[0], 200)
+        self.assertEqual(server.STORE.snapshot()["mock_customers"]["C001"]["frozen"], ["B"])
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "卡片掉了怎麼辦", "channel": "cust"})
+        self.assertNotIn("先暫停這張卡", t["reply"]["actions"])
+        self.assertIn("哪一張", " ".join(b["text"] for b in t["reply"]["blocks"]))
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "海外刷哪張卡比較好", "channel": "cust"})
+        if "幣倍卡" in " ".join(b["text"] for b in t["reply"]["blocks"][:-1]):
+            self.assertIn("暫停交易", t["reply"]["blocks"][-1]["text"])  # 回答提到暫停中的卡：加註現在刷不過
+        for q in ("上次卡片找到了，但今天又掉了", "不要恢復這張卡，幫我暫停", "卡不見了，還沒找到了", "恢復這張卡，但我又發現一筆不是我刷的"):
+            self.assertFalse(tools.wants_restore(q), q)
+        self.assertTrue(tools.wants_restore("卡片找到了，可以恢復這張卡嗎"))
+        self.assertTrue(tools.wants_restore("幫我解除暫停"))
+        code, t = self.call("POST", "/api/chat", {"customer": "S0000123", "text": "這筆不是我刷的", "channel": "cust"})
+        self.assertEqual(t["reply"]["actions"], ["轉接專員"])  # 不能代辦的客戶不出按鈕，不要按了同意才失敗
+        c = dict(server.STORE.snapshot()["mock_customers"]["C001"], frozen=[])
+        server.STORE.put("mock_customers", "C001", c, "測試", note="還原")
+
 
 if __name__ == "__main__":
     unittest.main()

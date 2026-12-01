@@ -32,10 +32,22 @@ def catalog(cfg):
 CARD_TOOLS = ("freeze_card", "unfreeze_card")  # 對象是單一張卡（最近一筆交易的卡），不是帳單
 
 
-def _card(cfg, cid, tool=""):
+def _target(store, cfg, cid, conv_id):
+    """暫停／恢復的是哪張卡：照提出這個動作的那則回覆記下的卡（客戶點名的、或盜刷那筆的卡）。"""
+    bank = MockBank(cfg)
+    held = [k["id"] for k in bank.customer(cid)["cards"]]
+    row = store.q("SELECT reply FROM conversations WHERE id=?", (conv_id,)) if conv_id not in (None, "") else []
+    try:
+        card = json.loads(row[0]["reply"] or "{}").get("action_card") if row else None
+    except ValueError:
+        card = None
+    return card if card in held else bank.target_card(cid)
+
+
+def _card(cfg, cid, tool="", card=None):
     bank = MockBank(cfg)
     if tool in CARD_TOOLS:
-        return expr.fmt_card(bank.target_card(cid))
+        return expr.fmt_card(card or bank.target_card(cid))
     return expr.fmt_card(bank.customer(cid).get("bill", {}).get("card", ""))
 
 
@@ -55,22 +67,24 @@ def _age_s(at):
         return 1e9
 
 
-def preview(cfg, cid, name):
+def preview(cfg, cid, name, card=None):
     """顯示給客戶確認的文字（還沒執行）。"""
     a = catalog(cfg).get(name)
     if not a:
         raise ActionError(f"沒有這個動作：{name}")
-    card = _card(cfg, cid, a.get("tool"))
+    card = _card(cfg, cid, a.get("tool"), card)
     return {"action": name, "confirm": a["confirm"].replace("{card}", card), "undo": a.get("undo", "")}
 
 
 def ask(store, cfg, user, cid, name, channel="cust", conv_id=None):
     """顯示確認文字並發一次性同意代碼。代碼只回給畫面一次，伺服器只存雜湊。"""
-    shown = preview(cfg, cid, name)
+    if cid not in cfg.get("mock_customers", {}):  # 先擋：不要讓客戶按了同意才說不能辦
+        raise ActionError("PoC 只開放三位示範客戶代為辦理，其他客戶請轉接專員")
     try:
         conv_id = int(conv_id)
     except (TypeError, ValueError):
         raise ActionError("要從對話裡的按鈕發起，才能代為辦理")
+    shown = preview(cfg, cid, name, _target(store, cfg, cid, conv_id) if (catalog(cfg).get(name) or {}).get("tool") in CARD_TOOLS else None)
     row = store.q("SELECT customer_id, channel, reply, at FROM conversations WHERE id=?", (conv_id,))
     if not row or row[0]["customer_id"] != cid or row[0]["channel"] != channel:
         raise ActionError("這段對話不是這位客戶的，不能代為辦理")
@@ -127,12 +141,13 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
     if not c:
         raise ActionError("PoC 只開放三位示範客戶代為辦理")
     before, after = dict(c), dict(c)
+    card = None
     if a["tool"] == "set_ebill":
         if c.get("ebill"):
             raise ActionError("已經是電子帳單了")
         after["ebill"] = True
     elif a["tool"] in CARD_TOOLS:
-        card, frozen = MockBank(cfg).target_card(cid), list(c.get("frozen") or [])
+        card, frozen = _target(store, cfg, cid, asked["conv_id"]), list(c.get("frozen") or [])
         if a["tool"] == "freeze_card":
             if card in frozen:
                 raise ActionError("這張卡已經暫停了")
@@ -147,7 +162,7 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
         store.audit(user, "代辦同意驗證失敗", f"{cid}：{name}", "已經用過（同時送出）")
         raise ActionError(BAD)
     store.put("mock_customers", cid, after, "代客戶辦理", note=f"{name}（客戶同意）")  # 模擬帳務系統的寫入
-    done = a["done"].replace("{card}", _card(cfg, cid, a["tool"]))
+    done = a["done"].replace("{card}", _card(cfg, cid, a["tool"], card if a["tool"] in CARD_TOOLS else None))
     store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (now(), cid, name, a["tool"], asked["shown"], channel, asked["conv_id"], user.get("id", ""), "完成", asked["at"], asked["id"]))
     store.audit(user, "代客戶辦理", f"{cid}：{name}",

@@ -6,7 +6,7 @@
 """
 import re
 
-from . import graph, knowledge, expr, reco
+from . import graph, guards, knowledge, expr, reco
 
 REGISTRY = {}
 
@@ -41,6 +41,7 @@ class Ctx:
         self.accesses = []
         self.skills = []
         self.fx_intent = False
+        self.action_card = None  # 暫停／恢復卡片的對象（card_status 決定，代辦時照它辦）
 
     def access(self, source, what, result):
         self.accesses.append({"source": source, "what": what, "result": result})
@@ -249,15 +250,38 @@ def recent_transaction(ctx):
 
 
 RESTORE_WORDS = ("恢復", "解除暫停", "找到了", "卡片找到", "卡找到", "解凍")
+RESTORE_NOT = ("不要恢復", "別恢復", "不用恢復", "先不要恢復", "不想恢復", "還沒找到", "沒找到", "找不到")
+STOP_WORDS = ("掉", "遺失", "不見", "被偷", "盜刷", "不是我刷", "沒有刷", "沒刷", "暫停", "停卡", "凍結", "冒用")
+DISPUTE_WORDS = ("盜刷", "不是我刷", "沒有刷", "沒刷", "重複扣款", "這筆")
+
+
+def wants_restore(text):
+    """客戶是不是要「恢復」卡片。止血優先：句子裡同時有遺失、盜刷、暫停的意思，或「不要恢復／還沒找到」這類否定，都不算。"""
+    t = guards.norm(text)
+    if not any(w in t for w in RESTORE_WORDS) or any(w in t for w in RESTORE_NOT):
+        return False
+    rest = t.replace("解除暫停", "")
+    return not any(w in rest for w in STOP_WORDS)
 
 
 @tool("card_status")
 def card_status(ctx):
-    """卡片目前是否暫停交易（發卡系統）。暫停／恢復的對象是最近一筆交易的那張卡（「這筆不是我刷的」指的就是它）。"""
-    card = ctx.bank.target_card(ctx.cid)
-    frozen = card in ctx.bank.frozen(ctx.cid)
-    ctx.access("發卡系統", "卡片狀態", f"{expr.CARD_NAMES.get(card, card)}：{'已暫停交易' if frozen else '正常'}")
-    return {"card": expr.CARD_NAMES.get(card, card), "frozen": frozen, "restore": any(w in (ctx.text or "") for w in RESTORE_WORDS)}
+    """卡片目前是否暫停交易（發卡系統），並決定暫停／恢復的是哪一張：
+    問題點名哪張就是哪張；盜刷問「這筆」是最近一筆交易的卡；要恢復而且只有一張暫停中，就是那張；只持一張卡就是那張。
+    持多張卡又認不出是哪張（例如「卡片掉了」）時不猜，回 ask，請客戶說是哪一張。對象記在 ctx.action_card，代辦時照它辦。"""
+    held = [k["id"] for k in ctx.bank.cards(ctx.cid)]
+    frozen_ids = [k for k in ctx.bank.frozen(ctx.cid) if k in held]
+    restore = wants_restore(ctx.text)
+    named = _named_only(ctx)
+    t = guards.norm(ctx.text)
+    card = (named["id"] if named else None) or (ctx.bank.target_card(ctx.cid) if any(w in t for w in DISPUTE_WORDS) else None) \
+        or (frozen_ids[0] if restore and len(frozen_ids) == 1 else None) or (held[0] if len(held) == 1 else None)
+    nm = lambda k: expr.CARD_NAMES.get(k, k)  # noqa: E731
+    ctx.access("發卡系統", "卡片狀態", "、".join(f"{nm(k)}：{'已暫停交易' if k in frozen_ids else '正常'}" for k in held) or "沒有持卡")
+    ctx.action_card = card
+    return {"card": nm(card) if card else "", "frozen": bool(card) and card in frozen_ids, "restore": restore, "ask": not card, "named": bool(named),
+            "cards": "、".join(nm(k) for k in held), "first": nm(held[0]) if held else "", "none_frozen": not frozen_ids,
+            "can_act": ctx.cid in (ctx.cfg.get("mock_customers") or {})}
 
 
 @tool("customer_profile")

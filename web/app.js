@@ -93,7 +93,10 @@ async function send(t) {
     const r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined, seen: S.chan === 'cust' && S.home && S.home.top ? [S.home.top.offer_id] : undefined}); S.nudgeCtx = null;
     S.sid = r.session_id; S.msgs.push({a: r}); S.trace = r.trace ? r : null;
   });
+  const last = S.msgs[S.msgs.length - 1], failed = last && last.u === t;
+  if (failed) S.msgs.pop();  // 沒送成功（例如送太快被限流）：問題放回輸入框，不留一個沒有回覆的泡泡
   S.busy = false; renderFront();
+  if (failed && $('q')) $('q').value = t;
 }
 function blocksHtml(blocks) {
   return blocks.map(b => `<p class="${b.kind === 'note' ? 'nt' : b.kind === 'followup' ? 'fq' : ''}">${rich(b.text)}</p>`).join('');
@@ -828,8 +831,8 @@ const P = {
           <div class="note ${ok === h.checks.length && h.alive ? 'b' : ''}" style="margin-top:6px">${ok}／${h.checks.length} 種手法被擋下${h.alive ? '，跑完後服務仍正常' : '，<b>跑完後服務沒有回應</b>'}。</div></div></div>`; })()
         : '<div class="mut">還沒跑過。會在這台機器另開一個伺服器程序，跑完自動關掉並刪除暫存資料，不影響營運紀錄。</div>'}
       ${cp.limits ? `<div class="h2" style="margin-top:10px">每位使用者的上限<small>同一個人連續狂送，不讓他把伺服器或模型額度吃光，也不影響其他人</small></div>
-      <table class="kgp"><tr><th>項目</th><th>上限</th><th>這個程序啟動以來</th></tr>${cp.limits.items.map(x => `<tr><td><b>${esc(x.name)}</b></td><td class="sm">每分鐘 ${x.per_min} 則，最多連續 ${x.burst} 則</td><td class="sm">放行 ${x.ok.toLocaleString()}・擋下 <b>${x.limited.toLocaleString()}</b>${x.last_limited ? `（最近 ${esc(x.last_limited.slice(5, 16))}）` : ''}</td></tr>`).join('')}</table>
-      <div class="mut sm" style="margin-top:4px">${cp.limits.enabled ? '' : '<b>目前已用環境變數 FP_RATE_LIMIT=0 關閉。</b>'}超過時回「送出太頻繁，請 N 秒後再試」（HTTP 429＋Retry-After）。對話與代辦依登入身分＋來源位址計、對外 API 依客戶計；門檻在設定「limits」，改動走高風險變更單。依來源 IP 的連線數與總量放在前端閘道或 WAF。</div>` : ''}
+      <table class="kgp"><tr><th>項目</th><th>上限</th><th>這台伺服器啟動以來</th></tr>${cp.limits.items.map(x => `<tr><td><b>${esc(x.name)}</b></td><td class="sm">每分鐘 ${x.per_min} 則，最多連續 ${x.burst} 則</td><td class="sm">放行 ${x.ok.toLocaleString()}・擋下 <b>${x.limited.toLocaleString()}</b>${x.last_limited ? `（最近 ${esc(x.last_limited.slice(5, 16))}）` : ''}</td></tr>`).join('')}</table>
+      <div class="mut sm" style="margin-top:4px">${cp.limits.enabled ? '' : '<b>目前已用環境變數 FP_RATE_LIMIT=0 關閉。</b>'}超過時回「送出太頻繁，請 N 秒後再試」（HTTP 429＋Retry-After）。對話與代辦依登入身分＋來源位址計、對外 API 依客戶計；上限可在平台設定「每位使用者的上限」調整，改動要風控法遵核准。依來源 IP 的連線數與總量放在前端閘道或 WAF。</div>` : ''}
       <div class="h2" style="margin-top:10px">搬到多台機器之前<small>哪些東西還綁在單一程序、正式環境換成什麼</small></div>
       <table class="kgp"><tr><th>項目</th><th>現在</th><th>正式環境</th><th>狀態</th></tr>${cp.state.map(r => `<tr><td><b>${esc(r.what)}</b></td><td class="sm">${esc(r.now)}</td><td class="sm">${esc(r.prod)}</td><td><span class="tag ${r.ready === 'PoC 專用' ? 'g' : 'ok'}">${esc(r.ready)}</span></td></tr>`).join('')}</table>
       <div class="mut sm" style="margin-top:6px">IT 可以對任一環境自己重跑 HTTP 壓測：<span class="mono">python tools/loadtest.py https://主機/ --key 對外API金鑰 --users 20 --seconds 60</span></div></div>`;
