@@ -771,21 +771,32 @@ async def main():
         assert not bad, bad
         await pg.evaluate("""(async()=>{
           await need('policies'); const cs = D.policies.map(p => p.id).filter(c => c !== 'users');
-          await need(...cs);
-          const P = '<img src=x data-xss=1 onerror="window.__xss=(window.__xss||0)+1">';
-          const F = ['name', 'title', 'text', 'desc', 'description', 'note', 'label', 'summary', 'goal', 'owner', 'dept', 'tagline'];
-          for (const c of cs) for (const d of (D[c] || [])) for (const f of F) if (typeof d[f] === 'string') d[f] += P;
+          await Promise.all(cs.map(c => need(c).catch(() => {})));
+          // 除了 id 與指向別的設定的代號，每個字串欄位（含巢狀、日期、數字欄位被改成字串）都塞：onerror 與「假按鈕」兩種
+          const P = '<img src=x data-xss=1 onerror="window.__xss=(window.__xss||0)+1"><b data-xss=1 data-onclick="S.__x=1">x</b>';
+          const SKIP = new Set(['id', 'status', 'card', 'region', 'role', 'coll', 'tool', 'kind', 'type', 'from', 'to', 'agent', 'skill', 'as', 'when', 'regex', 'entity_kind', 'audience', 'risk', 'provider', 'source_level']);
+          const walk = (o, k) => { if (Array.isArray(o)) return o.map(x => walk(x, k)); if (o && typeof o === 'object') { for (const kk of Object.keys(o)) o[kk] = walk(o[kk], kk); return o; }
+                                   return (typeof o === 'string' && !SKIP.has(k)) || ['priority', 'rate', 'score', 'latency_ms'].includes(k) ? String(o) + P : o; };
+          for (const c of cs) for (const d of (D[c] || [])) walk(d, '');
         })()""")
         for page in await pg.evaluate("NAV.map(n => n[1])"):
             await pg.evaluate(f"A.open('{page}')")
             await settle()
-            hit = await pg.evaluate("[document.querySelectorAll('[data-xss]').length, window.__xss || 0]")
-            assert hit == [0, 0], (page, hit)
+            hit = await pg.evaluate("[document.querySelectorAll('[data-xss]').length, window.__xss || 0, S.__x || 0]")
+            where = await pg.evaluate("[...document.querySelectorAll('[data-xss]')].slice(0, 3).map(e => e.parentElement.outerHTML.slice(0, 200))")
+            assert hit == [0, 0, 0], (page, hit, where)
+        # 就算有一處漏了跳脫：沒有這次載入標記的 data-onclick 不會被執行
+        n_err = len(errs)
+        await pg.evaluate("""(()=>{ const d = document.createElement('div'); d.innerHTML = '<b id="fakebtn" data-onclick="S.__x=1">x</b>';
+                                   document.body.appendChild(d); document.getElementById('fakebtn').click(); d.remove(); })()""")
+        assert await pg.evaluate("S.__x === undefined")
+        assert all("不是畫面產生的元素" in e for e in errs[n_err:]), errs[n_err:]
+        del errs[n_err:]
         for cid in ("C001", "C003"):
             await pg.evaluate(f"A.view('front'); A.cust('{cid}')")
             await settle()
-            hit = await pg.evaluate("[document.querySelectorAll('[data-xss]').length, window.__xss || 0]")
-            assert hit == [0, 0], ("front", cid, hit)
+            hit = await pg.evaluate("[document.querySelectorAll('[data-xss]').length, window.__xss || 0, S.__x || 0]")
+            assert hit == [0, 0, 0], ("front", cid, hit)
 
         await b.close()
         assert not errs, errs

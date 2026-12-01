@@ -111,6 +111,7 @@ class AccountsTest(unittest.TestCase):
             self.assertEqual(accounts.sso_user(self.cfg, {"X-Forwarded-User": "U_Admin@SinoPac.com"}, "127.0.0.1"), "u_admin")
             self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "u_admin@evil.example"}, "127.0.0.1"))
             self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "u_admin@sinopac.com.evil.example"}, "127.0.0.1"))
+            self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "u_admin@"}, "127.0.0.1"))
             self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "u_admin\r\nX: y"}, "127.0.0.1"))
         finally:
             os.environ.pop("FP_SSO_DOMAINS", None)
@@ -401,6 +402,11 @@ class FrontOnlyTest(LoginApiTest):
         self.assertFalse({"avail", "limit"} & set(c["cards"][0]))
         self.assertNotIn("salary", c["profile"])
         self.assertEqual(self.call(t, "GET", "/api/customer/S0000001", user="u_test")[0], 403)
+        # 不能從對話、首頁推薦、通知繞過（獨立審查：u_test 問 S0000042「我這期帳單多少」拿到金額）
+        self.assertEqual(self.call(t, "POST", "/api/chat", {"customer": "S0000042", "text": "我這期帳單多少"}, user="u_test")[0], 403)
+        self.assertEqual(self.call(t, "GET", "/api/home?customer=S0000042&channel=cust", user="u_test")[0], 403)
+        self.assertEqual(self.call(t, "GET", "/api/nudges?customer=S0000042", user="u_test")[0], 403)
+        self.assertEqual(self.call(t, "POST", "/api/act", {"customer": "S0000042", "action": "先暫停這張卡", "conv_id": 1}, user="u_test")[0], 403)
         self.assertIn("tx", self.call(t, "GET", "/api/customer/C002", user="u_data")[1])  # 維護者照舊看得到完整的客戶 360
         for method, path in (("GET", "/api/cfg/agents"), ("GET", "/api/audit"), ("GET", "/api/conversations"), ("GET", "/api/accounts"), ("GET", "/api/package/export"),
                              ("PUT", "/api/cfg/campaigns/K1"), ("POST", "/api/simulate"), ("POST", "/api/reset"), ("GET", "/api/compliance")):
@@ -726,6 +732,15 @@ class NoInlineScriptTest(unittest.TestCase):
             self.assertNotIn("javascript:", src, name)
             self.assertNotIn("eval(", src.replace("// eval(", ""), name)
 
+    def test_every_handler_carries_the_page_token(self):
+        """畫面產生的每個事件元素都要帶這次載入的隨機標記，直譯器才會執行（設定字串塞進來的 data-onclick 不會有）。"""
+        import re
+        src = self._read("web", "app.js")
+        bad = [src[m.start() - 40:m.end()] for m in re.finditer(r'data-on[a-z]+="', src)
+               if not src[:m.start()].endswith(('data-fp="${ONK}" ', "data-fp=\"' + ONK + '\" "))]
+        self.assertEqual(bad, [])
+        self.assertIn("el.getAttribute('data-fp') !== ONK", src)
+
     def test_esc_escapes_single_quote(self):
         line = next(l for l in self._read("web", "app.js").split("\n") if l.startswith("const esc ="))
         self.assertIn("&#39;", line)
@@ -751,7 +766,7 @@ class NoInlineScriptTest(unittest.TestCase):
 const fs=require('fs');const root=process.argv[1];
 const src=fs.readFileSync(root+'/web/app.js','utf8')+fs.readFileSync(root+'/web/index.html','utf8');
 const block=src.slice(src.indexOf('const ON = (() => {'),src.indexOf('const S = {'));
-global.document={addEventListener(){}};
+global.document={addEventListener(){},querySelectorAll(){return []}};global.crypto=require('crypto').webcrypto;
 const ON=eval(block.replace('const ON =','').trim().replace(/;$/,''));
 const re=/data-on[a-z]+="([^"]*)"/g;let m,bad=[],n=0;
 while((m=re.exec(src))){n++;const h=m[1].replace(/'\$\{[^}]*\}'/g,"'x'").replace(/\$\{[^}]*\}/g,'1').replace(/\\'/g,"'");

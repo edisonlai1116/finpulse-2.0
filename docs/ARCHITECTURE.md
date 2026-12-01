@@ -413,7 +413,7 @@ PoC 階段挑這兩項先做，白牌與備份還原往後放：PoC 的結論要
 管理介面會顯示設定庫裡的字串（名稱、說明、文案），這些字串由不同角色輸入、經變更單核准。若字串含 HTML，可能在核准者的瀏覽器執行（儲存型 XSS）。兩層防護：
 
 1. **內容安全政策不允許內嵌程式**：`script-src 'self'`（只有登入頁那段固定程式以 sha256 列入白名單），沒有 `unsafe-inline`、`unsafe-eval`。就算某處漏了跳脫，`<img onerror=…>`、`<script>` 都不會執行。
-2. **畫面按鈕改事件委派**：原本寫在標籤上的 `onclick="…"` 改成 `data-onclick="…"`，由 `web/app.js` 的 `ON` 受限直譯器執行——只認得呼叫 `A`／`KG`／`LV` 等畫面功能、字面值、`this`／`event` 的少數屬性，不能讀 `window`、`document`、`constructor`。
+2. **畫面按鈕改事件委派，而且只執行畫面自己產生的元素**：每次載入產生隨機標記 `ONK`，樣板裡每個事件元素都帶 `data-fp="${ONK}"`；設定字串就算漏了跳脫、塞進 `<b data-onclick=…>`，也猜不到這次的標記，直譯器不執行（0.26.6，獨立審查實測過「透明全版遮罩＋A.decide」可以讓覆核者點一下就核准別人的變更單）。原本寫在標籤上的 `onclick="…"` 改成 `data-onclick="…"`，由 `web/app.js` 的 `ON` 受限直譯器執行——只認得呼叫 `A`／`KG`／`LV` 等畫面功能、字面值、`this`／`event` 的少數屬性，不能讀 `window`、`document`、`constructor`。
 3. **設定字串一律 `esc()`**（含單引號）；要放進事件參數的設定值走 `data-*` 屬性再用 `this.dataset` 讀，不直接拼進程式字串。
 
 自動測試：`tests/test_security.py` 檢查政策沒有 `unsafe-inline`、畫面沒有內嵌事件、每個事件寫法都解析得過；`tests/e2e.py` 第 17 段真的走變更單把 XSS 字串存進本體／Persona／Agent／通路並核准，再把畫面上每個集合的顯示欄位都塞 XSS 字串，逐頁檢查沒有任何標籤被解析出來。

@@ -273,7 +273,7 @@ def fx_fee_info(ctx):
     fee = first.get("fx_fee", 1.5)
     ctx.access("商品資料庫", "國外交易手續費", "、".join(f"{i['name']} 約 {i['fee']}%・國外回饋 {i['overseas']}%" for i in items) or f"約 {fee}%")
     src = first.get("fx_fee_src", "")
-    return {"fee": fee, "note": first.get("fx_fee_note", "依官網公告"), "items": items, "src": src,
+    return {"fee": fee, "fee_max": first.get("fx_fee_max", fee), "note": first.get("fx_fee_note", "依官網公告"), "items": items, "src": src,
             "src_name": "永豐銀行信用卡收費一覽表" if "fee_zh-tw" in src else "官網公告"}
 
 

@@ -107,6 +107,8 @@ def sso_check(cfg, headers, peer):
         email = str(u.get("email", "")).lower()
         if email and low == email:
             return (u["id"], "") if u.get("enabled", True) else (None, "帳號已停用")
+    if ("@" in low or "\\" in low) and not domain:
+        return None, "標頭格式不正確（網域空白）"
     if domain and domain not in sso_domains():
         return None, f"網域「{domain}」不在允許清單（FP_SSO_DOMAINS）"
     for u in cfg["users"].values():

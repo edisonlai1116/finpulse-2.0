@@ -67,6 +67,13 @@ def _channel(req, ch):
     return ch
 
 
+def _front_customer(req, cid):
+    """試用同仁只能用三位示範客戶（審查 R14 的獨立審查：不能從對話、首頁推薦、通知繞過 /api/customer 的限制）。"""
+    if getattr(req, "user", None) and req.user.get("front_only") and str(cid or "") not in STORE.snapshot().get("mock_customers", {}):
+        raise Http(403, "試用帳號只能使用示範客戶")
+    return cid
+
+
 _VIEW_WIN = {}  # 使用者 → [(時間, 客戶)]：短時間查看很多位客戶要告警
 
 
@@ -650,6 +657,8 @@ def chat(req):
         offers = STORE.snapshot().get("offers", {})
         seen = tuple(seen) + tuple(o for o in b["seen"][:3] if isinstance(o, str) and o in offers)
     chan = _channel(req, b.get("channel"))
+    _front_customer(req, b["customer"])
+    _view_alert(req, b["customer"])  # 用對話查不同客戶也算「查看客戶」
     res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=chan, session_id=b.get("session_id"), polish=True, seen_offers=seen)
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
@@ -665,6 +674,7 @@ def chat(req):
 @route("GET", "/api/home")
 def home(req):
     chan = _channel(req, req.query.get("channel"))
+    _front_customer(req, req.query.get("customer"))
     fo = bool(req.user.get("front_only"))
     # 分批上線的曝光：只算試用同仁在客戶 App 看到的；後台同仁預覽不算（正式環境由 App 經 /v1/events 回報）
     res = runtime.home(STORE, req.query["customer"], chan, log=fo and chan == "cust")
@@ -1285,11 +1295,13 @@ def metrics_get(req):
 def nudges_inbox(req):
     """App 的通知匣：這位客戶收到的主動提醒（最新在前）。"""
     cid = str(req.query.get("customer", ""))[:20]
+    _front_customer(req, cid)
     return {"items": proactive.inbox(STORE, cid)}
 
 
 @route("POST", "/api/nudges/(\\d+)/open")
 def nudges_open(req, nid):
+    _front_customer(req, req.body.get("customer"))
     r = proactive.open_(STORE, int(nid), req.body.get("customer"))
     if not r:
         raise Http(404, "找不到這則提醒")
@@ -1305,6 +1317,7 @@ def act(req):
     b = req.body
     cfg = STORE.snapshot()
     cid, name, chan = str(b.get("customer", "")), str(b.get("action", "")), _channel(req, b.get("channel"))
+    _front_customer(req, cid)
     try:
         if not b.get("confirm"):
             return actions.ask(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"))

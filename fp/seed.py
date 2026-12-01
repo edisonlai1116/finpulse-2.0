@@ -77,7 +77,7 @@ BANK_TOOLS = ["set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_c
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["complaint", "invest_redirect", "overseas", "domestic", "limit", "bill", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "fx_redirect", "kb"],
+     "skills": ["complaint", "invest_redirect", "overseas", "domestic", "limit", "bill", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -88,6 +88,9 @@ AGENTS = [
      "skills": ["fx_rate"], "tools": ["fx_quote", "market_digest"],
      "prompt": {"version": 1, "text": "你是外匯服務助理。只報牌告參考匯率，交易請客戶使用既有換匯功能，不預測匯率走勢。"}},
 ]
+
+# 「停掉自動扣繳」「停用簡訊通知」不是停卡；「剪卡／註銷」是不再使用，交給停卡情境
+NOT_CARD_STOP = ["扣繳", "扣款", "自動扣", "電子帳單", "簡訊", "通知", "訂閱", "推播", "剪卡", "註銷", "辦理停卡", "不用了", "不想用", "退卡", "取消這張卡", "停掉這張卡不用"]
 
 # 「辦哪張卡」是要辦新卡（交給辦卡推薦），不是比較手上的卡刷哪張
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
@@ -138,7 +141,7 @@ SKILLS = [
          # 只有一個認不得的詞（例如「首爾」）才引用；好幾段碎片（「linepay綁、比較好」）不要切碎客戶原句（審查 R12）
          {"when": "x.unknown and not x.region and '、' not in x.unknown", "kind": "note", "text": "「{x.unknown}」我還不確定是哪個地區，先以一般海外回饋回答，已回報給維護團隊。"},
          {"when": "x.unknown and not x.region and '、' in x.unknown", "kind": "note", "text": "您沒有說是哪個國家或地區，先以一般海外回饋回答；告訴我地點，我再依當地的活動比較。"}]},
-    {"id": "domestic", "name": "國內刷卡比較", "risk": "低", "order": 1, "triggers": ["BEST_CARD", "REWARD_RATE"], "entity_kind": "消費類別", "unless_words": UNLESS_APPLY,
+    {"id": "domestic", "name": "國內刷卡比較", "risk": "低", "order": 1, "triggers": ["BEST_CARD", "REWARD_RATE"], "entity_kind": "消費類別", "default_no_entity": True, "unless_words": UNLESS_APPLY,
      "examples": ["蝦皮買東西刷哪張？", "LINE Pay 綁哪張卡比較好？"], "rule": "問國內通路（網購、外送、餐飲、行動支付）刷哪張或有沒有回饋：比較持有卡的一般國內／網購回饋（含等級加碼），通路加碼依官網公告", "action_note": "僅建議",
      "steps": [{"tool": "compare_domestic", "as": "d"}],
      "reply": [
@@ -275,7 +278,8 @@ SKILLS = [
      "steps": [{"tool": "fx_fee_info", "as": "ff"}],
      "reply": [
          {"text": "在國外刷卡（包括在國內刷國外網站）會收**國外交易服務費**，約交易金額 **{ff.fee}%**（{ff.note}）。"},
-         {"each": "c in ff.items", "when": "c.overseas > ff.fee", "text": "{c.name}國外一般回饋 {c.overseas}%，高於手續費。"},
+         {"each": "c in ff.items", "when": "c.overseas > ff.fee_max", "text": "{c.name}國外一般回饋 {c.overseas}%，高於手續費。"},
+         {"each": "c in ff.items", "when": "c.overseas > ff.fee and c.overseas <= ff.fee_max", "text": "{c.name}國外一般回饋 {c.overseas}%，和手續費差不多，大致打平。"},
          {"each": "c in ff.items", "when": "c.overseas <= ff.fee", "text": "{c.name}國外一般回饋 {c.overseas}%，沒有高過手續費。"},
          {"kind": "note", "text": "結帳時選當地貨幣、不要選新臺幣，可以避免商店用較差的匯率換算（DCC）。費率依{ff.src_name}，實際以官網公告為準。"}]},
     {"id": "dispute", "name": "交易疑問", "risk": "高", "order": 12, "triggers": ["DISPUTE"], "suppress": ["lost"],
@@ -288,7 +292,14 @@ SKILLS = [
          {"when": "not cs.frozen and not cs.can_act", "text": "如果擔心還會被刷，請按「轉接專員」，由專員先幫您暫停卡片。"},
          {"when": "cs.frozen", "text": "您的{cs.card}目前已經暫停交易，新的刷卡會被拒絕。"},
          {"action": "轉接專員", "text": "已幫您標示需要協助，請按下方轉接。"}]},
-    {"id": "lost", "name": "卡片管理", "risk": "高", "order": 13, "triggers": ["LOST"],
+    {"id": "cancel_card", "name": "停卡（不再使用）", "risk": "中", "order": 13, "triggers": ["CANCEL"],
+     "examples": ["我要辦理停卡"], "rule": "客戶不想再用這張卡：不在這裡辦，轉專員確認身分後辦理；提醒先確認自動扣繳；如果其實是遺失就先暫停", "action_note": "轉真人",
+     "steps": [],
+     "reply": [
+         {"text": "了解，您想停用（不再使用）這張卡。停卡需要確認身分，請按「轉接專員」由專員為您辦理。"},
+         {"kind": "cont", "text": "停卡前建議先確認有沒有用這張卡自動扣繳的帳單，避免扣款失敗。"},
+         {"action": "轉接專員", "kind": "note", "text": "如果是卡片遺失或被盜刷，請告訴我「卡片掉了」，我可以先幫您暫停交易。"}]},
+    {"id": "lost", "name": "卡片管理", "risk": "高", "order": 13, "triggers": ["LOST"], "unless_words": NOT_CARD_STOP,
      "examples": ["卡片掉了怎麼辦？"], "rule": "先提供暫停卡片（客戶同意才做；持多張卡先問是哪一張）；掛失補發要強化身分驗證，導向既有掛失流程或轉真人；恢復卡片正式上線前要再驗證身分",
      "action_note": "暫停／恢復卡片（需同意）＋導向掛失＋轉真人",
      "steps": [{"tool": "card_status", "as": "cs"}],
@@ -392,10 +403,11 @@ GLOSSARY = [
     _g("RECO", "卡片推薦", "意圖", ["推薦", "適合", "辦哪張", "辦卡", "辦一張", "新卡", "新的卡", "申辦", "申請信用卡", "多辦一張"], "客戶本體＋商品資料庫"),
     _g("INVEST", "投資商品（範圍外）", "意圖", ["股票", "基金", "etf", "債券", "買股", "投資標的", "哪支股", "明牌", "存股", "投資", "個股", "台股", "美股", "大盤", "目標價",
                                          "台積電", "鴻海", "聯發科", "長榮", "0050", "0056", "00878", "輝達", "nvidia", "特斯拉", "蘋果股"], "不在信用卡 Agent 範圍：婉拒並導向既有功能"),
-    _g("COMPLAIN", "客訴與抱怨", "意圖", ["客訴", "投訴", "申訴", "抱怨", "很爛", "太爛", "好爛", "爛透", "差勁", "服務很差", "服務太差", "不滿意", "很不滿", "受不了", "氣死", "很生氣"], "客服系統（致歉、轉專人並記錄）"),
+    _g("COMPLAIN", "客訴與抱怨", "意圖", ["客訴", "投訴", "申訴", "抱怨", "很爛", "太爛", "好爛", "爛透", "差勁", "服務很差", "服務太差", "很差", "太差", "真差", "不滿意", "很不滿", "受不了", "氣死", "很生氣"], "客服系統（致歉、轉專人並記錄）"),
+    _g("CANCEL", "停卡（不再使用）", "意圖", ["剪卡", "註銷", "辦理停卡", "不用了", "不想用了", "退卡", "取消這張卡", "停掉這張卡不用"], "發卡系統（轉專員辦理）"),
     _g("APPLY", "申辦", "意圖", ["申請", "申辦", "我要辦", "想辦", "要辦", "辦這張"], "商品資料庫.申辦入口（官網卡片介紹頁）"),
     _g("FX_FEE", "國外交易手續費", "意圖", ["手續費", "服務費", "dcc"], "商品資料庫.國外交易手續費＋國外回饋"),
-    _g("REWARD_RATE", "回饋率", "意圖", ["有回饋嗎", "有沒有回饋", "回饋幾", "回饋率", "有回饋", "回饋高嗎", "回饋好嗎"], "商品資料庫.回饋率（依通路／地區）"),
+    _g("REWARD_RATE", "回饋率", "意圖", ["有回饋嗎", "有沒有回饋", "回饋幾", "回饋率", "有回饋", "回饋高嗎", "回饋好嗎", "有優惠嗎", "有沒有優惠", "優惠多少"], "商品資料庫.回饋率（依通路／地區）"),
     _g("PAY_HARD", "繳款困難", "意圖", ["繳不出來", "繳不出", "繳不起", "付不出來", "付不起", "沒錢繳", "還不出來", "繳不完", "沒辦法繳", "還不起"], "帳務 T24.本期應繳／最低應繳"),
     _g("BENEFIT", "卡片權益", "意圖", ["貴賓室", "機場貴賓室"], "商品資料庫.權益＋權益系統.剩餘次數"),
     _g("PICKUP", "機場接送", "意圖", ["機場接送", "接送機", "機場接機", "機場送機", "接機服務", "送機服務"], "商品資料庫.機場接送＋權益系統.剩餘次數"),
@@ -406,8 +418,10 @@ GLOSSARY = [
     _g("R_OV", "海外消費", "地區", ["出國", "海外", "國外"], "交易明細.幣別≠TWD", "OV"),
     _g("C_FOOD", "外送平台", "消費類別", ["外送", "Uber Eats", "ubereats", "foodpanda"], "交易明細.MCC 5814＋商店名", "外送"),
     _g("C_SHOP", "網路購物", "消費類別", ["網購", "蝦皮", "momo", "pchome"], "交易明細.MCC 5399＋商店名", "網購"),
-    _g("C_DINE", "餐飲", "消費類別", ["餐廳", "吃飯", "餐飲"], "交易明細.MCC 5812", "餐飲"),
+    _g("C_DINE", "餐飲", "消費類別", ["餐廳", "吃飯", "餐飲", "星巴克", "咖啡", "麥當勞", "路易莎", "早餐店"], "交易明細.MCC 5812", "餐飲"),
     _g("C_MOBILE", "行動支付", "消費類別", ["line pay", "linepay", "街口", "apple pay", "google pay", "samsung pay", "全支付", "悠遊付", "台灣pay", "行動支付"], "交易明細.支付工具", "行動支付"),
+    _g("C_CVS", "超商", "消費類別", ["7-11", "711", "7-eleven", "小七", "全家", "萊爾富", "ok超商", "超商", "便利商店"], "交易明細.MCC 5499＋商店名", "超商"),
+    _g("C_MART", "量販超市", "消費類別", ["全聯", "家樂福", "好市多", "costco", "大潤發", "愛買", "美廉社", "超市", "量販"], "交易明細.MCC 5411＋商店名", "量販超市"),
     _g("C_GAS", "加油", "消費類別", ["加油", "加油站", "中油", "台塑石油"], "交易明細.MCC 5541／5542", "加油"),
     _g("T_NEXT", "下週", "時間", ["下週", "下禮拜", "下星期"], "今天＋7 日", "+7"),
     _g("T_NEXTM", "下個月", "時間", ["下個月"], "今天＋30 日", "+30"),
@@ -462,15 +476,15 @@ PICKUP_SRC = "https://bank.sinopac.com/sinopacBT/personal/credit-card/card-right
 FEE_SRC = "https://bank.sinopac.com/mma8/html/fee_zh-tw.html"  # 信用卡收費一覽表（國外交易服務費），2026/11/29 查核
 JCB_SRC = "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/cashcardJCB.html"
 PRODUCTS = [
-    {"id": "A", "name": "DAWHO現金回饋信用卡", "short": "DAWHO 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWHO.html", "fx_fee": 1.5, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "減免條件依官網公告", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
+    {"id": "A", "name": "DAWHO現金回饋信用卡", "short": "DAWHO 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWHO.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "減免條件依官網公告", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
      "tier_bonus": {"大戶": {"add": 2.5, "cap": 400}, "大戶Plus": {"add": 4, "cap": 1000}}, "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-dawho", "source": SRC},
-    {"id": "B", "name": "永豐幣倍卡", "short": "幣倍卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/dual-currency-card.html", "fx_fee": 1.5, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋（國外消費回饋外幣）", "fee": 0, "fee_note": "申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
+    {"id": "B", "name": "永豐幣倍卡", "short": "幣倍卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/dual-currency-card.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋（國外消費回饋外幣）", "fee": 0, "fee_note": "申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 4, "installment_rate": 9, "status": "已發布", "note": "card-dual", "source": SRC},
-    {"id": "C", "name": "永豐DAWAY卡", "short": "DAWAY 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWAY.html", "fx_fee": 1.5, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "LINE POINTS", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 0.5, "overseas": 2.5, "online": 0.5, "cap": 0,
+    {"id": "C", "name": "永豐DAWAY卡", "short": "DAWAY 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWAY.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "LINE POINTS", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 0.5, "overseas": 2.5, "online": 0.5, "cap": 0,
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-daway", "source": SRC},
-    {"id": "D", "name": "永豐SPORT卡", "short": "SPORT 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/sportcard.html", "fx_fee": 1.5, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "豐點", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 1, "overseas": 1, "online": 1, "cap": 0,
+    {"id": "D", "name": "永豐SPORT卡", "short": "SPORT 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/sportcard.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "豐點", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 1, "overseas": 1, "online": 1, "cap": 0,
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-sport", "source": SRC},
-    {"id": "E", "name": "永豐現金回饋JCB卡", "short": "現金回饋 JCB 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/cashcardJCB.html", "fx_fee": 1.5, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "首年免年費；申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
+    {"id": "E", "name": "永豐現金回饋JCB卡", "short": "現金回饋 JCB 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/cashcardJCB.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "首年免年費；申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
      "pickup": "JCB 晶緻卡權益：刷國際航線機票或國外旅遊團費單筆滿 NT$30,000，可享指定區域接機或送機 1 次免費（名額與期間依 JCB 公告）", "pickup_src": JCB_SRC,
      "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-jcb", "source": JCB_SRC},
 ]
@@ -757,6 +771,11 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r31", "customer": "C001", "turns": ["dawho卡國外刷有沒有手續費"], "expect_skills": ["fx_fee"], "expect_contains": ["1.5%", "DCC"], "expect_not": ["基金"], "source": "國外交易手續費是商品欄位，不回官網碎片（審查 R12）"},
     {"id": "r32", "customer": "C001", "turns": ["刷蝦皮有回饋嗎"], "expect_skills": ["domestic"], "expect_contains": ["網購", "回饋"], "expect_not": ["上月網購共"], "source": "問有沒有回饋要講回饋率（審查 R12）"},
     {"id": "r33", "customer": "C001", "turns": ["分期有手續費嗎"], "expect_not": ["國外交易服務費"], "source": "反例：分期的手續費不是國外交易手續費"},
+    {"id": "r35", "customer": "C002", "turns": ["幫我停掉自動扣繳"], "expect_not": ["先暫停", "暫停您的"], "source": "反例：停掉自動扣繳不是停卡（獨立審查）"},
+    {"id": "r36", "customer": "C003", "turns": ["我要辦理停卡"], "expect_skills": ["cancel_card"], "expect_contains": ["專員"], "expect_not": ["暫停您的"], "source": "剪卡／停用交給專員，不當成遺失暫停（獨立審查）"},
+    {"id": "r37", "customer": "C001", "turns": ["全聯有回饋嗎"], "expect_skills": ["domestic"], "expect_contains": ["量販超市"], "expect_not": ["海外", "地區"], "source": "國內通路不能被當成海外（獨立審查）"},
+    {"id": "r38", "customer": "C001", "turns": ["7-11刷哪張"], "expect_skills": ["domestic"], "expect_not": ["海外"], "source": "國內通路不能被當成海外（獨立審查）"},
+    {"id": "r39", "customer": "C002", "turns": ["刷哪張卡比較好"], "expect_skills": ["domestic"], "expect_not": ["海外"], "source": "沒說地點預設國內，不預設海外（獨立審查）"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},
     {"id": "r05", "customer": "C002", "turns": ["調高額度到10萬"], "expect_skills": ["limit"], "expect_contains": ["NT$100,000", "審核"], "expect_not": ["還差"], "source": "目標額度不是消費金額"},

@@ -256,24 +256,24 @@ class RolloutApiTest(unittest.TestCase):
         it = o["items"][0]
         self.assertEqual(it["doc"]["percent"], 10)
         self.assertEqual((it["target_name"], it["stats"]["arms"][0]["shown"] + it["stats"]["arms"][1]["shown"]), ("帳單分期試算", sim["visitors"]))
-        # 首頁推薦被點：記在客戶分到的那一組
-        cid = population.cid_of(1)
-        for n in range(1, 3000):
-            cid = population.cid_of(n)
-            top = runtime.home(server.STORE, cid)["top"]
-            if top and top["offer_id"] == "O6":
-                break
+        # 首頁推薦被點：記在客戶分到的那一組。試用同仁只能看三位示範客戶（審查 R14），所以另開一個以 C002 首頁推薦（O4）為對象的分批上線
+        code, ch2 = self.call("PUT", "/api/cfg/rollouts/G2", {"body": doc(name="王道帳戶新文案", target="O4")})
+        self.assertEqual(self.call("POST", f"/api/changes/{ch2['id']}/approve", {}, user="u_mgr")[0], 200)
+        cid = "C002"
+        self.assertEqual(runtime.home(server.STORE, cid)["top"]["offer_id"], "O4")
+        offer = server.STORE.snapshot()["offers"]["O4"]
+        ev = {"conv_id": None, "type": "cta_click", "data": {"cta": offer["cta"], "offer": offer["name"], "customer": cid}}
         before = server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE kind='click'")[0]["n"]
-        self.call("POST", "/api/events", {"conv_id": None, "type": "cta_click", "data": {"cta": "試算分期", "offer": "帳單分期試算", "customer": cid}}, user="u_test")
+        self.call("POST", "/api/events", ev, user="u_test")
         self.assertEqual(server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE kind='click'")[0]["n"], before)  # 沒看過就點：不算
+        self.assertEqual(self.call("GET", f"/api/home?customer={population.cid_of(1)}&channel=cust", user="u_test")[0], 403)  # 模擬母體客戶：試用同仁看不到
         code, h = self.call("GET", f"/api/home?customer={cid}&channel=cust", user="u_test")  # 試用同仁看到首頁：算一次曝光，回應不帶內部欄位
         self.assertEqual(set(h), {"top"})
         self.assertFalse({"why", "score", "rollout", "rule_id"} & set(h["top"]))
-        self.call("POST", "/api/events", {"conv_id": None, "type": "cta_click", "data": {"cta": "試算分期", "offer": "帳單分期試算", "customer": cid}}, user="u_test")
+        self.call("POST", "/api/events", ev, user="u_test")
         self.assertEqual(server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE kind='click'")[0]["n"], before + 1)
         self.call("GET", f"/api/home?customer={cid}&channel=cust")  # 後台同仁預覽：不算曝光
         self.assertEqual(server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE customer_id=? AND kind='shown'", (cid,))[0]["n"], 1)
-
 
 if __name__ == "__main__":
     unittest.main()

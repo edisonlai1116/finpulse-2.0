@@ -19,6 +19,9 @@ from .store import now
 RISK_ORDER = {"低": 0, "中": 1, "高": 2}
 
 
+TRAVEL_CUES = ("去", "出國", "旅", "飛", "出差", "海外", "國外")  # 沒說地點時，有這些字才當成可能在問海外（「下個月去首爾刷哪張」）
+
+
 def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     """Host 路由：依問題命中的概念，從已上架 Agent 的情境裡選出要執行的。"""
     agents = [a for a in cfg["agents"].values() if a["status"] == "已上架" and channel in a["channels"]]
@@ -51,7 +54,9 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
         cands = [s for s in matched if concept in s["triggers"]]
         if cands:
             # 同一個說法有好幾個情境（「刷哪張」可能是海外或國內通路）：先挑問題裡真的有它需要的資訊（地區／消費類別）的那個，再比優先序
-            fit = lambda s: (1 if s.get("entity_kind") in U["kinds"] else 0) if s.get("entity_kind") else 0.5
+            # 都沒有：沒提到地點也沒有認不得的詞（「刷哪張卡比較好」）→ 標 default_no_entity 的情境（國內比較）優先，不要預設成海外
+            fit = lambda s: (1 if s.get("entity_kind") in U["kinds"] else (0.25 if s.get("default_no_entity") and not any(w in low for w in TRAVEL_CUES) and not ({"地區", "消費類別"} & set(U["kinds"])) else 0)) \
+                if s.get("entity_kind") else 0.5
             best = max(cands, key=lambda s: (fit(s), s.get("priority", 0)))
             keep[best["id"]] = best
     chosen = sorted(keep.values(), key=lambda s: s.get("order", 99))

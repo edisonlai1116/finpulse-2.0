@@ -86,6 +86,9 @@ def validate(cfg, coll, body):
         raise Invalid("文件必須有 id")
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", str(body["id"])):
         raise Invalid("id 只能用英數字、底線與連字號")
+    for k in ("date", "start", "end", "checked", "valid_from", "valid_to"):  # 日期欄位一律是 YYYY-MM-DD（審查：市場資訊的日期被塞過 HTML）
+        if body.get(k) not in (None, "") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(body[k])):
+            raise Invalid(f"「{k}」要是 YYYY-MM-DD 格式的日期")
     try:
         if coll == "users":
             _need(body, "name", "role")
