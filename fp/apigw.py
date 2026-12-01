@@ -210,7 +210,8 @@ def public_reply(res, channel):
            "risk": meta.get("risk", ""), "format": "markdown",
            "messages": [{"type": KINDS.get(b.get("kind"), "text"), "text": b.get("text", "")} for b in rp.get("blocks", []) if b.get("text")],
            "actions": rp.get("actions", []), "sources": rp.get("sources", []), "agents": meta.get("agents", []),
-           "disclosure": channel.get("disclosure", "")}
+           "generated_by": "model" if rp.get("made_by") == "model" else "rules",
+           "disclosure": (channel.get("disclosure", "") if rp.get("made_by") == "model" else channel.get("disclosure_rules") or channel.get("disclosure", ""))}
     p = rp.get("proactive")
     if p:
         out["recommendation"] = public_reco(p)
@@ -296,7 +297,8 @@ def openapi(version, channels):
                     "format": {"type": "string", "description": "messages 內文字的格式，目前固定 markdown（只會出現 **粗體**）"},
                     "messages": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["greeting", "text", "note", "offer"]}, "text": {"type": "string"}}}},
                     "actions": {"type": "array", "items": {"type": "string"}, "description": "建議顯示的按鈕文字"}, "sources": {"type": "array", "items": {"type": "string"}},
-                    "agents": {"type": "array", "items": {"type": "string"}}, "disclosure": {"type": "string", "description": "這個通路的 AI 揭露文字，對話開場請顯示"},
+                    "agents": {"type": "array", "items": {"type": "string"}}, "disclosure": {"type": "string", "description": "這個通路的 AI 揭露文字，對話開場請顯示；依這一則是否由模型產生而不同"},
+                    "generated_by": {"type": "string", "enum": ["model", "rules"], "description": "這一則的文字由誰寫：model＝AI 模型撰寫或潤飾；rules＝依核准規則與系統資料組成（未使用模型）。App 可據此標示"},
                     "recommendation": {"$ref": "#/components/schemas/Recommendation"}, "customer_insight": {"type": "object", "description": "只有行員通路才會出現"}}},
                 "Recommendation": {"type": "object", "description": "有合適且客戶同意行銷時才會出現", "properties": {
                     "title": {"type": "string"}, "text": {"type": "string"}, "call_to_action": {"type": "string"}, "reason": {"type": "string"},

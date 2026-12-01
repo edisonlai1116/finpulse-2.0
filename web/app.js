@@ -280,7 +280,7 @@ function renderFront() {
     const r = m.a, rp = r.reply;
     let h = `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => `<button class="cta" data-a="${esc(a)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>` : ''}
-      <div class="src">${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
+      <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
     if (rp.proactive) h += `<div class="m a pr"><span class="lb">${staff ? '可順帶提醒客戶' : '主動提醒'}</span><p>${esc(rp.proactive.text)}</p><div class="ac"><button class="cta" data-a="${esc(rp.proactive.cta)}" data-o="${esc(rp.proactive.offer)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a,this.dataset.o)">${esc(rp.proactive.cta)}</button></div></div>`;
     if (rp.insight) { const i = rp.insight; h += `<div class="m a"><span class="lb" style="background:var(--navy)">客戶重點（僅行員可見）</span><div class="st">${esc(i.segment)}｜資產約 ${i.aum}｜${i.personas.join('・') || '無行為標籤'}</div>${i.top.map((x, n) => `<p class="sm"><b>${n + 1}. ${esc(x.offer)}</b>　<span class="mut">${esc(x.why)}</span></p>`).join('')}${i.market ? `<div class="st"><b>可聊的市場話題</b>　${esc(i.market.title)}<br><span class="mut sm">${esc(i.market.source)}・僅供參考，不構成投資建議</span></div>` : ''}</div>`; }
     return h;
@@ -288,7 +288,7 @@ function renderFront() {
   $('front').innerHTML = `
   <div class="fl">
     ${chanOk('staff') ? `<div class="seg2"><button class="${staff ? '' : 'on'}" data-fp="${ONK}" data-onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.chan('staff')">行員助理</button></div>` : ''}
-    <div class="note b">${staff ? '行內同仁（客服・理專・櫃員）先用：同一個引擎，回覆改為建議話術，並顯示客戶重點與市場話題。' : '客戶通路規劃在內部驗證穩定後才開放。'}</div>
+    ${introHtml(staff)}
     <div class="h2">選擇示範客戶<small>模擬資料</small></div><div class="cus">${cl}</div>
     ${frontOnly() ? '' : `<div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 1–${S.boot.population.toLocaleString()}" value="${S.cust[0] === 'S' ? S.cust : ''}" data-fp="${ONK}" data-onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" data-fp="${ONK}" data-onclick="A.cust($('cq').value)">載入</button></div>`}
     <div class="card pf">
@@ -309,7 +309,7 @@ function renderFront() {
     <div class="hd">${staff ? '行員助理' : '永豐 App'}<span>示意</span>${staff ? '' : `<button class="bell" title="通知" data-fp="${ONK}" data-onclick="A.nudgeList()">🔔${unread.length ? `<i>${unread.length}</i>` : ''}</button>`}</div>
     ${!staff && unread.length && !S.pushHidden ? `<div class="push" id="push"><div class="pt2"><b>永豐 App</b><span>主動提醒・${esc(unread[0].event.name || '')}</span><button data-fp="${ONK}" data-onclick="S.pushHidden=1;renderFront()" title="關閉">✕</button></div><p>${esc(unread[0].text)}</p><button class="cta" data-fp="${ONK}" data-onclick="A.nudgeOpen(${unread[0].id})">${esc(unread[0].cta || '看看怎麼辦')}</button></div>` : ''}
     ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}<span class="tag m">${esc(top.rule)}</span>${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}</div></div>`}
-    <div class="aidisc">${esc((S.boot.channels.find(x => x.id === S.chan) || {}).disclosure || (staff ? '以下是 AI 產生的建議，對客戶說明前請以系統資料為準。' : '我是 AI 助理，回覆由 AI 產生，僅供參考。隨時可以輸入「轉真人」由客服專員為您服務。'))}</div>
+    <div class="aidisc">${esc(discText(staff))}</div>
     <div class="ms" id="ms">${msgs || `<div class="empty">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
     <div class="chips">${c.samples.map(q => `<button data-q="${esc(q)}" data-fp="${ONK}" data-onclick="send(this.dataset.q)">${esc(q)}</button>`).join('')}${staff ? '<button data-q="最近日圓走勢怎麼樣？" data-fp="' + ONK + '" data-onclick="send(this.dataset.q)">最近日圓走勢怎麼樣？</button>' : ''}</div>
     <div class="inp"><input id="q" type="text" placeholder="輸入問題，例如：下週去東京刷哪張卡？" data-fp="${ONK}" data-onkeydown="if(event.key==='Enter')send()"><button class="b g" data-fp="${ONK}" data-onclick="send()">送出</button></div>
@@ -317,6 +317,20 @@ function renderFront() {
   <div class="card tr"><div class="th"><div class="h2">Agent 執行軌跡<small>這一則回覆是怎麼產生的</small>${S.trace && S.trace.conv_id ? `<span class="r"><button class="b l s" data-fp="${ONK}" data-onclick="A.convo(${S.trace.conv_id})">完整追蹤 #${S.trace.conv_id}</button></span>` : ''}</div></div><div class="tb">${S.trace ? traceHtml(S.trace.trace) : '<div class="empty">送出問題後，這裡會顯示每一步：<br>輸入護欄 → 聽懂 → 選 Agent 與情境 → 查資料 → 比較 → 個人化推薦 → 輸出護欄 → 回覆</div>'}</div></div>`;
   const m = $('ms'); if (m) m.scrollTop = m.scrollHeight;
   if (innerWidth <= 820 && S.msgs.length) document.querySelector('.ph').scrollIntoView({block: 'start'});  // 手機：送出後把對話框捲到畫面內，輸入框保持可見
+}
+// 對話開場的 AI 揭露：有接模型才寫「由 AI 產生」；沒接模型時照實說「依核准規則與資料產生」——兩種都要讓客戶知道是自動回覆、不是真人（審查 R13）
+function discText(staff) {
+  const ch = S.boot.channels.find(x => x.id === S.chan) || {}, rules = (S.boot.llm || {}).source === 'rules' || !S.boot.llm;
+  if (rules) return ch.disclosure_rules || (staff ? '以下是依核准規則與系統資料自動整理的建議話術（未使用 AI 模型），對客戶說明前請以系統資料為準。' : '我是永豐銀行的自動服務助理（不是真人），回覆依本行核准的規則與您的帳戶資料自動產生，實際仍以本行公告與審核結果為準。隨時可以輸入「轉真人」由客服專員為您服務。');
+  return ch.disclosure || (staff ? '以下是 AI 產生的建議，對客戶說明前請以系統資料為準。' : '我是 AI 助理，回覆由 AI 產生，僅供參考。隨時可以輸入「轉真人」由客服專員為您服務。');
+}
+// 前台第一屏：三行講清楚這是什麼、怎麼把關、資料從哪來（審查 R13）
+function introHtml(staff) {
+  const l = S.boot.llm || {source: 'rules'}, rules = l.source === 'rules';
+  return `<details class="card intro"${innerWidth > 820 ? ' open' : ''}><summary class="h2">這是什麼<small>${staff ? '行員助理' : '客戶 App'}・示範${innerWidth > 820 ? '' : '・點開看三句說明'}</small></summary>
+    <p><b>會做事的信用卡助理</b>：依客戶自己的持卡、帳單與交易回答，順帶推薦適合的卡與活動；客戶同意後可以直接代辦（例如暫停卡片、改電子帳單）。</p>
+    <p><b>每一則都有把關</b>：個資自動遮蔽、護欄擋不當要求、答不出就轉真人；右邊「執行軌跡」看得到用了哪些資料、為什麼這樣回。</p>
+    <p><b>資料與模型</b>：客戶全部是模擬的；${rules ? '目前沒有接 AI 模型，回覆依核准規則與資料組成（接上模型後才會潤飾語氣、自己規劃步驟）' : `回覆由 ${esc(l.model || '')} 潤飾，數字與條件仍來自系統資料`}。${staff ? '' : '客戶通路在內部驗證穩定後才開放。'}</p></details>`;
 }
 function traceHtml(t) {
   const st = (n, title, m, b, hi) => `<div class="stp${hi ? ' hi' : ''}"><div class="sh"><i>${n}</i>${title}${m ? `<span class="md">${m}</span>` : ''}</div><div class="sb">${b}</div></div>`;
@@ -390,7 +404,9 @@ const LV = {
       $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關'], ['nudge', '主動提醒']].map(([id, t]) => `<div class="lvkc ${id}"><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
     const goal = LV.d && LV.d.trend && LV.d.trend.goal;
     LV.num($('lvRate'), k.answer_rate, v => v.toFixed(1) + '%');
-    $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}`;
+    const ms = k.miss || {}, mtot = (ms.blocked || 0) + (ms.unknown || 0) + (ms.nokb || 0);
+    $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}`
+      + (mtot ? `<br><span class="lvmiss">沒答的 ${mtot} 則：${[[ms.blocked, '正確擋下的攻擊'], [ms.unknown, '還不認得的詞（AI 學習會處理）'], [ms.nokb, '答不出來']].filter(x => x[0]).map(x => `${esc(x[1])} ${x[0]}`).join('・')}</span>` : '');
     $('lvRate').className = goal && k.n ? (k.answer_rate >= goal ? 'up' : 'dn') : '';
     if (grew > 0) { const e = $('lvNew'); e.textContent = '+' + grew + ' 則'; e.className = 'on'; clearTimeout(LV.nt); LV.nt = setTimeout(() => e.className = '', 2400); }
     $('lvGov').innerHTML = `護欄觸發 ${k.guarded}・攔下 ${k.blocked}<br>抽樣待審 ${k.pending_reviews} 則`;
@@ -1401,7 +1417,7 @@ const P = {
           <div><div class="cmph">業務目的</div><div class="cmpt">${esc(c.purpose)}</div>
             <div class="cmph">風險分級<small>三個面向取最高</small></div>${c.risk.dims.map(bar).join('')}
             <div class="cmph">責任分工</div>${kv(c.duties)}
-            <div class="cmph">輸出去向</div><table class="kgp">${c.outputs.map(o => `<tr><td>${esc(o.name)}${o.external ? ' <span class="tag g">對外</span>' : ''}</td><td>${esc(o.audience)}${o.status ? '・' + esc(o.status) : ''}${o.disclosure ? `<div class="mut sm">開場揭露：${esc(o.disclosure)}</div>` : ''}</td></tr>`).join('')}</table></div>
+            <div class="cmph">輸出去向</div><table class="kgp">${c.outputs.map(o => `<tr><td>${esc(o.name)}${o.external ? ' <span class="tag g">對外</span>' : ''}</td><td>${esc(o.audience)}${o.status ? '・' + esc(o.status) : ''}${o.disclosure ? `<div class="mut sm">開場揭露（接模型時）：${esc(o.disclosure)}</div>` : ''}${o.disclosure_rules ? `<div class="mut sm">開場揭露（未使用模型時）：${esc(o.disclosure_rules)}</div>` : ''}</td></tr>`).join('')}</table></div>
           <div><div class="cmph">可取用資料與工具<small>${c.tools.length} 個，只能透過閘道呼叫</small></div><table class="kgp">${c.data.map(x => `<tr><td>${esc(x.tool)}</td><td>${esc(x.source)}・<span class="${x.level >= 3 ? 'cmps' : 'mut'}">${esc(x.class)}</span>・${esc(x.permission)}</td></tr>`).join('') || '<tr><td colspan="2" class="mut">沒有工具</td></tr>'}</table>
             <div class="cmph">可執行動作</div><div class="cmpt">${c.actions.read_only ? '<span class="tag ok">唯讀</span> ' : '<span class="tag bad">可寫入</span> '}${esc(c.actions.text)}</div>
             <div class="cmph">異常處置、停用與追溯</div>${kv(c.abnormal)}

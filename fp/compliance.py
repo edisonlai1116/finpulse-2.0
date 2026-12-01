@@ -82,7 +82,7 @@ def scenario(cfg, agent, active=None):
         "actions": {"read_only": not writes, "writes": writes,
                     "text": "全部是唯讀的查詢、計算與檢索；不能寫入、不能送出申請、不能交易" if not writes else "可寫入的工具：" + "、".join(
                         t["title"] + ("（每次要客戶當下同意並留紀錄）" if "同意" in t.get("permission", "") else "") for t in tools if action_level(t)) + "；其餘唯讀，不能送出申請或交易"},
-        "outputs": [{"name": c["name"], "audience": c.get("audience", ""), "status": c.get("status", ""), "external": c in external, "disclosure": c.get("disclosure", "")} for c in chans]
+        "outputs": [{"name": c["name"], "audience": c.get("audience", ""), "status": c.get("status", ""), "external": c in external, "disclosure": c.get("disclosure", ""), "disclosure_rules": c.get("disclosure_rules", "")} for c in chans]
                    + [{"name": f"API 用戶端：{c['name']}", "audience": f"{c.get('owner', '')}・每分鐘上限 {c.get('rate_per_min')}・每日 {c.get('daily_quota')}", "status": "", "external": False, "disclosure": ""}
                       for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True) and set(c.get("channels", [])) & set(agent.get("channels", []))]
                    + [{"name": "對話紀錄與執行軌跡", "audience": "平台內，供審核與稽核", "status": "", "external": False, "disclosure": ""}]

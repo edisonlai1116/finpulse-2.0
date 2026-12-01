@@ -589,7 +589,10 @@ class ApiGatewayTest(unittest.TestCase):
         code, r, _ = self.call("POST", "/v1/chat", ask, key=key)
         self.assertEqual((code, r["answered"], r["handoff"]), (200, True, False))
         self.assertIn("4 次", " ".join(m["text"] for m in r["messages"]))
-        self.assertIn("AI", r["disclosure"])
+        # 審查 R13：沒接模型時不寫「由 AI 產生」，改用依規則的揭露（仍要講明不是真人）
+        self.assertEqual(r["generated_by"], "rules")
+        self.assertIn("不是真人", r["disclosure"])
+        self.assertNotIn("由 AI 產生", r["disclosure"])
         self.assertFalse({"trace", "spans", "meta", "customer_insight"} & set(r))
         code, r1, _ = self.call("POST", "/v1/chat", {"customer_token": T("C001"), "text": "下週去東京，刷哪張卡最划算？額度夠嗎？"}, key=key)
         code, r2, _ = self.call("POST", "/v1/chat", {"customer_token": T("C001"), "text": "大概 5 萬", "session_id": r1["session_id"]}, key=key)

@@ -206,6 +206,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     g = guards.flags(cfg)
     trace = {"understand": {}, "route": {}, "accesses": [], "calcs": [], "reco": {"picked": None, "excluded": []}, "guards": [], "usage": {}}
     proactive, insight, handoff, blocked = None, None, False, False
+    pii_only = False
     skills_run, agents_run, risk = [], [], "低"
 
     # 1 輸入護欄
@@ -303,6 +304,14 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                 unknown = U["unknown"] or [safe_text]
 
         kb_gap = getattr(ctx, "kb_miss", None)
+        if pii and (not plan["plan"] or (skills_run == ["kb"] and kb_gap is not None)):
+            # 客戶只給了個資（已遮蔽）、沒說要做什麼：提醒不用提供個資並問要查什麼，這是正確處理，不算答不出來、不進知識缺口
+            pii_only = True
+            out["blocks"] = [{"kind": "p", "text": cfg["settings"]["host"].get("pii_reply") or cfg["settings"]["host"]["fallback_reply"], "agent": "Host", "skill": ""}]
+            unknown, kb_gap = [], None
+            ctx.kb_miss = None
+            out["actions"] = [a for a in out["actions"] if a != "轉接客服"]
+            out["guards"].append("只收到已遮蔽的個資、沒有說要做什麼 → 提醒不需要提供個資，請客戶說明要查什麼")
 
         # 5 個人化
         ts = time.perf_counter()
@@ -505,7 +514,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         if kb.get("via") == "graph":  # 由關聯圖回答：記下走過的關係與用到的事實
             trace["retrieval"].update(path=kb.get("path", ""), facts=[p_["text"] for p_ in kb["passages"]])
     kb_gap = locals().get("kb_gap")
-    ok = (bool(skills_run) or bool(courtesy)) and not unknown and not blocked and not bad and kb_gap is None
+    ok = (bool(skills_run) or bool(courtesy) or pii_only) and not unknown and not blocked and not bad and kb_gap is None
     trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for _, s in plan["plan"]],
                         "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", ""), "courtesy": bool(courtesy), "human": bool(human)},
                  accesses=ctx.accesses, calcs=out["calcs"], guards=out["guards"], usage=usage, unknown=unknown)
@@ -517,7 +526,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     reasons = []
     if out["guards"] and (bad or blocked or pii or fr):
         reasons.append("護欄觸發")
-    if not skills_run and not blocked and not courtesy and not fr:
+    if not skills_run and not blocked and not courtesy and not fr and not pii_only:
         reasons.append("未命中情境")
     elif unknown:
         reasons.append("有對不到的詞")
@@ -534,8 +543,10 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
                 out["blocks"].append({"kind": "note", "text": f"提醒：您的{nm}目前暫停交易，新的刷卡會被拒絕；確認沒問題後，跟我說「恢復這張卡」即可恢復。",
                                       "agent": "Host", "skill": ""})
                 out["guards"].append(f"{nm}暫停中 → 加註提醒")
+    # 這一則的文字是誰寫的：模型真的寫了（規劃的回答被採用，或潤飾至少採用一段）才算「AI 產生」；否則是依核准規則與資料組出來的（審查 R13）
+    made_by = "model" if ((planned and planned.get("answer")) or (called and not (live or {}).get("planned") and (live or {}).get("accepted", 0) > 0)) else "rules"
     reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight,
-             "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses))}
+             "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses)), "made_by": made_by}
     if ctx.action_card and any(a in actions for a in ("先暫停這張卡", "恢復這張卡")):
         reply["action_card"] = ctx.action_card  # 代辦時照這張卡辦（確認文字與執行都讀這裡，不再自己猜）
     conv_id = None
@@ -578,7 +589,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             else:
                 store.x("INSERT INTO unmatched VALUES(?,?,?,?,?)", (w, safe_text, customer["name"], 1, now()))
     return {"conv_id": conv_id, "session_id": session_id, "reply": reply, "trace": trace, "spans": spans,
-            "meta": {"skills": skills_run, "agents": agents_run, "risk": risk, "ok": ok, "handoff": handoff, "unknown": unknown,
+            "meta": {"skills": skills_run, "agents": agents_run, "risk": risk, "ok": ok, "handoff": handoff, "unknown": unknown, "made_by": made_by,
                      "tokens": usage["tokens"], "latency_ms": usage["latency_ms"], "cost": usage["cost"]}}
 
 

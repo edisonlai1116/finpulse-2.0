@@ -300,6 +300,8 @@ class FreeModelTest(unittest.TestCase):
         b = runtime.turn(st, "C001", "這期卡費多少？", polish=True)                           # 額度用完：退回規則草稿，照樣回答
         self.assertTrue(b["trace"]["usage"]["live"]["limited"])
         self.assertIn("18,450", runtime.reply_text(b))
+        # 審查 R13：模型真的寫了才標「AI 產生」；額度用完退回規則的那一則要照實標「依核准規則」
+        self.assertEqual((a["reply"]["made_by"], b["reply"]["made_by"]), ("model", "rules"))
         runtime.turn(st, "C001", "這期卡費多少？", polish=True)
         self.assertEqual(seen["calls"], 2)                                                    # 冷卻期間不再送出請求
         self.assertTrue(llm.CONN.health["ok"])                                                # 額度用完不算故障

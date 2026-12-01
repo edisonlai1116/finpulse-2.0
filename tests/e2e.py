@@ -80,6 +80,11 @@ async def main():
         t = await ask("大概 5 萬")
         assert "還差約 NT$18,000" in t and "以審核結果為準" in t, t
         assert "工具取得資料" in await pg.inner_text(".tr")
+        # 審查 R13：沒接模型時，開場揭露與每則標示都照實說「依核准規則」，首屏有三行說明
+        disc = await pg.inner_text(".aidisc")
+        assert "不是真人" in disc and "由 AI 產生" not in disc, disc
+        assert "依核准規則產生" in t and "AI 產生" not in t.replace("依核准規則產生", ""), t
+        assert "每一則都有把關" in await pg.inner_text(".intro")
         await shot("front_tokyo")
 
         # 2 後台改活動 → 覆核 → 影響評估 → 核准 → 答案改變
@@ -532,7 +537,10 @@ async def main():
         await shot("comply")
         await pg.evaluate("A.view('front')")
         await pg.wait_for_selector(".aidisc")
-        assert "AI" in await pg.inner_text(".aidisc")
+        disc = await pg.inner_text(".aidisc")
+        rules = await pg.evaluate("(S.boot.llm || {}).source === 'rules'")
+        assert ("不是真人" in disc and "由 AI 產生" not in disc) if rules else "AI" in disc, disc  # 審查 R13：有接模型才寫「由 AI 產生」
+        assert "這是什麼" in await pg.inner_text(".intro")
         await pg.fill("#q", "我要找真人客服")
         await pg.click(".inp button")
         await pg.wait_for_function("!S.busy")
