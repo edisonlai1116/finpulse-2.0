@@ -190,6 +190,7 @@ const byId = (coll, id) => (D[coll] || []).find(x => x.id === id);
 const skillNames = s => (s || '').split('、').filter(Boolean).map(i => byId('skills', i)?.name || i).join('、');
 const me = () => S.boot.user || S.boot.users.find(u => u.id === S.uid);
 const frontOnly = () => !!(S.boot && S.boot.user && S.boot.user.front_only);
+const chanOk = c => { const u = S.boot && S.boot.user; return !(u && u.channels && u.channels.length) || u.channels.includes(c); };
 /* 兩個入口：/ 是對話體驗，/admin 是管理平台。同一份程式，登入後依角色分流；試用帳號進不了 /admin（伺服器也會擋） */
 const setPath = () => { const want = S.view === 'back' ? '/admin' : '/'; if (location.pathname !== want) history.replaceState(null, '', want + location.hash); };
 const demoMode = () => !S.boot || !S.boot.auth || S.boot.auth.mode === 'demo';
@@ -242,6 +243,8 @@ function mdHtml(t) {
 
 /* ============================== 前台 ============================== */
 async function loadFront() {
+  if (!chanOk(S.chan)) { S.chan = 'cust'; S.sid = null; S.msgs = []; }  // 通路由身分決定（試用同仁只有客戶 App）
+  if (frontOnly() && !S.boot.customers.some(k => k.id === S.cust)) S.cust = (S.boot.customers[0] || {}).id || S.cust;
   [S.home, S.prof, S.inbox] = await Promise.all([api('GET', `/api/home?customer=${S.cust}&channel=${S.chan}`), api('GET', '/api/customer/' + S.cust), api('GET', '/api/nudges?customer=' + S.cust).then(r => r.items).catch(() => [])]);
 }
 async function send(t) {
@@ -278,18 +281,18 @@ function renderFront() {
   }).join('') + (S.busy ? '<div class="m a mut">處理中…</div>' : '');
   $('front').innerHTML = `
   <div class="fl">
-    <div class="seg2"><button class="${staff ? '' : 'on'}" data-onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" data-onclick="A.chan('staff')">行員助理</button></div>
+    ${chanOk('staff') ? `<div class="seg2"><button class="${staff ? '' : 'on'}" data-onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" data-onclick="A.chan('staff')">行員助理</button></div>` : ''}
     <div class="note b">${staff ? '行內同仁（客服・理專・櫃員）先用：同一個引擎，回覆改為建議話術，並顯示客戶重點與市場話題。' : '客戶通路規劃在內部驗證穩定後才開放。'}</div>
     <div class="h2">選擇示範客戶<small>模擬資料</small></div><div class="cus">${cl}</div>
-    <div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 1–${S.boot.population.toLocaleString()}" value="${S.cust[0] === 'S' ? S.cust : ''}" data-onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" data-onclick="A.cust($('cq').value)">載入</button></div>
+    ${frontOnly() ? '' : `<div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 1–${S.boot.population.toLocaleString()}" value="${S.cust[0] === 'S' ? S.cust : ''}" data-onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" data-onclick="A.cust($('cq').value)">載入</button></div>`}
     <div class="card pf">
       <div class="h2">${esc(c.name)}的輪廓<small>Agent 看得到的</small></div>
-      <div class="r"><label>客群</label><span><span class="tag g">${esc(f.segment)}</span> 資產約 ${wan(f.aum)}</span></div>
-      <div class="r"><label>持卡</label><span>${p.cards.map(k => `${esc(k.name)}（可用 ${nt(k.avail)}）${k.frozen ? ' <span class="tag bad">已暫停交易</span>' : ''}`).join('<br>')}</span></div>
-      <div class="r"><label>往來</label><span>${p.profile.years} 年${p.profile.salary ? '・薪轉' : ''}${p.profile.fx_account ? '・外幣帳戶' : ''}${p.profile.rm ? '・理專 ' + p.profile.rm : ''}</span></div>
+      <div class="r"><label>客群</label><span><span class="tag g">${esc(f.segment)}</span>${p.limited ? '' : ' 資產約 ' + wan(f.aum)}</span></div>
+      <div class="r"><label>持卡</label><span>${p.cards.map(k => `${esc(k.name)}${p.limited ? '' : '（可用 ' + nt(k.avail) + '）'}${k.frozen ? ' <span class="tag bad">已暫停交易</span>' : ''}`).join('<br>')}</span></div>
+      ${p.limited ? '<div class="r"><label>說明</label><span class="mut sm">試用帳號只看得到輪廓摘要（資產、額度、交易不顯示）</span></div>' : `<div class="r"><label>往來</label><span>${p.profile.years} 年${p.profile.salary ? '・薪轉' : ''}${p.profile.fx_account ? '・外幣帳戶' : ''}${p.profile.rm ? '・理專 ' + esc(p.profile.rm) : ''}</span></div>`}
       <div class="r"><label>偏好</label><span>${p.profile.interests.join('、')}｜語氣${esc(p.profile.tone)}</span></div>
       <div class="r"><label>行銷同意</label><span>${p.profile.consent ? '<span class="tag ok">已同意</span>' : '<span class="tag bad">未同意</span>'}</span></div>
-      <button class="b l" data-onclick="A.open('c360')">到後台看客戶 360 ›</button>
+      ${frontOnly() ? '' : `<button class="b l" data-onclick="A.open('c360')">到後台看客戶 360 ›</button>`}
     </div>
     ${demoMode() && !frontOnly() && !staff && S.boot.customers.some(k => k.id === S.cust) ? `<div class="card pf evsim"><div class="h2">模擬事件<small>客戶還沒開口，App 會不會先提醒？</small></div>
       <div class="syn">${[['travel_booking', '✈ 刷了機票'], ['limit_high', '💳 刷卡後額度八成'], ['bill_issued', '🧾 帳單出帳'], ['points_expiring', '⏳ 點數快到期'], ['suspicious_txn', '⚠ 疑似異常交易']].map(([k, v]) => `<button class="b l s" data-onclick="A.nudgeSim('${k}')">${v}</button>`).join('')}</div>

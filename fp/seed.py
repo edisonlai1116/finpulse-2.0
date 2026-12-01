@@ -39,7 +39,8 @@ SETTINGS = [
                                            "done": "已恢復{card}的交易，可以正常刷卡了。", "undo": "如果又擔心被冒用，可以再請我暫停。"}}},
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
     # 使用者層限流（每分鐘補幾則 per_min、最多可連續 burst 則）：對話與代辦依「登入身分＋來源位址」、對外 API 依客戶（fp/ratelimit.py）
-    {"id": "limits", "name": "每位使用者的上限", "chat": {"per_min": 30, "burst": 15}, "act": {"per_min": 20, "burst": 10}, "v1_customer": {"per_min": 20, "burst": 10}},
+    {"id": "limits", "name": "每位使用者的上限", "chat": {"per_min": 30, "burst": 15}, "act": {"per_min": 20, "burst": 10}, "v1_customer": {"per_min": 20, "burst": 10},
+     "customer_view": {"per_min": 30, "burst": 20}, "view_alert": 20},
     {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30, "fcr": 80},
      # 分批上線（灰度）：每組至少多少位客戶看過才比較效果、至少多少則對話才判斷服務；min_harm_pp 服務指標至少差幾個百分點才算變差；auto_stop 新版讓服務明顯變差時自動改回原版
      "ab": {"min_per_arm": 100, "conv_min_per_arm": 30, "min_harm_pp": 3, "auto_stop": True}},
@@ -262,7 +263,7 @@ SKILLS = [
          {"when": "ap.found and ap.held", "text": "您已經持有**{ap.name}**了。如果是要辦附卡，或卡片遺失、毀損要補發，請按「轉接專員」由專員協助。"},
          {"when": "ap.found and ap.held", "action": "轉接專員", "kind": "note", "text": "也可以問我這張卡的回饋、權益或年費。"},
          {"when": "ap.found and not ap.held", "action": "申辦{ap.short}", "text": "**{ap.name}**可以從官網的卡片介紹頁線上申辦：{ap.url}"},
-         {"when": "ap.found and not ap.held and ap.reward", "text": "重點：{ap.reward}，國內一般回饋 {ap.domestic}%、國外 {ap.overseas}%；年費 {ap.fee_note}。"},
+         {"when": "ap.found and not ap.held and ap.reward", "text": "回饋方式：{ap.reward}；國內一般回饋 {ap.domestic}%、國外 {ap.overseas}%。年費：{ap.fee_note}。"},
          {"when": "ap.found and not ap.held", "kind": "note", "text": "申辦資格與核卡以銀行審核結果為準，權益與活動以官網公告為準。"},
          {"when": "not ap.found", "text": "請問想申辦哪一張卡？您還沒有的卡有："},
          {"each": "c in ap.others", "when": "not ap.found", "text": "**{c.short}**：{c.reward}，國內 {c.domestic}%、國外 {c.overseas}%。"},
@@ -631,7 +632,7 @@ ROLES = [
     {"id": "manager", "name": "主管", "desc": "核准中風險變更、審核回覆", "approve": ["中"], "review": True},
     {"id": "risk", "name": "風控法遵", "desc": "核准高風險變更、維護護欄、審核回覆", "approve": ["中", "高"], "review": True},
     {"id": "auditor", "name": "稽核（唯讀）", "desc": "檢視所有紀錄，不能變更", "approve": [], "readonly": True},
-    {"id": "tester", "name": "試用同仁", "desc": "只能使用對話體驗並回饋意見；進不了管理平台，也看不到執行軌跡與設定", "approve": [], "front_only": True},
+    {"id": "tester", "name": "試用同仁", "desc": "只能使用對話體驗並回饋意見；進不了管理平台，也看不到執行軌跡與設定；只能用客戶通路、只看三位示範客戶的輪廓摘要", "approve": [], "front_only": True, "channels": ["cust"]},
     {"id": "admin", "name": "系統管理員", "desc": "管理帳號、登入方式與密碼政策；不能改業務設定，也不能核准變更（職務分離）", "approve": [], "admin": True},
 ]
 

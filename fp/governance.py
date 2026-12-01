@@ -32,7 +32,8 @@ def user_of(store, uid, strict=False):
         u = next(iter(cfg["users"].values()))
     r = cfg["roles"][u["role"]]
     return {"id": u["id"], "name": u["name"], "role": r["id"], "role_name": r["name"], "approve": r.get("approve", []), "review": bool(r.get("review")),
-            "admin": bool(r.get("admin")), "readonly": bool(r.get("readonly")), "front_only": bool(r.get("front_only")), "dept": u.get("dept", ""), "enabled": u.get("enabled", True)}
+            "admin": bool(r.get("admin")), "readonly": bool(r.get("readonly")), "front_only": bool(r.get("front_only")), "dept": u.get("dept", ""), "enabled": u.get("enabled", True),
+            "channels": list(r.get("channels") or [])}
 
 
 def editors_of(pol, coll, doc_id):
@@ -110,7 +111,10 @@ def validate(cfg, coll, body):
                 if not isinstance(body.get(k, lo), int) or not lo <= body.get(k, lo) <= hi:
                     raise Invalid(f"「{label}」要是 {lo} 到 {hi} 的整數")
         elif coll == "settings" and body["id"] == "limits":
-            for k in ("chat", "act", "v1_customer"):
+            from . import ratelimit as _rl
+            for k in _rl.DEFAULTS:
+                if k not in body and k not in ("chat", "act", "v1_customer"):
+                    continue  # 後來新增的種類：舊設定沒有就用預設值
                 v = body.get(k) or {}
                 for f, lo, hi in (("per_min", 1, 600), ("burst", 1, 200)):
                     if not isinstance(v.get(f), int) or not lo <= v[f] <= hi:

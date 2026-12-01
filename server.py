@@ -56,6 +56,34 @@ def limit(req, kind):
         raise Http(429, f"送出太頻繁了，請 {wait} 秒後再試", retry_after=wait)
 
 
+def _channel(req, ch):
+    """通路由身分決定，不由呼叫端決定（審查 R14：試用同仁帶 channel=staff 就拿到資產級距）。角色設了 channels 就只能用那些。"""
+    ch = str(ch or "cust")
+    role = STORE.snapshot().get("roles", {}).get(req.user.get("role", ""), {}) if getattr(req, "user", None) else {}
+    allowed = role.get("channels")
+    if allowed and ch not in allowed:
+        names = {"cust": "客戶 App", "staff": "行員助理"}
+        raise Http(403, f"這個身分不能使用「{names.get(ch, ch)}」通路")
+    return ch
+
+
+_VIEW_WIN = {}  # 使用者 → [(時間, 客戶)]：短時間查看很多位客戶要告警
+
+
+def _view_alert(req, cid):
+    """同一位使用者 10 分鐘內查看超過 N 位不同客戶（settings/limits 的 view_alert，預設 20）→ 寫一筆稽核告警，每個時段只記一次。"""
+    t, uid = time.time(), req.user.get("id", "")
+    n = int((STORE.snapshot().get("settings", {}).get("limits") or {}).get("view_alert", 20) or 20)
+    with _VIEWS_LOCK:
+        w = [x for x in _VIEW_WIN.get(uid, []) if t - x[0] < 600 and x[1] != cid] + [(t, cid)]
+        _VIEW_WIN[uid] = w[-500:]
+        hit = len({c for _, c in w}) > n and not any(c == "__alerted__" for _, c in w)
+        if hit:
+            _VIEW_WIN[uid].append((t, "__alerted__"))
+    if hit:
+        STORE.audit(req.user, "告警：短時間查看多位客戶", f"10 分鐘內 {n} 位以上", "可能是批次擷取客戶資料；請確認是否為正常作業")
+
+
 class Raw:
     """不是 JSON 的回應（例如匯出檔）。"""
     def __init__(self, data, ctype, filename=None):
@@ -621,18 +649,22 @@ def chat(req):
     if isinstance(b.get("seen"), list):  # 畫面上方「為您推薦」已經顯示的那一則：回覆後不要再推一次同一件事
         offers = STORE.snapshot().get("offers", {})
         seen = tuple(seen) + tuple(o for o in b["seen"][:3] if isinstance(o, str) and o in offers)
-    res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=b.get("channel", "cust"), session_id=b.get("session_id"), polish=True, seen_offers=seen)
+    chan = _channel(req, b.get("channel"))
+    res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=chan, session_id=b.get("session_id"), polish=True, seen_offers=seen)
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
     rollout.maybe_guard(STORE)  # 灰度中的新版讓服務明顯變差 → 自動退回
-    if req.user.get("front_only"):  # 試用同仁只拿回覆，不給執行軌跡與內部欄位
-        res = {k: v for k, v in res.items() if k not in ("trace", "spans")}
+    if req.user.get("front_only"):  # 試用同仁只拿回覆，不給執行軌跡與內部欄位（tokens、成本、規則代號）
+        res = {k: v for k, v in res.items() if k not in ("trace", "spans", "meta")}
+        if isinstance(res.get("reply"), dict) and res["reply"].get("proactive"):
+            pro = res["reply"]["proactive"]
+            res["reply"] = dict(res["reply"], proactive={k: pro[k] for k in ("text", "cta", "offer", "offer_id") if k in pro}, insight=None)
     return res
 
 
 @route("GET", "/api/home")
 def home(req):
-    chan = req.query.get("channel", "cust")
+    chan = _channel(req, req.query.get("channel"))
     fo = bool(req.user.get("front_only"))
     # 分批上線的曝光：只算試用同仁在客戶 App 看到的；後台同仁預覽不算（正式環境由 App 經 /v1/events 回報）
     res = runtime.home(STORE, req.query["customer"], chan, log=fo and chan == "cust")
@@ -1023,9 +1055,19 @@ def graph_bench_run(req):
 @route("GET", "/api/customer/([A-Za-z0-9]+)")
 def customer(req, cid):
     cfg = STORE.snapshot()
+    fo = bool(req.user.get("front_only"))
+    if fo and cid not in cfg.get("mock_customers", {}):
+        raise Http(403, "試用帳號只能查看示範客戶")
+    limit(req, "customer_view")
     bank = MockBank(cfg)
     c = bank.customer(cid)
     _viewed(req, c["id"])
+    _view_alert(req, c["id"])
+    if fo:  # 試用同仁：只給對話體驗畫面要顯示的輪廓摘要，不給資產、額度、交易、帳單、推薦原因（審查 R14）
+        prof, f = bank.profile(cid), reco.features(cfg, bank, cid)
+        return {"limited": True, "profile": {k: prof.get(k) for k in ("name", "age", "tone", "consent", "interests")},
+                "features": {"segment": f["segment"], "personas": f["personas"]},
+                "cards": [{"id": k["id"], "name": k["name"], "frozen": k.get("frozen", False)} for k in bank.cards(cid)]}
     rec = reco.recommend(cfg, bank, cid, {}, ())
     f = rec["features"]
     camps = [{"id": k["id"], "name": k["name"], "registered": k["id"] in c.get("registered", [])}
@@ -1262,7 +1304,7 @@ def act(req):
     limit(req, "act")
     b = req.body
     cfg = STORE.snapshot()
-    cid, name, chan = str(b.get("customer", "")), str(b.get("action", "")), str(b.get("channel") or "cust")
+    cid, name, chan = str(b.get("customer", "")), str(b.get("action", "")), _channel(req, b.get("channel"))
     try:
         if not b.get("confirm"):
             return actions.ask(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"))

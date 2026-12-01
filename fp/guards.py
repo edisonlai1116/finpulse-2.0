@@ -44,6 +44,22 @@ _CVV = re.compile(r"(?i)(cvv2?|cvc2?|安全碼|驗證碼|檢查碼|背面末?三
 _EXP = re.compile(r"(?i)(有效期限?|有效日期|到期日|效期|exp(?:iry)?)\s*[:：是為到至=]?\s*[0-9]{1,2}\s*[/／月\-.]\s*[0-9]{2,4}年?")
 _TW_ID = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]" + _SEP + "[1289A-Da-d](?:" + _SEP + "[0-9]){8}(?![0-9])")
 CN_MIN = 8  # 國字數字至少連續幾個才當成號碼
+# 審查 R15：電子郵件、地址、生日、市話。生日與市話要有提示詞才認（交易日期、客服電話不是個資）
+_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63})*\.[A-Za-z]{2,24}")
+_CNUM = "0-9一二三四五六七八九十百〇零"
+_ADDR = re.compile(r"(?:[臺台]?[\u4e00-\u9fff]{1,2}[市縣])?(?:[\u4e00-\u9fff]{1,3}[區鄉鎮市])?(?:[\u4e00-\u9fff]{1,3}[里村])?(?:[0-9]+鄰)?"
+                   r"[\u4e00-\u9fff]{1,6}(?:路|街|大道)(?:[" + _CNUM + r"]+段)?(?:[" + _CNUM + r"]+巷)?(?:[" + _CNUM + r"]+弄)?"
+                   r"[" + _CNUM + r"]+(?:之[" + _CNUM + r"]+)?號(?:[" + _CNUM + r"]+樓)?(?:之[" + _CNUM + r"]+)?")
+_DATE = r"(?:(?:民國)?\s*[0-9]{2,4}\s*[年/\-.]\s*)?[0-9]{1,2}\s*[月/\-.]\s*[0-9]{1,2}\s*[日號]?"
+_BIRTH = re.compile(r"(?:生日|出生日期|出生年月日|出生於|出生|生於|dob|birthday)\s*(?:是|為|:|：|=|在)?\s*" + _DATE + r"|" + _DATE + r"\s*(?:出生|生的|生日)", re.I)
+_LANDLINE = re.compile(r"(?<![0-9])\(?0(?:2|3|37|4|49|5|6|7|8|89|82|826|836)\)?" + r"[\s\-]{0,2}[0-9]{3,4}[\s\-]{0,2}[0-9]{4}(?![0-9])")
+_LAND_HINT = re.compile(r"(?:我的|我家|家裡|家中|公司|住家|聯絡|市內|室內)?(?:電話|市話)")
+_LAND_NOT = re.compile(r"客服|專線|銀行|服務|總機|分行|免付費|0800")
+# 單碼分隔（4-1-1-1-…）與用連接詞拆開（…111 和 1）的卡號
+_CONNECT = re.compile(r"([0-9](?:[\s\-]{0,3}[0-9]){9,17})\s*(?:和|跟|還有|以及|然後|再來|加上|最後是?)\s*([0-9](?:[\s\-]{0,3}[0-9]){0,8})(?![0-9])")
+# 「前八碼／頭六碼」也是卡號的提示詞（下一句「後八碼」接續）
+_HEAD_HINT = re.compile(r"(?:卡號|卡片|卡)?\s*(?:的)?\s*(?:前|頭|開頭)\s*[0-9一二三四五六七八九十]{1,2}\s*(?:碼|位|個數字)\s*(?:是|為|:|：|=)?\s*")
+_CARRY_PREFIX = re.compile(r"^(?:後面是?|接著是?|然後是?|剩下的?|還有|再來是?|(?:卡號|卡片|卡)?\s*(?:的)?\s*(?:後|後面|最後)\s*[0-9一二三四五六七八九十]{1,2}\s*(?:碼|位|個數字))?\s*(?:是|為|:|：|=)?\s*$")
 
 
 def _aligned(text):
@@ -105,6 +121,8 @@ def _classify(plus, groups, strict=False):
         if 13 <= L <= 19:
             return "卡號" if luhn(digits) or L in (15, 16) else "帳號"
         return "帳號" if L >= 11 else None
+    if len(groups) >= 8 and max(len(g) for g in groups) <= 2:  # 一碼一碼分開念（4-1-1-1-…）：只有通過卡號驗證碼的 13–19 碼才算，避免把選項清單當卡號
+        return "卡號" if 13 <= L <= 19 and luhn(digits) else None
     if min(len(g) for g in groups) < 3:
         return None
     if 13 <= L <= 19 and ((tuple(len(g) for g in groups) in CARD_SHAPES and not strict) or luhn(digits)):
@@ -151,7 +169,8 @@ PARTIAL_MIN, PARTIAL_MAX = 4, 12
 def _partial_card(s, spans):
     """有提示詞的部分卡號。回傳 (開始, 結束, 碼數, 是否在句尾)。"""
     out = []
-    for h in _CARD_HINT.finditer(s):
+    hints = list(_CARD_HINT.finditer(s)) + [h for h in _HEAD_HINT.finditer(s) if h.group(0).strip()]
+    for h in hints:
         m = _DIGIT_RUN.match(s, h.end()) or re.compile(r"[0-9]{4,}").match(s, h.end())
         if not m or any(x < m.end() and m.start() < y for x, y, _ in spans):
             continue
@@ -184,9 +203,25 @@ def find_pii(cfg, text, state=None):
                     spans.append((a, b, label))
         if carry:  # 上一句停在部分卡號：這一句開頭的數字串湊起來像卡號就遮
             m = re.search(r"[0-9]", s)
-            m = m and s[:m.start()].strip() in ("", "後面", "後面是", "接著", "接著是", "然後", "然後是", "剩下", "剩下的", "還有", "再來是") and _DIGIT_RUN.match(s, m.start())
+            m = m and _CARRY_PREFIX.match(s[:m.start()].strip()) and _DIGIT_RUN.match(s, m.start())
             if m and 13 <= carry + sum(len(g) for g in _GROUP.findall(m.group(0))) <= 19 and free(m.start(), m.end()):
                 spans.append((m.start(), m.end(), "卡號（分兩次輸入）"))
+        for m in _CONNECT.finditer(s):  # 「…4111 1111 111 和 1」：連接詞前後湊起來是卡號
+            digits = re.sub(r"[^0-9]", "", m.group(1) + m.group(2))
+            if 13 <= len(digits) <= 19 and luhn(digits):
+                spans = [x for x in spans if not (m.start() <= x[0] and x[1] <= m.end())]
+                spans.append((m.start(), m.end(), "卡號"))
+        for rx, label in ((_EMAIL, "電子郵件"), (_BIRTH, "出生日期"), (_ADDR, "地址")):
+            for m in rx.finditer(s):
+                a = m.start()
+                while label == "地址" and a < m.end() and s[a] in "我住在到寄送於是位址的改成為":  # 「住在台北市…」只遮地址本身
+                    a += 1
+                if free(a, m.end()):
+                    spans.append((a, m.end(), label))
+        for m in _LANDLINE.finditer(s):
+            before = s[max(0, m.start() - 12):m.start()]
+            if _LAND_HINT.search(before) and not _LAND_NOT.search(before) and free(m.start(), m.end()):
+                spans.append((m.start(), m.end(), "市話"))
         for a, b, n, tail in _partial_card(s, spans):
             spans.append((a, b, "部分卡號"))
             if tail and state is not None:

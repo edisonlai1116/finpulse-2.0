@@ -382,13 +382,26 @@ class FrontOnlyTest(LoginApiTest):
         t = self.client()
         code, boot, _ = self.call(t, "GET", "/api/bootstrap", user="u_test")
         self.assertEqual((code, boot["user"]["front_only"], boot["policies"]), (200, True, []))
-        code, r, _ = self.call(t, "POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？", "channel": "staff"}, user="u_test")
+        self.assertEqual(boot["user"]["channels"], ["cust"])
+        self.assertEqual(self.call(t, "POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？", "channel": "staff"}, user="u_test")[0], 403)  # 審查 R14：通路由身分決定
+        code, r, _ = self.call(t, "POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？"}, user="u_test")
         self.assertEqual(code, 200)
         self.assertIn("18,450", json.dumps(r["reply"], ensure_ascii=False))
-        self.assertFalse({"trace", "spans"} & set(r))  # 不給執行軌跡
+        self.assertFalse({"trace", "spans", "meta"} & set(r))  # 不給執行軌跡、tokens、成本
         self.assertEqual(self.call(t, "POST", "/api/events", {"conv_id": r["conv_id"], "session_id": r["session_id"], "type": "feedback", "data": {"value": "up"}}, user="u_test")[0], 200)
         self.assertEqual(self.call(t, "POST", "/api/events", {"conv_id": r["conv_id"], "type": "feedback", "data": {"value": "down"}}, user="u_test")[0], 403)  # 不是自己這段對話：不能按 👎
-        self.assertEqual(self.call(t, "GET", "/api/home?customer=C001&channel=staff", user="u_test")[0], 200)
+        self.assertEqual(self.call(t, "GET", "/api/home?customer=C001&channel=staff", user="u_test")[0], 403)
+        self.assertEqual(self.call(t, "GET", "/api/home?customer=C001&channel=cust", user="u_test")[0], 200)
+        # 審查 R14：客戶資料只回輪廓摘要、只限示範客戶
+        code, c, _ = self.call(t, "GET", "/api/customer/C001", user="u_test")
+        self.assertEqual(code, 200)
+        self.assertTrue(c["limited"])
+        self.assertFalse({"tx", "bill", "reco", "graph", "campaigns"} & set(c))
+        self.assertNotIn("aum", c["features"])
+        self.assertFalse({"avail", "limit"} & set(c["cards"][0]))
+        self.assertNotIn("salary", c["profile"])
+        self.assertEqual(self.call(t, "GET", "/api/customer/S0000001", user="u_test")[0], 403)
+        self.assertIn("tx", self.call(t, "GET", "/api/customer/C002", user="u_data")[1])  # 維護者照舊看得到完整的客戶 360
         for method, path in (("GET", "/api/cfg/agents"), ("GET", "/api/audit"), ("GET", "/api/conversations"), ("GET", "/api/accounts"), ("GET", "/api/package/export"),
                              ("PUT", "/api/cfg/campaigns/K1"), ("POST", "/api/simulate"), ("POST", "/api/reset"), ("GET", "/api/compliance")):
             self.assertEqual(self.call(t, method, path, {} if method != "GET" else None, user="u_test")[0], 403, path)
@@ -751,3 +764,42 @@ console.log(JSON.stringify({n,bad}));
         r = json.loads(out.stdout.strip().splitlines()[-1])
         self.assertGreater(r["n"], 150)
         self.assertEqual(r["bad"], [])
+
+
+class CustomerViewLimitTest(unittest.TestCase):
+    """審查 R14：短時間大量查看客戶要限流與告警。"""
+
+    def setUp(self):
+        server.make_store(":memory:", reset=True)
+        from fp import ratelimit
+        ratelimit.reset()
+        server._VIEW_WIN.clear()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def get(self, path, user="u_pm"):
+        req = urllib.request.Request(self.base + path, headers={"X-User": user})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_bulk_customer_reads_are_limited_and_alerted(self):
+        from fp import population
+        codes = [self.get("/api/customer/" + population.cid_of(n)) for n in range(1, 41)]
+        self.assertIn(429, codes)  # 連續 20 位之後被擋
+        self.assertEqual(codes[:20], [200] * 20)
+        alerts = server.STORE.q("SELECT * FROM audit WHERE action LIKE '告警：短時間查看多位客戶%'")
+        self.assertEqual(len(alerts), 0)  # 剛好 20 位不告警（門檻是超過 20）
+        from fp import ratelimit
+        ratelimit.reset()
+        self.assertEqual(self.get("/api/customer/" + population.cid_of(99)), 200)
+        self.assertEqual(len(server.STORE.q("SELECT * FROM audit WHERE action LIKE '告警：短時間查看多位客戶%'")), 1)
+        self.get("/api/customer/" + population.cid_of(100))
+        self.assertEqual(len(server.STORE.q("SELECT * FROM audit WHERE action LIKE '告警：短時間查看多位客戶%'")), 1)  # 同一時段只記一次

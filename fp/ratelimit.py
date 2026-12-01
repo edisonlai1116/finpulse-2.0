@@ -3,6 +3,7 @@
 三種，都是「權杖桶」：桶子最多裝 burst 個、每分鐘補 per_min 個；每則請求拿一個，拿不到回 429＋Retry-After。
 - chat：管理平台與對話體驗的 /api/chat，依「登入身分＋來源位址」計（示範模式大家共用身分，所以再分來源位址）。
 - act：代客戶辦理 /api/act（發同意代碼與確認），同上。
+- customer_view：查看單一客戶資料 /api/customer/…，依「登入身分＋來源位址」計（審查 R14：一秒讀完幾十位客戶）。
 - v1_customer：對外 API /v1/chat 依「客戶」計。App 後端是一個用戶端代表所有客戶，用戶端的每分鐘上限（apigw）
   管總量；這一層管單一客戶，避免一位客戶（或被盜用的權杖）把整個 App 的額度用完。
 
@@ -15,8 +16,9 @@ import os
 import threading
 import time
 
-DEFAULTS = {"chat": {"per_min": 30, "burst": 15}, "act": {"per_min": 20, "burst": 10}, "v1_customer": {"per_min": 20, "burst": 10}}
-NAMES = {"chat": "對話（每位使用者）", "act": "代客戶辦理（每位使用者）", "v1_customer": "對外 API 對話（每位客戶）"}
+DEFAULTS = {"chat": {"per_min": 30, "burst": 15}, "act": {"per_min": 20, "burst": 10}, "v1_customer": {"per_min": 20, "burst": 10},
+            "customer_view": {"per_min": 30, "burst": 20}}
+NAMES = {"chat": "對話（每位使用者）", "act": "代客戶辦理（每位使用者）", "v1_customer": "對外 API 對話（每位客戶）", "customer_view": "查看客戶資料（每位使用者）"}
 MAX_KEYS = 50000  # 記憶體上限：超過就丟掉最久沒用的
 _lock = threading.Lock()
 _buckets = {}  # (kind, key) -> [tokens, last_ts]
