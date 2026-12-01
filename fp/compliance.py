@@ -14,7 +14,7 @@
 import html
 import json
 
-from . import accounts, guards as guard_mod, planner, ratelimit
+from . import accounts, guards as guard_mod, identity, planner, ratelimit
 from .store import now
 
 OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
@@ -191,18 +191,22 @@ def evidence(store, cfg, active=None, facts=None):
         "sso_rejects": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='單一登入被拒'"),
         "login_locks": _n(store, "SELECT COUNT(*) n FROM credentials WHERE locked_until > 0") if store.q("SELECT name FROM sqlite_master WHERE name='credentials'") else 0,
         "fraud": bool(on("input_fraud")), "others": bool(on("input_others")),
-        "keys": _keys(store, cfg), "facts": facts or {},
+        "keys": _keys(store, cfg), "facts": facts or {}, "token_secret": identity.configured(),
+        "trusted_clients": [c.get("name", c["id"]) for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True) and c.get("identity", "trusted") != "token"],
         "roles_front": len([r for r in cfg["roles"].values() if r.get("front_only")]), "roles_ro": len([r for r in cfg["roles"].values() if r.get("readonly")]),
     }
 
 
 def _keys(store, cfg):
     """對外 API 金鑰：幾把、多久沒用、有沒有到期日（有到期設定才算有輪替機制）。"""
-    rows = store.q("SELECT * FROM api_keys") if store.q("SELECT name FROM sqlite_master WHERE name='api_keys'") else []
-    cols = set(rows[0].keys()) if rows else set()
-    days = int((cfg["settings"].get("limits") or {}).get("api_key_days") or 0)
-    unused = [r for r in rows if not r["last_used"]]
-    return {"n": len(rows), "unused": len(unused), "days": days, "expiry": "expires" in cols or bool(days)}
+    from . import apigw
+    st = [k for c in apigw.status(store, cfg) for k in c["keys"]] if store.q("SELECT name FROM sqlite_master WHERE name='api_keys'") else []
+    pol = apigw.key_policy(cfg)
+    return {"n": len(st), "unused": len([k for k in st if not k["last_used"]]), "idle": len([k for k in st if k["idle"]]), "days": pol["days"],
+            "overlap": pol["overlap_days"], "expired": len([k for k in st if k["state"] == "已過期"]),
+            "soon": len([k for k in st if k["state"] in ("即將到期", "輪替中，即將停用")]), "no_expiry": len([k for k in st if not k["expires"]]),
+            "retired": len([k for k in st if k["state"] == "已停用"]),
+            "expiry": all(k["expires"] for k in st)}
 
 
 def _item(src, ref, ask, how, status, proof, gap="", page=""):
@@ -325,8 +329,8 @@ def sec_rows(e, rt, rt_ok):
     cv = lim.get("customer_view") or {}
     csp_ok = f.get("csp_script_self", False)
     guards_http = f.get("max_conn") and f.get("backlog") and f.get("timeout_s")
-    key_txt = (f"已發金鑰 {k['n']} 把（只存雜湊與前幾碼，稽核不記金鑰本身）；從沒用過的 {k['unused']} 把；"
-               + (f"有效期限 {k['days']} 天，到期前可先發新的再撤舊的" if k["expiry"] else "金鑰沒有有效期限"))
+    key_txt = (f"已發金鑰 {k['n']} 把（只存雜湊與前幾碼，稽核不記金鑰本身）；有效期限 {k['days']} 天、輪替時舊金鑰再用 {k['overlap']} 天；"
+               f"快到期 {k['soon']} 把、已過期 {k['expired']} 把、輪替後已停用 {k['retired']} 把、長期沒用 {k['idle']} 把" + ("" if k["expiry"] else f"；沒有到期日的 {k['no_expiry']} 把"))
     return [
         _item(S, "防線一｜縮減曝險面", "對外開放的入口要少，可疑或過大的請求要擋在門口",
               "管理平台與對外 API 分開（App 只用 /v1、只認金鑰）；內容安全政策不允許網頁內嵌程式；每個請求有大小、JSON 層數、逾時、等待佇列與同時處理上限；每位使用者與每位客戶限流",
@@ -334,8 +338,9 @@ def sec_rows(e, rt, rt_ok):
               (f"同時處理上限 {f.get('max_conn')}、等待佇列 {f.get('backlog')}、逾時 {f.get('timeout_s'):g} 秒、JSON 最多 {f.get('json_depth')} 層；" if guards_http else "")
               + f"內容安全政策{'只允許平台自己的程式' if csp_ok else '仍允許內嵌程式'}；限流{'啟用' if e['rate_limit'] else '關閉'}",
               "樣式仍允許內嵌（不能執行程式，風險低）；網路區隔、WAF 與前端閘道依來源 IP 限流屬於部署" if csp_ok else "內容安全政策要拿掉內嵌程式", "arch"),
-        _item(S, "防線一｜修補漏洞", "掌握使用的元件、漏洞要及時修補", "後端只用 Python 內建函式庫、前端不用框架與外部 CDN，沒有第三方套件要追漏洞；有自動化測試與 CI，每次改動都跑",
-              PART, "第三方套件 0 個；單元測試、畫面測試、手機版與示範腳本測試每次提交都跑", "弱點掃描、滲透測試、原始碼檢測還沒做；作業系統與 Python 版本的修補由行內維運負責", "arch"),
+        _item(S, "防線一｜修補漏洞", "掌握使用的元件、漏洞要及時修補", "後端只用 Python 內建函式庫、前端不用框架與外部 CDN，沒有第三方套件要追漏洞；有自動化測試與 CI",
+              PART, "第三方套件 0 個；單元測試與題庫基準每次推送由 CI 自動跑，畫面、手機版與示範腳本測試在每次開發完成時手動跑",
+              "弱點掃描、滲透測試、原始碼檢測還沒做；畫面測試還沒進 CI；作業系統與 Python 版本的修補由行內維運負責", "arch"),
         _item(S, "防線二｜身分與多因子驗證", "管理者與重要系統的登入要多因子驗證",
               "正式環境走行內單一登入（多因子由行內身分系統提供），只比對完整 email 或允許網域；本機帳號有密碼政策、錯誤鎖定、閒置登出",
               PART if mode != "demo" else TODO,
@@ -345,11 +350,17 @@ def sec_rows(e, rt, rt_ok):
         _item(S, "防線二｜最小權限", "人員與系統只拿得到工作需要的權限", "角色分權（設定、覆核、稽核唯讀、試用同仁只能用對話）；試用同仁能呼叫的 API 列成白名單、其餘入口統一拒絕；稽核角色在入口擋掉所有寫入",
               PART, f"角色 {e['roles']} 個（唯讀 {e['roles_ro']}、只限對話 {e['roles_front']}）；系統管理員 {e['admins']} 位",
               "還沒有「每個角色 × 每個寫入 API」的自動權限測試", "roles"),
-        _item(S, "防線二｜API 金鑰與服務帳號", "API 金鑰要嚴管：最小範圍、定期輪替、監控異常使用", "每個用戶端一把金鑰、限定通路、每分鐘上限與每日配額；金鑰只存雜湊，可重新產生或撤銷；每個 Agent 有獨立身分，用了哪些工具都記在執行軌跡",
-              OK if k["expiry"] else PART, key_txt + f"；被限流擋下 {e['api_limited']} 次；Agent 有獨立身分 {e['identities']}／{e['agents']} 個",
-              "" if k["expiry"] else "金鑰還沒有有效期限與輪替提醒（已排入開發）", "api"),
+        _item(S, "防線二｜API 金鑰與服務帳號", "API 金鑰要嚴管：最小範圍、定期輪替、監控異常使用",
+              "每個用戶端有自己的金鑰（輪替時新舊兩把並存幾天）、限定通路、每分鐘上限與每日配額；金鑰有有效期限、只存雜湊；過期或停用的金鑰被拿來用會寫稽核；每個 Agent 有獨立身分，用了哪些工具都記在執行軌跡",
+              PART, key_txt + f"；被限流擋下 {e['api_limited']} 次；Agent 有獨立身分 {e['identities']}／{e['agents']} 個",
+              "；".join(x for x in (("有金鑰沒有到期日" if not k["expiry"] else ""), ("有過期的金鑰還沒撤銷" if k["expired"] else ""),
+                                     "異常使用只看得到過期金鑰被使用、用量與限流；還沒有依來源位址或時段的異常偵測，Agent 身分也還沒接行內身分管理") if x), "api"),
         _item(S, "防線三｜防越權", "使用者只能看到該看的客戶資料，大量查看要發現", "查看客戶資料逐筆寫稽核、每人每分鐘上限；10 分鐘查看超過門檻自動告警；試用同仁只看示範客戶的輪廓摘要；對外 API 的客戶身分由 App 後端簽發的短效權杖決定",
-              OK, f"查看客戶資料每分鐘最多 {cv.get('per_min', '—')} 次、10 分鐘超過 {lim.get('view_alert', '—')} 位就告警；已記錄查看 {e['audit_views']} 筆、告警 {e['view_alerts']} 次", "", "audit"),
+              OK, (f"查看客戶資料每分鐘最多 {cv.get('per_min', '—')} 次、" if e["rate_limit"] else "查看客戶資料的限流已關閉；")
+              + f"10 分鐘超過 {lim.get('view_alert', '—')} 位就告警；已記錄查看 {e['audit_views']} 筆、告警 {e['view_alerts']} 次",
+              "；".join(x for x in (("限流已用 FP_RATE_LIMIT=0 關閉" if not e["rate_limit"] else ""), ("沒有設定大量查看告警門檻" if not lim.get("view_alert") else ""),
+                                     ("客戶權杖的簽章金鑰還是示範金鑰（平台可以代簽），正式要設 FP_CUSTOMER_TOKEN_SECRET 或接行內 OIDC" if not e["token_secret"] else ""),
+                                     (("「" + "、".join(e["trusted_clients"]) + "」由呼叫端負責確認客戶身分（信任呼叫端帶的客戶代號）") if e["trusted_clients"] else "")) if x), "audit"),
         _item(S, "防線三｜防衍生詐騙", "防止 AI 被用來詐騙客戶或被詐騙話術利用", "疑似詐騙話術先提醒客戶、轉真人；問別人的資料只回答本人；代客戶辦理只能用助理在這段對話提出的動作，要一次性同意代碼；推銷文案只用核准過的",
               OK if e["fraud"] and e["others"] and e["copy_approved"] else PART,
               f"詐騙提醒護欄{'啟用' if e['fraud'] else '未啟用'}、只回答本人{'啟用' if e['others'] else '未啟用'}；擋下無效的代辦同意 {e['consent_rejects']} 次", "", "guardrails"),

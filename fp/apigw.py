@@ -24,7 +24,7 @@ from . import identity
 from .store import now
 
 DDL = """
-CREATE TABLE IF NOT EXISTS api_keys(client_id TEXT PRIMARY KEY, prefix TEXT, hash TEXT, created TEXT, created_by TEXT, last_used TEXT);
+CREATE TABLE IF NOT EXISTS api_keys(prefix TEXT PRIMARY KEY, client_id TEXT, hash TEXT, created TEXT, created_by TEXT, last_used TEXT, expires TEXT DEFAULT '', retire_at TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS handoff_codes(hash TEXT PRIMARY KEY, conv_id INTEGER, from_client TEXT, to_client TEXT, at TEXT, exp REAL, used_at TEXT);
 CREATE TABLE IF NOT EXISTS api_usage(client_id TEXT, day TEXT, calls INTEGER DEFAULT 0, errors INTEGER DEFAULT 0, limited INTEGER DEFAULT 0, PRIMARY KEY(client_id, day));
 """
@@ -41,8 +41,25 @@ class ApiError(Exception):
 
 def attach(store):
     with store.lock:
+        cols = [r[1] for r in store.db.execute("PRAGMA table_info(api_keys)").fetchall()]
+        upgraded = 0
+        if cols and "expires" not in cols:
+            # 舊版：一個用戶端只能有一把（client_id 是主鍵）→ 改成每把金鑰一列，才能新舊並存。
+            # 既有金鑰的到期日從「升級這天」起算（不能從產生日算，否則升級當下舊金鑰可能全部過期、App 斷線）；整段同一個交易，中斷就整段不做。
+            exp = _at(KEY_DEFAULTS["days"])
+            store.db.executescript("BEGIN; ALTER TABLE api_keys RENAME TO api_keys_v0;"
+                                   "CREATE TABLE api_keys(prefix TEXT PRIMARY KEY, client_id TEXT, hash TEXT, created TEXT, created_by TEXT, last_used TEXT, expires TEXT DEFAULT '', retire_at TEXT DEFAULT '');"
+                                   "INSERT INTO api_keys(prefix,client_id,hash,created,created_by,last_used,expires,retire_at) "
+                                   f"SELECT prefix,client_id,hash,created,created_by,COALESCE(last_used,''),'{exp}','' FROM api_keys_v0;"
+                                   "DROP TABLE api_keys_v0; COMMIT;")
+            upgraded = store.db.execute("SELECT COUNT(*) FROM api_keys").fetchone()[0]
         store.db.executescript(DDL)
         store.db.commit()
+    if upgraded:
+        try:
+            store.audit("system", "API 金鑰升級補上到期日", f"{upgraded} 把", f"既有金鑰保留，到期日從今天起算 {KEY_DEFAULTS['days']} 天")
+        except Exception:  # noqa: BLE001  稽核表還沒建好（極舊的資料庫）：不擋啟動
+            pass
 
 
 def clients(cfg):
@@ -95,21 +112,90 @@ def _use_code(store, conv_id, client, code):
 
 
 # ---------------------------------------------------------------- 金鑰
+# 生命週期（雷達 2026-12-01：金管會資安強化措施「嚴管身分與 API 金鑰」）：
+#   - 每把金鑰有有效期限（settings/limits.api_keys.days，走高風險變更單），到期回 401 key_expired
+#   - 輪替：先發新的，舊的再用 overlap_days 天才停用（App 換金鑰不用停機）；「重新產生」則舊的立刻失效（金鑰外洩時用）
+#   - 到期前 warn_days 天起，每個 /v1 回應帶 X-Key-Expires-At，管理畫面也提醒；從沒用過或很久沒用的金鑰標出來
+#   - 稽核記發行、輪替、撤銷與「過期仍被使用」，不記金鑰本身
+
+KEY_DEFAULTS = {"days": 90, "overlap_days": 7, "warn_days": 14, "idle_days": 30}
+KEY_LIMITS = {"days": (7, 730), "overlap_days": (0, 30), "warn_days": (1, 60), "idle_days": (1, 365)}
+KEY_LABELS = {"days": "金鑰有效天數", "overlap_days": "輪替時舊金鑰再用幾天", "warn_days": "到期前幾天開始提醒", "idle_days": "幾天沒用算長期未使用"}
+
+
+def key_policy(cfg):
+    pol = dict(KEY_DEFAULTS)
+    for k, v in (((cfg or {}).get("settings", {}).get("limits") or {}).get("api_keys") or {}).items():
+        if k in pol and isinstance(v, int) and KEY_LIMITS[k][0] <= v <= KEY_LIMITS[k][1]:
+            pol[k] = v
+    return pol
+
+
+def check_key_policy(v):
+    """變更單送出時檢查（governance 呼叫）。回傳錯誤訊息或空字串。"""
+    if v is None:
+        return ""
+    if not isinstance(v, dict):
+        return "金鑰設定格式不對"
+    for k, (lo, hi) in KEY_LIMITS.items():
+        if k in v and (not isinstance(v[k], int) or not lo <= v[k] <= hi):
+            return f"「{KEY_LABELS[k]}」要是 {lo} 到 {hi} 的整數"
+    if v.get("overlap_days", 0) >= v.get("days", KEY_DEFAULTS["days"]):
+        return "舊金鑰再用的天數要比有效天數短"
+    return ""
+
+
+def _at(days=0):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + days * 86400))
+
 
 def issue(store, cfg, client_id, by):
-    """產生（或重新產生）金鑰。舊金鑰立刻失效。回傳完整金鑰，只有這一次看得到。"""
+    """產生（或重新產生）金鑰；舊金鑰立刻失效。回傳完整金鑰，只有這一次看得到。"""
+    return issue_ex(store, cfg, client_id, by)[0]
+
+
+def issue_ex(store, cfg, client_id, by, rotate=False):
+    """產生金鑰，回傳 (完整金鑰, 舊金鑰停用時間)。完整金鑰只有這一次看得到。
+    rotate=False（重新產生）：舊金鑰立刻失效；rotate=True（輪替）：舊金鑰再用 overlap_days 天，期間新舊都能用。"""
     if client_id not in clients(cfg):
         raise ApiError(404, "not_found", "沒有這個 API 用戶端")
+    pol = key_policy(cfg)
     prefix, secret = secrets.token_hex(4), secrets.token_urlsafe(30)
     key = f"fp_{prefix}_{secret}"
-    store.x("DELETE FROM api_keys WHERE client_id=?", (client_id,))
-    store.x("INSERT INTO api_keys(client_id,prefix,hash,created,created_by,last_used) VALUES(?,?,?,?,?,'')",
-            (client_id, prefix, hashlib.sha256(key.encode()).hexdigest(), now(), by))
-    return key
+    retire = ""
+    with store.lock:  # 整段一起做：兩個人同時按「重新產生」也只會留下一把有效的
+        live = store.q("SELECT 1 FROM api_keys WHERE client_id=? AND (expires='' OR expires>?) AND (retire_at='' OR retire_at>?)", (client_id, now(), now()))
+        if rotate and pol["overlap_days"] > 0 and live:
+            retire = _at(pol["overlap_days"])
+            store.x("DELETE FROM api_keys WHERE client_id=? AND ((retire_at<>'' AND retire_at<=?) OR (expires<>'' AND expires<=?))", (client_id, now(), now()))  # 已失效的順手清掉
+            store.x("UPDATE api_keys SET retire_at=? WHERE client_id=? AND (retire_at='' OR retire_at>?)", (retire, client_id, retire))
+        else:
+            store.x("DELETE FROM api_keys WHERE client_id=?", (client_id,))
+        store.x("INSERT INTO api_keys(prefix,client_id,hash,created,created_by,last_used,expires,retire_at) VALUES(?,?,?,?,?,'',?,'')",
+                (prefix, client_id, hashlib.sha256(key.encode()).hexdigest(), now(), by, _at(pol["days"])))
+    return key, retire
 
 
-def revoke(store, client_id):
-    store.x("DELETE FROM api_keys WHERE client_id=?", (client_id,))
+def revoke(store, client_id, prefix=None):
+    """撤銷這個用戶端的一把（prefix）或全部金鑰，回傳撤銷了幾把（0＝沒有這把，呼叫端不要寫成功的稽核）。"""
+    with store.lock:
+        cur = store.db.execute("DELETE FROM api_keys WHERE client_id=? AND prefix=?", (client_id, prefix)) if prefix \
+            else store.db.execute("DELETE FROM api_keys WHERE client_id=?", (client_id,))
+        store.db.commit()
+        return cur.rowcount
+
+
+_expired_noted, _noted_lock = {}, threading.Lock()
+
+
+def _note_expired(store, row, why):
+    """過期或已停用的金鑰還有人在用：寫一次稽核（同一把一天一次），表示對方系統還沒換金鑰。"""
+    k, day = row["prefix"], now()[:10]
+    with _noted_lock:
+        if _expired_noted.get(k) == day:
+            return
+        _expired_noted[k] = day
+    store.audit("system", "過期 API 金鑰仍被使用", row["client_id"], f"fp_{k}_…（{why}）；對方系統要換成新金鑰")
 
 
 def _bump(store, client_id, col):
@@ -131,7 +217,14 @@ def authenticate(store, cfg, header):
     rows = store.q("SELECT * FROM api_keys WHERE prefix=?", (parts[1],))
     if not rows or not hmac.compare_digest(rows[0]["hash"], hashlib.sha256(key.encode()).hexdigest()):
         raise ApiError(401, "unauthorized", "API 金鑰不正確或已失效")
-    client = clients(cfg).get(rows[0]["client_id"])
+    row, t_now = rows[0], now()
+    if row["expires"] and row["expires"] <= t_now:
+        _note_expired(store, row, f"{row['expires'][:10]} 到期")
+        raise ApiError(401, "key_expired", "API 金鑰已過期，請向平台管理者申請新的金鑰")
+    if row["retire_at"] and row["retire_at"] <= t_now:
+        _note_expired(store, row, f"輪替後 {row['retire_at'][:16]} 停用")
+        raise ApiError(401, "key_retired", "這把 API 金鑰已被新金鑰取代並停用，請改用新的金鑰")
+    client = clients(cfg).get(row["client_id"])
     if not client or not client.get("enabled", True):
         raise ApiError(403, "client_disabled", "這個 API 用戶端已停用")
     cid, t = client["id"], time.time()
@@ -153,8 +246,22 @@ def authenticate(store, cfg, header):
         _bump(store, cid, "limited")
         raise ApiError(429, "quota_exceeded", f"超過每日 {client.get('daily_quota', 10000)} 次的配額", 3600)
     _bump(store, cid, "calls")
-    store.x("UPDATE api_keys SET last_used=? WHERE client_id=?", (now(), cid))
-    return client
+    store.x("UPDATE api_keys SET last_used=? WHERE prefix=?", (now(), row["prefix"]))
+    return dict(client, _key={"expires": row["expires"], "retire_at": row["retire_at"]})
+
+
+def key_headers(cfg, client):
+    """快到期或輪替中：每個回應帶到期時間，讓對方系統的監控自動發現（只加標頭，不改回應內容）。"""
+    k = (client or {}).get("_key") or {}
+    warn = _at(key_policy(cfg)["warn_days"])
+    end = min([x for x in (k.get("expires"), k.get("retire_at")) if x] or [""])
+    return [("X-Key-Expires-At", end.replace(" ", "T") + _tz())] if end and end <= warn else []
+
+
+def _tz():
+    """本機時區，寫成 +08:00 的樣子（標頭要帶時區，對方系統才不會誤判）。"""
+    z = time.strftime("%z") or "+0000"
+    return z[:3] + ":" + z[3:]
 
 
 def refund(store, client):
@@ -178,16 +285,30 @@ def failed(store, client):
 
 def status(store, cfg):
     """管理畫面用：每個用戶端的金鑰狀態與用量（不含金鑰本身）。"""
-    keys = {r["client_id"]: r for r in store.q("SELECT client_id,prefix,created,created_by,last_used FROM api_keys")}
+    pol, t_now = key_policy(cfg), now()
+    warn, idle = _at(pol["warn_days"]), _at(-pol["idle_days"])
+    allk = {}
+    for r in store.q("SELECT client_id,prefix,created,created_by,last_used,expires,retire_at FROM api_keys ORDER BY created DESC"):
+        r = dict(r)
+        end = min([x for x in (r["expires"], r["retire_at"]) if x] or [""])
+        r["state"] = ("已過期" if r["expires"] and r["expires"] <= t_now else "已停用" if r["retire_at"] and r["retire_at"] <= t_now
+                      else "輪替中，即將停用" if r["retire_at"] else "即將到期" if end and end <= warn else "有效")
+        r["days_left"] = max(0, int((time.mktime(time.strptime(end, "%Y-%m-%d %H:%M:%S")) - time.time() + 86399) // 86400)) if end else None  # 不足一天算一天
+        r["idle"] = (not r["last_used"] and r["created"] <= idle) or bool(r["last_used"] and r["last_used"] <= idle)
+        r["hint"] = f"fp_{r['prefix']}_…"
+        allk.setdefault(r["client_id"], []).append(r)
+    keys = {c: next((k for k in ks if k["state"] in ("有效", "即將到期")), ks[0]) for c, ks in allk.items()}
     day = now()[:10]
     today = {r["client_id"]: r for r in store.q("SELECT * FROM api_usage WHERE day=?", (day,))}
     week = {r["client_id"]: r for r in store.q("SELECT client_id, SUM(calls) calls, SUM(errors) errors, SUM(limited) limited FROM api_usage WHERE day>=date(?, '-6 day') GROUP BY client_id", (day,))}
     out = []
     for c in clients(cfg).values():
         k, t, w = keys.get(c["id"]), today.get(c["id"]) or {}, week.get(c["id"]) or {}
-        out.append({"id": c["id"], "has_key": bool(k), "key_hint": f"fp_{k['prefix']}_…" if k else "", "created": k["created"] if k else "", "created_by": k["created_by"] if k else "",
+        out.append({"id": c["id"], "has_key": bool(k) and k["state"] not in ("已過期", "已停用"), "key_hint": f"fp_{k['prefix']}_…" if k else "", "created": k["created"] if k else "", "created_by": k["created_by"] if k else "",
                     "last_used": k["last_used"] if k else "", "today": t.get("calls", 0), "today_errors": t.get("errors", 0), "today_limited": t.get("limited", 0),
-                    "week": w.get("calls") or 0, "week_limited": w.get("limited") or 0})
+                    "week": w.get("calls") or 0, "week_limited": w.get("limited") or 0,
+                    "keys": [{x: r[x] for x in ("hint", "prefix", "created", "created_by", "last_used", "expires", "retire_at", "state", "days_left", "idle")} for r in allk.get(c["id"], [])],
+                    "key_state": k["state"] if k else "", "key_expires": k["expires"] if k else "", "key_days_left": k["days_left"] if k else None})
     return out
 
 
@@ -259,7 +380,8 @@ def openapi(version, channels):
     """OpenAPI 3 規格：交給行內的 API 管理平台或開發團隊。"""
     err = {"description": "錯誤", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
     return {
-        "openapi": "3.0.3", "info": {"title": "FinPulse Agent Platform API", "version": "v1", "description": f"平台版本 {version}。以 API 金鑰驗證；每個用戶端有每分鐘上限與每日配額。PoC：只使用模擬資料。"},
+        "openapi": "3.0.3", "info": {"title": "FinPulse Agent Platform API", "version": "v1", "description": f"平台版本 {version}。以 API 金鑰驗證；每個用戶端有每分鐘上限與每日配額。"
+                                                                             "金鑰有有效期限：快到期或輪替中時，回應標頭帶 X-Key-Expires-At（ISO 8601，含時區）；過期回 401 key_expired，輪替後舊金鑰停用回 401 key_retired。PoC：只使用模擬資料。"},
         "servers": [{"url": "/"}], "security": [{"bearer": []}],
         "paths": {
             "/v1/health": {"get": {"summary": "服務狀態（不需金鑰）", "security": [], "responses": {"200": {"description": "正常"}}}},

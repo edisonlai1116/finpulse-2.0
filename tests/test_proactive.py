@@ -243,6 +243,28 @@ class ProactiveApiTest(unittest.TestCase):
         code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "等一下再說", "channel": "cust", "session_id": sid})
         self.assertFalse(t["reply"].get("open_act"))
         self.assertEqual(snap(), [])
+        # 獨立審查：按鈕辦好之後回「好的謝謝」不能再跳出確認；暫停全部後「找到一張了」要問哪一張，不能說「目前沒有暫停」
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "兩張都掉了", "channel": "cust"})
+        sid, conv = t["session_id"], t["conv_id"]
+        p = self.call("POST", "/api/act", {"customer": "C001", "action": "先暫停全部卡片", "conv_id": conv})[1]
+        self.call("POST", "/api/act", {"customer": "C001", "action": "先暫停全部卡片", "conv_id": conv, "confirm": True, "token": p["token"]})
+        for q in ("好的謝謝", "好"):
+            code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": q, "channel": "cust", "session_id": sid})
+            self.assertFalse(t["reply"].get("open_act"), q)
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "我的卡找到一張了", "channel": "cust", "session_id": sid})
+        self.assertIn("哪一張", txt(t))
+        self.assertNotIn("沒有暫停", txt(t))
+        c = dict(server.STORE.snapshot()["mock_customers"]["C001"], frozen=[])
+        server.STORE.put("mock_customers", "C001", c, "測試", note="還原")
+        # 提出太久（超過 30 分鐘）的代辦不承接打字同意
+        from fp import runtime
+        sess = {}
+        runtime.turn(server.STORE, "C003", "我的卡掉了", session=sess, log=False)
+        sess["pending_act"]["ts"] -= 4000
+        self.assertFalse(runtime.turn(server.STORE, "C003", "好", session=sess, log=False)["reply"].get("open_act"))
+        sess = {}
+        runtime.turn(server.STORE, "C003", "我的卡掉了", session=sess, log=False, typed_consent=False)
+        self.assertFalse(runtime.turn(server.STORE, "C003", "好", session=sess, log=False, typed_consent=False)["reply"].get("open_act"))  # 對外 API 不走打字同意
 
 
 if __name__ == "__main__":

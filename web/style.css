@@ -405,3 +405,5 @@ table.kgp tr.hl td{background:var(--goldbg)}
 .intro p{font-size:12.5px;line-height:1.6;margin:4px 0;color:var(--txt)}.intro p b{color:var(--navy)}
 .src .madeby{font-size:11px;font-weight:800;color:var(--mut);border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-right:6px;white-space:nowrap}.src .madeby.ai{color:var(--pur);border-color:#D6C6EA;background:var(--purbg)}
 .frz{flex:none;margin:8px 12px 0;font-size:12.5px;font-weight:800;color:var(--bad);background:var(--badbg);border:1px solid #F3C4BF;border-radius:6px;padding:6px 10px;line-height:1.5}
+
+.akey{padding:3px 0;border-bottom:1px dashed var(--line)}.akey:last-child{border-bottom:0}

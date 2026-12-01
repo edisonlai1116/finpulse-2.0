@@ -267,8 +267,17 @@ class ComplianceTest(unittest.TestCase):
         self.assertEqual(len({k.split("｜")[0] for k in sec}), 6)  # 五大防線＋董事會提報
         self.assertEqual(sec["防線二｜身分與多因子驗證"]["status"], compliance.TODO)  # 示範模式：不能說有多因子
         self.assertIn("多因子", sec["防線二｜身分與多因子驗證"]["gap"])
-        self.assertIn("沒有有效期限", sec["防線二｜API 金鑰與服務帳號"]["proof"])
+        self.assertIn("有效期限 90 天", sec["防線二｜API 金鑰與服務帳號"]["proof"])
         self.assertEqual(sec["防線二｜API 金鑰與服務帳號"]["status"], compliance.PART)
+        self.assertIn("異常", sec["防線二｜API 金鑰與服務帳號"]["gap"])  # 監控異常使用還做不到：照寫
+        self.assertIn("示範金鑰", sec["防線三｜防越權"]["gap"])  # 客戶權杖還是示範金鑰：不能標已具備（獨立審查）
+        self.assertEqual(sec["防線三｜防越權"]["status"], compliance.PART)
+        from fp import apigw as gw  # 有一把過期沒撤銷的金鑰：不能再說「已具備」
+        gw.issue(self.s, self.s.snapshot(), "app_backend", "測試")
+        self.s.x("UPDATE api_keys SET expires='2000-01-01 00:00:00'")
+        k2 = next(r for r in compliance.assess(self.s, self.s.snapshot(), None)["items"] if r["ref"] == "防線二｜API 金鑰與服務帳號")
+        self.assertIn("有過期的金鑰還沒撤銷", k2["gap"])
+        self.assertIn("已過期 1 把", k2["proof"])
         self.assertIn("轉真人", json.dumps(d2["items"], ensure_ascii=False))
         f = compliance.assess(self.s, self.s.snapshot(), None, {"csp_script_self": False, "max_conn": 1, "backlog": 1, "timeout_s": 1, "json_depth": 1})
         self.assertIn("仍允許內嵌程式", next(r for r in f["items"] if r["ref"] == "防線一｜縮減曝險面")["proof"])
@@ -277,6 +286,19 @@ class ComplianceTest(unittest.TestCase):
         self.assertIn("信用卡 Agent", html)
         self.assertIn("測試&lt;b&gt;", html)
         self.assertNotIn("<script", html)
+
+    def test_old_api_key_table_is_upgraded_with_expiry(self):
+        """舊資料庫（一個用戶端一把、沒有到期日）升級：既有金鑰保留、補上到期日，之後可以新舊並存。"""
+        from fp import apigw as gw
+        self.s.db.executescript("DROP TABLE api_keys; CREATE TABLE api_keys(client_id TEXT PRIMARY KEY, prefix TEXT, hash TEXT, created TEXT, created_by TEXT, last_used TEXT);")
+        self.s.db.execute("INSERT INTO api_keys VALUES('app_backend','abcd1234','h','2026-11-01 10:00:00','測試','')")
+        gw.attach(self.s)
+        r = self.s.q("SELECT * FROM api_keys")[0]
+        self.assertEqual((r["client_id"], r["prefix"]), ("app_backend", "abcd1234"))
+        self.assertGreater(r["expires"], gw._at(80))  # 到期日從升級這天起算，舊金鑰不會一升級就過期（獨立審查）
+        self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action='API 金鑰升級補上到期日'"))
+        gw.issue_ex(self.s, self.cfg, "app_backend", "測試", rotate=True)
+        self.assertEqual(len(self.s.q("SELECT 1 FROM api_keys WHERE client_id='app_backend'")), 2)
 
     def test_customer_can_ask_for_a_human(self):
         for text in ("轉真人", "我要找客服", "可以換真人客服嗎", "不要機器人"):
@@ -661,6 +683,62 @@ class ApiGatewayTest(unittest.TestCase):
         self.assertEqual(self.call("POST", "/v1/chat", ask, key=new)[0], 401)
         acts = [a["action"] for a in self.s.q("SELECT action FROM audit")]
         self.assertTrue({"產生 API 金鑰", "重新產生 API 金鑰", "撤銷 API 金鑰"} <= set(acts))
+
+    def test_api_key_expiry_and_rotation(self):
+        """雷達（金管會資安強化措施「嚴管 API 金鑰」）：金鑰有到期日、輪替時新舊並存幾天、到期前回應帶標頭、過期與停用的金鑰被拒並寫稽核。"""
+        apigw._hits.clear()
+        from fp import ratelimit
+        ratelimit.reset()
+        self.addCleanup(ratelimit.reset)
+        ask = {"customer_token": identity.sign("C001"), "text": "年費多少"}
+        old = self.call("POST", "/api/apiclients/app_backend/key", {}, user="u_data")[1]["key"]
+        row = self.s.q("SELECT * FROM api_keys WHERE client_id='app_backend'")[0]
+        self.assertTrue(row["expires"] > row["created"])  # 預設 90 天
+        code, r, hdr = self.call("POST", "/v1/chat", ask, key=old)
+        self.assertEqual(code, 200)
+        self.assertIsNone(hdr.get("X-Key-Expires-At"))  # 還很久才到期：不帶
+        # 輪替：發新的，舊的再用 7 天；兩把都能用；舊的那把回應帶停用時間
+        code, r, _ = self.call("POST", "/api/apiclients/app_backend/rotate", {}, user="u_data")
+        new = r["key"]
+        self.assertTrue(code == 200 and r["retire_at"])
+        c1, _, h1 = self.call("POST", "/v1/chat", ask, key=old)
+        c2, _, h2 = self.call("POST", "/v1/chat", ask, key=new)
+        self.assertEqual((c1, c2), (200, 200))
+        self.assertTrue(h1.get("X-Key-Expires-At", "").startswith(r["retire_at"][:10]))
+        self.assertRegex(h1.get("X-Key-Expires-At", ""), r"[+-]\d\d:\d\d$")  # 帶時區
+        self.assertIsNone(h2.get("X-Key-Expires-At"))
+        st = next(i for i in self.call("GET", "/api/apiclients", user="u_data")[1]["items"] if i["id"] == "app_backend")
+        self.assertEqual(sorted(k["state"] for k in st["keys"]), ["有效", "輪替中，即將停用"])
+        # 舊金鑰停用時間到了 → key_retired；新金鑰到期 → key_expired；都寫稽核（不記金鑰本身）
+        self.s.x("UPDATE api_keys SET retire_at='2000-01-01 00:00:00' WHERE retire_at<>''")
+        self.assertEqual(self.call("POST", "/v1/chat", ask, key=old)[1]["error"]["code"], "key_retired")
+        self.s.x("UPDATE api_keys SET expires=? WHERE prefix=?", (apigw._at(3), new.split("_")[1]))
+        self.assertTrue(self.call("POST", "/v1/chat", ask, key=new)[2].get("X-Key-Expires-At"))  # 快到期：每個回應都提醒
+        self.s.x("UPDATE api_keys SET expires='2000-01-01 00:00:00' WHERE prefix=?", (new.split("_")[1],))
+        self.assertEqual(self.call("POST", "/v1/chat", ask, key=new)[1]["error"]["code"], "key_expired")
+        st = next(i for i in self.call("GET", "/api/apiclients", user="u_data")[1]["items"] if i["id"] == "app_backend")
+        self.assertFalse(st["has_key"])
+        audit = self.s.q("SELECT action, detail FROM audit WHERE action IN ('輪替 API 金鑰','過期 API 金鑰仍被使用')")
+        self.assertEqual({a["action"] for a in audit}, {"輪替 API 金鑰", "過期 API 金鑰仍被使用"})
+        self.assertNotIn(new.split("_", 2)[2], json.dumps(audit, ensure_ascii=False))
+        # 期限設定走變更單檢查：超出範圍、舊金鑰再用天數比有效天數長都擋
+        from fp import governance as gv
+        lim = dict(self.s.snapshot()["settings"]["limits"])
+        for bad in ({"days": 1}, {"days": 10, "overlap_days": 20}, {"warn_days": "7"}):
+            with self.assertRaises(gv.Invalid):
+                gv.submit(self.s, gv.user_of(self.s, "u_data"), "settings", "limits", dict(lim, api_keys=bad))
+        # 撤銷不存在或別的用戶端的金鑰：404、不寫成功的稽核；同時按「重新產生」只留一把有效的
+        desk = self.call("POST", "/api/apiclients/cc_desk/key", {}, user="u_data")[1]["key"]
+        self.assertEqual(self.call("POST", "/api/apiclients/app_backend/revoke", {"prefix": desk.split("_")[1]}, user="u_data")[0], 404)
+        self.assertEqual(self.call("POST", "/api/apiclients/app_backend/revoke", {"prefix": "%"}, user="u_data")[0], 404)
+        import threading
+        th = [threading.Thread(target=lambda: self.call("POST", "/api/apiclients/app_backend/key", {}, user="u_data")) for _ in range(8)]
+        [t.start() for t in th]
+        [t.join() for t in th]
+        self.assertEqual(len(self.s.q("SELECT 1 FROM api_keys WHERE client_id='app_backend'")), 1)
+        self.call("POST", "/api/apiclients/app_backend/revoke", {}, user="u_admin")
+        self.call("POST", "/api/apiclients/cc_desk/revoke", {}, user="u_admin")
+        ratelimit.reset()
 
     def test_v1_per_customer_limit(self):
         """一位客戶狂送不能把整個 App 用戶端的額度吃光：同一客戶超過上限回 429 rate_limited，其他客戶照常。"""

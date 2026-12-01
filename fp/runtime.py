@@ -144,7 +144,7 @@ SMALLTALK = [  # 可在 設定 › host › smalltalk 覆蓋；順序＝判斷�
      "reply": "我是永豐的 AI 助理，不是真人。我可以幫您查信用卡的帳單、額度、回饋、活動與權益；需要真人服務，跟我說「轉真人」就可以。"},
     {"says": ["謝謝你", "謝謝您", "謝謝", "謝了", "感謝", "感恩", "thanks", "thankyou", "3q"], "reply": "不客氣，還有需要再跟我說。"},
     {"says": ["你好", "您好", "哈囉", "嗨", "hi", "hello", "早安", "午安", "晚安"], "reply": "您好，我可以幫您看信用卡的帳單、額度、回饋、活動與權益，直接問我就可以。"},
-    {"says": ["好的", "了解", "知道了", "沒問題", "收到", "沒有了", "不用了", "先這樣", "掰掰", "再見", "ok", "好"], "reply": "好的，有需要再跟我說。"},
+    {"says": ["好的", "了解", "知道了", "沒問題", "收到", "沒有了", "不用了", "先不要", "先不用", "不要了", "算了", "先這樣", "掰掰", "再見", "ok", "好"], "reply": "好的，有需要再跟我說。"},
 ]
 
 
@@ -176,7 +176,25 @@ def smalltalk(cfg, text):
     return reply if not rest else None
 
 
-def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True):
+CARD_VERBS = ("恢復", "暫停", "鎖住", "鎖卡", "凍結", "解凍", "找到", "停掉", "停用")
+
+
+def _act_done(bank, cid, pend):
+    """上一則提出的暫停／恢復，現在是不是已經辦好了（客戶按了按鈕）。"""
+    card, tool = pend.get("card"), pend.get("tool")
+    if tool not in ("freeze_card", "unfreeze_card") or not card:
+        return False
+    held = [k["id"] for k in bank.cards(cid)]
+    fz = set(bank.frozen(cid))
+    ids = held if card == "*" else [card]
+    return all(k in fz for k in ids) if tool == "freeze_card" else not any(k in fz for k in ids)
+
+
+PENDING_MAX_S = 1800  # 打字同意只承接這麼久以內提出的代辦（與代辦的「對話太久要重問」一致）
+
+
+def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True,
+         typed_consent=True):
     t0 = time.perf_counter()
     live_cfg = cfg is None
     cfg = cfg or store.snapshot()
@@ -231,6 +249,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         prev_kb["age"] = prev_kb.get("age", 0) + 1
     # 上一則提出了代辦（暫停卡片、改電子帳單…），客戶打字回「好，先暫停」「對」：當成要辦，直接帶出確認畫面（仍要按「同意」才執行）
     pend = session.pop("pending_act", None)
+    if pend and (not typed_consent or time.time() - pend.get("ts", 0) > PENDING_MAX_S or _act_done(bank, cid, pend)):
+        pend = None  # 對外 API 沒有確認卡可帶；提出太久了；或已經按按鈕辦好了（「好的謝謝」不能再跳出確認）
     yes = pend if pend and not (blk or fr) and not wants_human(cfg, safe_text) and tools.says_yes(
         safe_text, pend.get("tool", ""), other_card=tools.named_or_all(cfg, bank, cid, safe_text) not in (None, pend.get("card"))) else None
     courtesy = None if blk or fr or yes else smalltalk(cfg, safe_text)
@@ -284,6 +304,10 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         aw = session.get("await")
         if aw and aw.get("slot") == "card":  # 上一題問「是哪一張？」：這一句點名的卡（或「兩張都」）就是答案
             U["card"] = tools.named_or_all(cfg, bank, cid, q_text)
+            if U["card"] is None and not U["ids"] and len(q_text) <= 10:
+                U["card"] = "?"  # 短短一句沒認出是哪張（「我不知道」「一張而已」）：回到同一個情境再問一次，不要跑去知識庫
+        if "LOST" not in U["ids"] and any(v in q_text for v in CARD_VERBS) and "額度" not in q_text and (tools.named_cards(cfg, bank, cid, q_text) or ((session.get("card_ctx") or "卡" in q_text) and not U["ids"])):
+            U["ids"] = U["ids"] + ["LOST"]  # 「恢復幣倍卡」「鎖住 DAWHO 卡」：動作＋點名自己的卡，就是卡片管理
         plan = route(cfg, U, channel, session, q_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)], vec=ctx.vec)
         skills_run = [s["id"] for _, s in plan["plan"]]
         ctx.kb_only = skills_run == ["kb"] and not plan.get("triggered")  # 語意檢索只用在純知識問答
@@ -602,7 +626,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         owner_of = next(((a, s) for a, s in plan["plan"] if any(offer in str(i.get("action", "")) for i in s.get("reply", []))), None)
         tool_of = (cat.get(offer) or {}).get("tool", "")
         card = ctx.action_card if tool_of in ("freeze_card", "unfreeze_card") else None
-        session["pending_act"] = {"action": offer, "tool": tool_of, "card": card, "label": tools.act_label(cfg, bank, cid, tool_of, card),
+        session["pending_act"] = {"ts": time.time(), "action": offer, "tool": tool_of, "card": card, "label": tools.act_label(cfg, bank, cid, tool_of, card),
                                   "skill": owner_of[1]["id"] if owner_of else (skills_run[0] if skills_run else ""),
                                   "agent": owner_of[0]["name"] if owner_of else (agents_run[0] if agents_run else "")}
     conv_id = None

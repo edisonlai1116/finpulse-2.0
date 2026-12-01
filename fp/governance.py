@@ -122,6 +122,10 @@ def validate(cfg, coll, body):
                 for f, lo, hi in (("per_min", 1, 600), ("burst", 1, 200)):
                     if not isinstance(v.get(f), int) or not lo <= v[f] <= hi:
                         raise Invalid(f"限流「{k}」的 {f} 要是 {lo} 到 {hi} 的整數")
+            from . import apigw as _gw
+            bad = _gw.check_key_policy(body.get("api_keys"))
+            if bad:
+                raise Invalid(bad)
         elif coll == "settings" and body["id"] == "poc":
             bad = report.check_targets(body)
             if bad:

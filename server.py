@@ -347,7 +347,7 @@ def _v1(h, method, path):
                 if own and (own[0]["customer_id"], own[0]["channel"]) != (cid, chan):
                     raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不屬於這位客戶或這個通路，請開新的對話")
             try:
-                res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=True)
+                res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=True, typed_consent=False)  # App 端沒有確認卡：不走打字同意
             except KeyError:
                 raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
             STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "api", json.dumps({"client": client["id"]}, ensure_ascii=False)))
@@ -359,30 +359,30 @@ def _v1(h, method, path):
                 code = apigw.handoff_issue(STORE, cfg, res["conv_id"], client)
                 if code:
                     out["handoff_code"] = code
-            return 200, out, []
+            return 200, out, apigw.key_headers(cfg, client)
         if method == "GET" and path == "/v1/recommendation":  # App 首頁要顯示的推薦（已套用分批上線的分組）
             q = h.query
             try:
                 top = runtime.home(STORE, apigw.customer_of(client, q, h.headers), "cust")["top"]
             except KeyError:
                 raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
-            return 200, {"recommendation": apigw.public_reco(top)}, []
+            return 200, {"recommendation": apigw.public_reco(top)}, apigw.key_headers(cfg, client)
         if method == "POST" and path == "/v1/events":  # App 回報推薦被看到或被點擊（分批上線比較兩組用）
             kind = {"impression": "shown", "click": "click"}.get(b.get("type"))
             cid, oid = apigw.customer_of(client, b, h.headers), str(b.get("offer_id") or "")
             if not kind or not cid or oid not in cfg.get("offers", {}):
                 raise apigw.ApiError(400, "bad_request", "需要 customer_id、offer_id，type 為 impression 或 click")
             n = rollout.log(STORE, cfg, cid, "offers", oid, kind)
-            return 200, {"ok": True, "recorded": n}, []
+            return 200, {"ok": True, "recorded": n}, apigw.key_headers(cfg, client)
         if method == "POST" and path == "/v1/feedback":
             if b.get("value") not in ("up", "down"):
                 raise apigw.ApiError(400, "bad_request", "value 必須是 up 或 down")
             ctx = apigw.handoff_context(STORE, cfg, b.get("conversation_id") or 0, client)  # 順便確認這則對話屬於這個用戶端的通路
             events(type("R", (), {"body": {"conv_id": ctx["conversation_id"], "type": "feedback", "data": {"value": b["value"], "client": client["id"]}}})())
-            return 200, {"ok": True}, []
+            return 200, {"ok": True}, apigw.key_headers(cfg, client)
         m = re.match(r"^/v1/conversations/(\d+)/handoff$", path)
         if method == "GET" and m:
-            return 200, apigw.handoff_context(STORE, cfg, m.group(1), client, code=h.query.get("code") or h.headers.get("X-Handoff-Code")), []
+            return 200, apigw.handoff_context(STORE, cfg, m.group(1), client, code=h.query.get("code") or h.headers.get("X-Handoff-Code")), apigw.key_headers(cfg, client)
         raise apigw.ApiError(404, "not_found", "沒有這個 API")
     except apigw.ApiError as e:
         if e.status not in (401, 429):
@@ -399,10 +399,10 @@ def _v1(h, method, path):
 def apiclients(req):
     cfg = STORE.snapshot()
     return {"items": apigw.status(STORE, cfg), "can_key": req.auth_mode == "demo" or req.user["role"] in ("admin", "data"),
-            "token_configured": identity.configured()}
+            "token_configured": identity.configured(), "key_policy": apigw.key_policy(cfg)}
 
 
-@route("POST", "/api/apiclients/([A-Za-z0-9_\\-]+)/(key|revoke)")
+@route("POST", "/api/apiclients/([A-Za-z0-9_\\-]+)/(key|rotate|revoke)")
 def apiclients_act(req, cid, act):
     if req.user["role"] not in ("admin", "data"):
         raise governance.Forbidden(f"API 金鑰只有系統管理員或數據團隊能管理，{req.user['role_name']}沒有這個權限")
@@ -410,14 +410,21 @@ def apiclients_act(req, cid, act):
     c = apigw.clients(cfg).get(cid)
     if not c:
         raise Http(404, "沒有這個 API 用戶端")
-    if act == "key":
+    if act in ("key", "rotate"):
         had = bool(STORE.q("SELECT 1 FROM api_keys WHERE client_id=?", (cid,)))
         not_in_demo(req, "產生 API 金鑰（可以先用「不發金鑰試打」看回應格式）")
-        key = apigw.issue(STORE, cfg, cid, req.user["name"])
-        STORE.audit(req.user, "重新產生 API 金鑰" if had else "產生 API 金鑰", cid, f"{c['name']}・fp_{key.split('_')[1]}_…" + ("・舊金鑰已失效" if had else ""))
-        return {"ok": True, "key": key}
-    apigw.revoke(STORE, cid)
-    STORE.audit(req.user, "撤銷 API 金鑰", cid, c["name"])
+        rotate = act == "rotate" and had
+        key, retire = apigw.issue_ex(STORE, cfg, cid, req.user["name"], rotate=rotate)
+        days = apigw.key_policy(cfg)["days"]
+        if rotate:
+            STORE.audit(req.user, "輪替 API 金鑰", cid, f"{c['name']}・新金鑰 fp_{key.split('_')[1]}_…（{days} 天有效）" + (f"・舊金鑰到 {retire[:16]} 停用" if retire else "・舊金鑰已失效"))
+        else:
+            STORE.audit(req.user, "重新產生 API 金鑰" if had else "產生 API 金鑰", cid, f"{c['name']}・fp_{key.split('_')[1]}_…（{days} 天有效）" + ("・舊金鑰已失效" if had else ""))
+        return {"ok": True, "key": key, "retire_at": retire, "days": days}
+    prefix = str(req.body.get("prefix") or "")[:16]
+    if not apigw.revoke(STORE, cid, prefix or None):
+        raise Http(404, "這個用戶端沒有這把金鑰" if prefix else "這個用戶端目前沒有金鑰")
+    STORE.audit(req.user, "撤銷 API 金鑰", cid, c["name"] + (f"・fp_{prefix}_…" if prefix else "・全部"))
     return {"ok": True}
 
 

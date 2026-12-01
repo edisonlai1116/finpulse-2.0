@@ -323,34 +323,59 @@ def wants_restore(text):
 
 
 # 「兩張都掉了」「全部卡片」：持多張卡時一次處理全部（暫停或恢復），不再逐張問
-ALL_CARDS = re.compile(r"(兩|二|三|2|3|每|所有)張.{0,4}(都|也|全)|都(掉|不見|遺失|被偷|被盜|找到|弄丟)|全部|所有的?卡|整個錢包|錢包.{0,3}(掉|不見|被偷)")
-YES_WORDS = ("好", "對", "要", "可以", "是", "嗯", "麻煩", "請", "ok", "確定", "沒錯", "同意", "行", "幫我", "快")
-YES_NOT = ("不", "別", "等等", "等一下", "算了", "再說", "考慮", "先等", "嗎", "呢", "怎麼", "哪", "什麼", "多少", "如何", "為什麼", "掛失", "真人", "專員")
-ACT_VERBS = {"freeze_card": ("暫停", "停", "鎖"), "unfreeze_card": ("恢復", "解除", "解凍"), "set_ebill": ("改", "電子帳單", "換")}
+ALL_CARDS = re.compile(r"(兩|二|三|2|3|每|所有)張.{0,4}(都|也|全)|都(掉|不見|遺失|被偷|被盜|找到|弄丟)|全部|所有的?卡|整個錢包|錢包.{0,3}(掉|不見|被偷)|^(兩|二|三)張(都|啦|喔)?$|^都(是|有)?$")
+ORDINAL = {"第一張": 0, "第1張": 0, "第二張": 1, "第2張": 1, "第三張": 2, "第3張": 2}
+# 打字同意：整句只能由這些詞組成（「好像找到了」「請問年費」「是我老婆刷的」都不算）
+YES_TOKENS = ("好的", "好啊", "好喔", "好哦", "好呀", "好", "對的", "對啊", "對", "是的", "是", "嗯嗯", "嗯", "要的", "要", "可以", "麻煩你了", "麻煩你", "麻煩了", "麻煩",
+              "拜託", "請幫我", "請", "幫我", "確定", "沒錯", "同意", "ok", "okay", "快點", "快")
+YES_FILLER = ("先", "你", "了", "吧", "啦", "喔", "哦", "呀", "一下", "這張卡", "這張", "卡片", "它", "全部", "兩張", "都", "立刻", "馬上", "直接")
+ACT_VERBS = {"freeze_card": ("暫停", "停掉", "停用", "停", "鎖住", "鎖", "凍結"), "unfreeze_card": ("恢復", "解除暫停", "解除", "解凍"), "set_ebill": ("改成電子帳單", "電子帳單", "改")}
 
 
-def named_or_all(cfg, bank, cid, text):
-    """客戶這一句點名了哪張持有的卡（卡號代碼），說「兩張都／全部」回 "*"，都沒有回 None。用來承接「是哪一張？」的追問。"""
-    t = guards.norm(text or "")
-    held = bank.cards(cid)
-    low = t.lower().replace(" ", "")
-    for k in held:
+def named_cards(cfg, bank, cid, text):
+    """這一句點名了哪幾張客戶持有的卡（依持卡順序）。"""
+    low = guards.norm(text or "").lower().replace(" ", "")
+    out = []
+    for k in bank.cards(cid):
         p = cfg["products"].get(k["id"], {})
         names = [p.get("short", ""), p.get("name", "")] + [p.get("short", "").replace("卡", "")]
         if any(len(n.replace(" ", "")) >= 2 and n.lower().replace(" ", "") in low for n in names):
-            return k["id"]
-    return "*" if len(held) > 1 and ALL_CARDS.search(t) else None
+            out.append(k["id"])
+    return out
+
+
+def named_or_all(cfg, bank, cid, text):
+    """客戶這一句點名了哪張持有的卡（卡號代碼）；點名兩張以上或說「兩張都／全部」回 "*"；「第一張」依持卡順序；都沒有回 None。"""
+    t = guards.norm(text or "")
+    held = [k["id"] for k in bank.cards(cid)]
+    named = named_cards(cfg, bank, cid, text)
+    if len(named) > 1:
+        return "*"
+    if named:
+        return named[0]
+    if len(held) > 1:
+        if ALL_CARDS.search(t):
+            return "*"
+        for w, i in ORDINAL.items():
+            if w in t and i < len(held):
+                return held[i]
+    return None
 
 
 def says_yes(text, tool, other_card=False):
-    """客戶打字回「好，先暫停」「對」「麻煩你」：同意上一則提出的代辦。只認短句；有否定、反問、點名別張卡、或講的是相反的動作都不算。"""
+    """客戶打字回「好，先暫停」「對」「麻煩你」：同意上一則提出的代辦。
+    整句拿掉同意詞、這個動作的動詞與語助詞之後必須什麼都不剩，而且至少有一個同意詞或動詞；點名別張卡、講相反的動作都不算。"""
     t = re.sub(r"[\s，。、！!,.~～…]", "", guards.norm(text or "").lower())
-    if not t or len(t) > 12 or other_card or any(w in t for w in YES_NOT):
+    if not t or len(t) > 14 or other_card:
         return False
-    opposite = {"freeze_card": ACT_VERBS["unfreeze_card"], "unfreeze_card": ACT_VERBS["freeze_card"]}.get(tool, ())
-    if any(v in t for v in opposite) and not any(v in t for v in ACT_VERBS.get(tool, ())):
-        return False  # 剛提出「暫停」，客戶卻說「恢復」：不是同意這件事，照一般問題處理
-    return any(w in t for w in YES_WORDS) or any(v in t for v in ACT_VERBS.get(tool, ()))
+    verbs = ACT_VERBS.get(tool, ())
+    rest, hit = t, False
+    for w in sorted(YES_TOKENS + verbs, key=len, reverse=True):
+        if w in rest:
+            rest, hit = rest.replace(w, ""), True
+    for w in sorted(YES_FILLER, key=len, reverse=True):
+        rest = rest.replace(w, "")
+    return hit and not rest
 
 
 def card_label(cfg, ids):
@@ -378,13 +403,16 @@ def card_status(ctx):
     frozen_ids = [k for k in ctx.bank.frozen(ctx.cid) if k in held]
     resumed = getattr(ctx, "resumed", None) or {}  # 承接上一題「是哪一張？」：上一題是要暫停還是要恢復
     restore = wants_restore(ctx.text) or (resumed.get("mode") == "restore" and not any(w in guards.norm(ctx.text) for w in STOP_WORDS))
-    named = _named_only(ctx)
+    said = named_or_all(ctx.cfg, ctx.bank, ctx.cid, ctx.text)  # 點名的卡、「兩張都」、「第一張」
+    named = said not in (None, "*")
     t = guards.norm(ctx.text)
-    every = not named and len(held) > 1 and bool(ALL_CARDS.search(t))
     recent = (ctx.session.get("card_ctx") or {}).get("card")  # 前一兩句剛講過哪張卡（「我的幣倍卡掉了」→「要怎麼掛失」）
-    card = "*" if every else (named["id"] if named else None) or (ctx.bank.target_card(ctx.cid) if any(w in t for w in DISPUTE_WORDS) else None) \
+    if restore and recent == "*":  # 剛暫停全部、客戶說「找到一張了」：不能當成全部恢復，要問是哪一張
+        recent = None
+    card = said or (ctx.bank.target_card(ctx.cid) if any(w in t for w in DISPUTE_WORDS) else None) \
         or (frozen_ids[0] if restore and len(frozen_ids) == 1 else None) or (recent if recent in held or (recent == "*" and len(held) > 1) else None) \
         or (held[0] if len(held) == 1 else None)
+    every = card == "*"
     if card:
         ctx.session["card_ctx"] = {"card": card, "age": 0}
     nm = lambda k: expr.CARD_NAMES.get(k, k)  # noqa: E731
