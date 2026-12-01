@@ -24,7 +24,7 @@ async def main():
         await pg.goto(BASE)
         await pg.wait_for_selector(".ph")
 
-        async def run(n, expect, then=None, then_expect=None):
+        async def run(n, expect, then=None, then_expect=None, more=()):
             if await pg.is_visible("#demobar button:has-text('腳本')"):  # 示範列上的「腳本」：手機上抽屜會蓋住上方列
                 await pg.click("#demobar button:has-text('腳本')")
             else:
@@ -47,12 +47,23 @@ async def main():
                     assert e in body, (n, e, body[-900:])
                 if SHOTS:
                     await pg.screenshot(path=os.path.join(SHOTS, f"demo{'_m' if MOBILE else ''}_{n}b.png"))
+            for k, (btn, exp) in enumerate(more):  # 同一段裡接連好幾個按鈕（例如第 4 段：退回 → 改好再送 → 核准）
+                await pg.click(f"#demobar button:has-text('{btn}')")
+                await pg.wait_for_function("!S.demoing", timeout=90000)
+                await pg.wait_for_timeout(600)
+                body = await pg.inner_text("body")
+                assert "沒有完成" not in await pg.inner_text("#demobar"), await pg.inner_text("#demobar")
+                for e in exp:
+                    assert e in body, (n, btn, e, body[-900:])
+                if SHOTS:
+                    await pg.screenshot(path=os.path.join(SHOTS, f"demo{'_m' if MOBILE else ''}_{n}{'cdefg'[k]}.png"))
             print("示範", n, "通過")
 
         await run(1, ["大概 5 萬", "幣倍卡"])
         await run(2, ["來源：永豐幣倍卡〈機場貴賓室〉", "沒有把握"], "到知識庫看要怎麼補", ["房貸利率現在多少", "要補哪裡", "一般知識"])
         await run(3, ["會引用《永豐幣倍卡》〈機場貴賓室〉"])
-        await run(4, ["影響評估"], "核准，回前台再問一次", ["DAWHO 卡"])
+        # 審查 R17：打錯的變更讓題庫退步 → 退回 → 改好再送 → 沒有退步才核准
+        await run(4, ["影響評估", "原本通過、改完不通過"], "退回，請陳專員改好再送", ["這次沒有題目退步"], more=[("核准，回前台再問一次", ["NT$1,000", "客戶從來沒看到"])])
         await run(5, ["把「熊貓」歸入〈外送平台〉"], "回前台再問一次", ["foodpanda"])
         await run(6, ["王先生"], "看為什麼推、為什麼不推", ["推薦"])
         await run(7, ["可以換日圓嗎", "外匯 Agent"])
@@ -64,8 +75,8 @@ async def main():
         await run(12, ["分期試算改成生活化說法", "依客戶分組", "效果：新版較好"], "全面上線（送主管核准）", ["已全面上線", "所有客戶都換成新版"])
         await run(12, ["分期試算改成生活化說法", "依客戶分組"])  # 再跑一次：換另一版文案重新開始
         await run(13, ["要先做什麼", "目前沒有接模型", "先完成任務", "確認額度"], "看模型規劃的設定", ["模型規劃模式", "整題最多等"])
-        await run(4, ["影響評估"], "核准，回前台再問一次", ["DAWHO 卡"])  # 第 13 段把截止日復原了：再跑一次第 4 段要重新走變更單
-        await run(4, ["DAWHO 卡"])  # 再按一次不會壞：已經改過就直接問
+        await run(4, ["影響評估", "原本通過、改完不通過"], "退回，請陳專員改好再送", ["這次沒有題目退步"], more=[("核准，回前台再問一次", ["NT$1,000"])])  # 第 13 段把上限復原了：再跑一次第 4 段要重新走變更單
+        await run(4, ["NT$1,000", "之前示範時核准"])  # 再按一次不會壞：已經改過就直接問
         await b.close()
         assert not errs, errs
         print("示範腳本全部通過" + ("（手機）" if MOBILE else ""))

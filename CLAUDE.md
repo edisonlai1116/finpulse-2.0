@@ -75,7 +75,7 @@
 ```
 python -m unittest discover -s tests
 rm -f /tmp/fp_e2e.db* && rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault   # 舊資料庫的帳號密碼不會被 --reset 清掉，先刪檔；知識庫資料夾用副本：端對端測試核准的草稿會寫回資料夾，不要寫進版本庫
-FP_VAULT=/tmp/fp_vault rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault   # 測試會寫筆記到知識庫資料夾：一律指到副本，不要寫進 knowledge/（踩過兩次：CI 紅燈）
+FP_VAULT=/tmp/fp_vault rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault && rm -f /tmp/fp_e2e.db*   # 測試會寫筆記到知識庫資料夾：一律指到副本（踩過兩次：CI 紅燈）；--reset 不清帳號密碼，連跑第二次 e2e 會在切換帳號登入那段失敗，所以先刪資料庫
 FP_VAULT=/tmp/fp_vault FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動

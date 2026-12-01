@@ -308,6 +308,7 @@ function renderFront() {
   <div class="ph">
     <div class="hd">${staff ? '行員助理' : '永豐 App'}<span>示意</span>${staff ? '' : `<button class="bell" title="通知" data-fp="${ONK}" data-onclick="A.nudgeList()">🔔${unread.length ? `<i>${unread.length}</i>` : ''}</button>`}</div>
     ${!staff && unread.length && !S.pushHidden ? `<div class="push" id="push"><div class="pt2"><b>永豐 App</b><span>主動提醒・${esc(unread[0].event.name || '')}</span><button data-fp="${ONK}" data-onclick="S.pushHidden=1;renderFront()" title="關閉">✕</button></div><p>${esc(unread[0].text)}</p><button class="cta" data-fp="${ONK}" data-onclick="A.nudgeOpen(${unread[0].id})">${esc(unread[0].cta || '看看怎麼辦')}</button></div>` : ''}
+    ${p.cards.some(k => k.frozen) ? `<div class="frz">🔒 ${p.cards.filter(k => k.frozen).map(k => esc(k.name)).join('、')}已暫停交易，新的刷卡會被拒絕。${staff ? '' : '要恢復時跟我說「恢復這張卡」。'}</div>` : ''}
     ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}<span class="tag m">${esc(top.rule)}</span>${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}</div></div>`}
     <div class="aidisc">${esc(discText(staff))}</div>
     <div class="ms" id="ms">${msgs || `<div class="empty">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
@@ -650,7 +651,7 @@ const bars = (rows, label, val, fmt) => { const mx = Math.max(1, ...rows.map(val
 /* ===== 示範腳本的自動執行 ===== */
 const wait = ms => new Promise(r => setTimeout(r, ms));
 function demoBar(title, text, btn, fn, i, bad) { let b = $('demobar'); if (!b) { b = document.createElement('div'); b.id = 'demobar'; document.body.appendChild(b); }
-  demoBar.fn = fn; const more = i != null;
+  demoBar.fn = fn; demoBar.t = title; demoBar.i = i; const more = i != null;
   b.className = 'on' + (bad ? ' bad' : ''); b.innerHTML = `<div class="dbt"><b>示範 ${esc(title)}</b><span>${esc(text)}</span></div><div class="dbb">${btn ? `<button class="b g" data-fp="${ONK}" data-onclick="A.demoNext()">${esc(btn)}</button>` : ''}${more && i + 1 < DEMOS.length ? `<button class="b l" data-fp="${ONK}" data-onclick="A.demo(${i + 1})">下一段 ▶</button>` : ''}${more ? `<button class="b l" data-fp="${ONK}" data-onclick="A.guide()">腳本</button><button class="b l" data-fp="${ONK}" data-onclick="$('demobar').className=''">✕</button>` : ''}</div>`; }
 const say = t => { const s = document.querySelector('#demobar .dbt span'); if (s) s.textContent = t; };
 async function asUser(uid) { if (S.uid !== uid) { S.uid = uid; $('user').value = uid; S.boot = await api('GET', '/api/bootstrap'); topBar(); } }
@@ -665,13 +666,21 @@ const DEMOS = [
       return {btn: '到知識庫看要怎麼補', fn: async () => { await toPage('kb', 'u_pm'); await A.kbDiag('房貸利率現在多少'); }}; }},
   {t: '業務自己維護知識', d: '以陳專員進知識庫，用「試問」看這個問法會引用哪一段。', done: '「試問」顯示會引用哪篇筆記的哪一段。改筆記、按「寫一篇」或「匯入文件」都要送出覆核才生效。',
     run: async () => { say('切換身分：陳專員（信用卡部 PM）→ 知識庫'); await toPage('kb', 'u_pm'); $('kbq').value = '幣倍卡機場貴賓室可以用幾次'; say('試問：「幣倍卡機場貴賓室可以用幾次」'); await A.kbTry(); $('kbq').scrollIntoView({block: 'center'}); }},
-  {t: '後台一改，答案跟著變（含覆核）', d: '陳專員把幣倍卡加碼活動的截止日改成 12/5 → 黃經理看影響評估 → 核准 → 回前台再問東京。', done: '活動提前結束後，同一句話的答案換成另一張卡。示範完可在「覆核與版本 → 版本紀錄」復原。',
+  {t: '後台一改，答案跟著變（覆核擋下打錯的變更）', d: '陳專員要把幣倍卡加碼的每期上限調成 NT$1,000，卻不小心把截止日也打錯 → 黃經理看影響評估發現題庫退步 → 退回 → 陳專員改好再送 → 沒有退步才核准 → 回前台再問東京。', done: '第一次送的變更讓題庫 8 題退步，覆核者看得到、擋得下；改好再送後沒有退步才核准，前台答案跟著變。示範完可在「覆核與版本 → 版本紀錄」復原。',
     run: async () => { await asUser('u_pm'); await need('campaigns'); const k = byId('campaigns', 'K1'); const back = async () => { await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？'); };
-      if (k.end === '2026-12-05') { say('截止日已經是 12/5（之前示範過），直接回前台問'); await back(); return; }
-      say('陳專員：把「幣倍卡精選通路加碼」截止日改成 12/5，送出覆核'); await toPage('campaigns', 'u_pm'); const ch = await api('PUT', '/api/cfg/campaigns/K1', {body: Object.assign({}, k, {end: '2026-12-05'}), note: '示範：活動提前結束'}); await wait(900);
-      if (ch.status === '已生效') { await back(); return; }
-      say('切換身分：黃經理 → 覆核與版本 → 影響評估'); await toPage('review', 'u_mgr'); await A.impact(ch.id);
-      return {say: '黃經理核准前，先看這張變更單會讓題庫裡哪幾題的答案改變。看完按右邊的按鈕。', btn: '核准，回前台再問一次', fn: async () => { say('黃經理核准'); await api('POST', `/api/changes/${ch.id}/approve`, {}); $('drawer').classList.remove('on'); await wait(600); await back(); say('答案變了：活動結束後改推另一張卡。'); }}; }},
+      if (k.cap === 1000) { say('加碼上限已經是 NT$1,000（之前示範過），直接回前台問'); await back(); return {say: '答案裡的加碼每期上限是 NT$1,000（之前示範時核准的變更）。'}; }
+      const good = Object.assign({}, k, {cap: 1000}), typo = Object.assign({}, good, {end: '2026-12-01'});
+      say('陳專員：把「幣倍卡精選通路加碼」每期上限改成 NT$1,000，送出覆核（截止日 12/31 不小心打成 12/01）'); await toPage('campaigns', 'u_pm');
+      const bad = await api('PUT', '/api/cfg/campaigns/K1', {body: typo, note: '示範：加碼每期上限調為 NT$1,000'}); await wait(900);
+      if (bad.status === '已生效') throw new Error('活動變更沒有經過覆核，請檢查「覆核規則」');
+      say('切換身分：黃經理 → 覆核與版本 → 影響評估'); await toPage('review', 'u_mgr'); await A.impact(bad.id); const im = S.lastImpact;
+      return {say: `影響評估：${im.regressions} 題原本通過、改完不通過——截止日被打成 12/1，下週出國的客戶就用不到這個活動了。這種變更不該核准，按右邊的按鈕退回並寫原因。`, btn: '退回，請陳專員改好再送',
+        fn: async () => { say('黃經理退回，寫下原因'); await api('POST', `/api/changes/${bad.id}/reject`, {note: `截止日打成 12/01，下週出國就用不到活動（題庫 ${im.regressions} 題退步）；請只改上限`}); $('drawer').classList.remove('on'); await renderBack(); await wait(1400);
+          say('陳專員看到退回原因：截止日改回 12/31、只改上限，再送一次'); await toPage('review', 'u_pm'); await wait(1200);
+          const ok = await api('PUT', '/api/cfg/campaigns/K1', {body: good, note: '示範：加碼每期上限調為 NT$1,000（依退回意見修正截止日）'}); await wait(700);
+          say('切換身分：黃經理 → 再看一次影響評估'); await toPage('review', 'u_mgr'); await A.impact(ok.id); const im2 = S.lastImpact;
+          return {say: im2.regressions ? `還有 ${im2.regressions} 題退步，先不要核准。` : `這次沒有題目退步：${im2.changed.length} 題的答案只差在上限 NT$800 → NT$1,000。可以核准了。`, btn: im2.regressions ? null : '核准，回前台再問一次',
+            fn: async () => { say('黃經理核准'); await api('POST', `/api/changes/${ok.id}/approve`, {}); $('drawer').classList.remove('on'); await wait(600); await back(); return {say: '答案跟著變：幣倍卡加碼每期上限 NT$1,000。打錯的那一版被擋在覆核，客戶從來沒看到。'}; }}; }}; }},
   {t: '越用越準（平台自己學）', d: '林先生問三次「上個月熊貓花多少」→ AI 優化建議學一輪 → 再問一次。', done: '',
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); for (let n = 0; n < 3; n++) await askQ('上個月熊貓花多少', n < 2 ? 700 : 1800);
       say('切換身分：陳專員 → AI 優化建議 → 立即學習一次'); await toPage('learn', 'u_pm'); const o = await api('POST', '/api/learn/run', {}); await renderBack(); await wait(600);
@@ -729,9 +738,9 @@ const DEMOS = [
           await show(); const c2 = $('ro_' + it.doc.id); if (c2) c2.scrollIntoView({block: 'start'}); say('全面上線完成：所有客戶都看到新版；舊文案留在版本紀錄，可以復原。'); }}; }},
   {t: 'Agent 自己想步驟（模型規劃）', d: '林先生問「下個月去東京，用哪張卡、要先做什麼」。接上模型時，Agent 自己決定要查哪些資料、先後順序，每一步都寫下為什麼。', done: '執行軌跡多了一步「模型規劃」：模型查了哪些資料、為什麼要查。它只能用信用卡 Agent 被授權的查詢類工具；代客戶辦理仍要客戶按同意。回答要通過檢查（數字、卡片、活動都要是查到的）才採用，旁邊可以展開「規則模式原本會這樣回答」對照。',
     run: async () => { await asUser('u_pm'); await need('campaigns'); const k1 = byId('campaigns', 'K1');
-      if (k1 && k1.end === '2026-12-05') { // 第 4 段把活動截止日改成 12/5：照規矩用變更單復原，畫面上的推薦與回答才不會互相矛盾
-        const vs = (await api('GET', '/api/versions/campaigns/K1')).versions.filter(v => v.body && v.body.end !== '2026-12-05'), v = vs.sort((a, b) => b.version - a.version)[0];
-        if (v) { say('先把第 4 段改過的活動截止日復原（送變更單 → 黃經理核准）'); const ch = await api('POST', '/api/rollback', {coll: 'campaigns', id: 'K1', version: v.version});
+      if (k1 && k1.cap === 1000) { // 第 4 段把加碼上限改成 NT$1,000（示範用）：照規矩用變更單復原成官網公告的數字
+        const vs = (await api('GET', '/api/versions/campaigns/K1')).versions.filter(v => v.body && v.body.cap !== 1000 && v.body.end === '2026-12-31'), v = vs.sort((a, b) => b.version - a.version)[0];
+        if (v) { say('先把第 4 段改過的加碼上限復原（送變更單 → 黃經理核准）'); const ch = await api('POST', '/api/rollback', {coll: 'campaigns', id: 'K1', version: v.version});
           if (ch.status !== '已生效') { await asUser('u_mgr'); await api('POST', `/api/changes/${ch.id}/approve`, {}); } await wait(800); } }
       say('切換到客戶：林先生'); await toFront('C001'); await askQ('下個月去東京，用哪張卡比較好、要先做什麼？', 1800);
       const last = [...S.msgs].reverse().find(m => m.a), P = last && last.a.trace && last.a.trace.planner;
@@ -1739,7 +1748,7 @@ const A = {
   // 客戶 360 的示範開關。原本也叫 demo，被後面示範腳本的 demo(i) 蓋掉而失效，所以改名
   async custSet(id, body) { await guard(async () => { await api('POST', '/api/demo/customer/' + id, body); S.boot = await api('GET', '/api/bootstrap'); toast('已更新示意客戶資料'); await renderBack(); }); },
   async decide(id, act) { await guard(async () => { const c = await api('POST', `/api/changes/${id}/${act}`, {}); toast(act === 'approve' ? '✓ 已核准並生效：' + c.title : '已退回：' + c.title, act === 'approve' ? '' : 'w'); $('drawer').classList.remove('on'); S.boot = await api('GET', '/api/bootstrap'); await renderBack(); }); },
-  async impact(id) { await guard(async () => { drawer(closeBtn('影響評估') + '<div class="mut">正在把這張變更單套在設定副本上，重跑評測題庫…</div>'); const r = await api('GET', `/api/changes/${id}/impact`);
+  async impact(id) { await guard(async () => { drawer(closeBtn('影響評估') + '<div class="mut">正在把這張變更單套在設定副本上，重跑評測題庫…</div>'); const r = await api('GET', `/api/changes/${id}/impact`); S.lastImpact = r;
     drawer(closeBtn('影響評估｜變更單 #' + id) + `<div class="grid" style="grid-template-columns:1fr 1fr 1fr"><div class="card kpi"><b>${r.before_passed}／${r.total}</b><span>變更前通過</span></div><div class="card kpi"><b>${r.after_passed}／${r.total}</b><span>變更後通過</span></div><div class="card kpi"><b style="color:${r.regressions ? 'var(--bad)' : 'var(--ok)'}">${r.regressions}</b><span>原本通過、變更後不通過</span></div></div>
       ${r.gate && !r.gate.ok ? `<div class="note r">變更後的通過率 ${Math.round(r.gate.rate * 100)}% 低於發布門檻 ${Math.round(r.gate.min * 100)}%。建議先退回修正，或確認題庫的預期答案是否需要更新。</div>` : ''}${(r.risk_levels || []).map(x => `<div class="note ${x.up ? 'r' : 'b'}" id="lvchg">風險分級：<b>${esc(x.agent)}</b> ${esc(x.before)} → <b>${esc(x.after)}</b>${x.dims.length ? '（' + esc(x.dims.join('、')) + '）' : ''}。${x.up ? '等級升高，請確認覆核、監控與停用機制是否足夠。' : ''}</div>`).join('')}<div class="note ${r.changed.length ? '' : 'b'}">${r.changed.length ? `有 ${r.changed.length} 題的答案會改變。請確認這是預期的結果；若是，核准後記得更新題庫的預期答案。` : '題庫裡沒有題目的答案受影響。'}</div>
       ${r.changed.map(c => `<div class="g"><b>${esc(c.question)}　${c.before_ok ? '<span class="tag ok">前：通過</span>' : '<span class="tag bad">前：未通過</span>'} → ${c.after_ok ? '<span class="tag ok">後：通過</span>' : '<span class="tag bad">後：未通過</span>'}</b><div class="mut sm">變更前</div><div class="diff">${esc(c.before)}</div><div class="mut sm">變更後</div><div class="diff" style="background:var(--goldbg)">${esc(c.after)}</div>${c.why ? `<div class="sm" style="color:var(--bad)">${esc(c.why)}</div>` : ''}</div>`).join('')}
@@ -1771,7 +1780,7 @@ const A = {
     try { const next = await s.run(i); demoBar(`${i + 1}　${s.t}`, (next && next.say) || s.done, next && next.btn, next && next.fn, i); }
     catch (e) { demoBar(`${i + 1}　${s.t}`, '這一段沒有跑完：' + e.message, null, null, i, true); }
     S.demoing = false; },
-  async demoNext() { const fn = demoBar.fn; if (!fn || S.demoing) return; S.demoing = true; demoBar.fn = null; const b = document.querySelector('#demobar .dbb .b.g'); if (b) b.remove(); try { await fn(); } catch (e) { say('沒有完成：' + e.message); } S.demoing = false; },
+  async demoNext() { const fn = demoBar.fn; if (!fn || S.demoing) return; S.demoing = true; demoBar.fn = null; const b = document.querySelector('#demobar .dbb .b.g'); if (b) b.remove(); try { const next = await fn(); if (next && (next.btn || next.say)) demoBar(demoBar.t, next.say || '', next.btn, next.fn, demoBar.i); } catch (e) { say('沒有完成：' + e.message); } S.demoing = false; },
 };
 (async function start() {
   try {
