@@ -211,6 +211,39 @@ class ProactiveApiTest(unittest.TestCase):
         c = dict(server.STORE.snapshot()["mock_customers"]["C001"], frozen=[])
         server.STORE.put("mock_customers", "C001", c, "測試", note="還原")
 
+    def test_lost_card_follow_up_and_typed_yes(self):
+        """獨立審查第三輪：持兩張卡說「卡片掉了」後只回卡名、「兩張都掉了」要接得上；打字「好」帶出確認卡，但仍要按同意才辦。"""
+        snap = lambda: server.STORE.snapshot()["mock_customers"]["C001"].get("frozen") or []  # noqa: E731
+        txt = lambda t: " ".join(b["text"] for b in t["reply"]["blocks"])  # noqa: E731
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "卡片掉了", "channel": "cust"})
+        sid = t["session_id"]
+        self.assertIn("哪一張", txt(t))
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "兩張都掉了", "channel": "cust", "session_id": sid})
+        self.assertIn("先暫停全部卡片", t["reply"]["actions"])
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "好，先暫停", "channel": "cust", "session_id": sid})
+        self.assertEqual(t["reply"].get("open_act"), "先暫停全部卡片")
+        self.assertIn("請確認", txt(t))
+        self.assertEqual(snap(), [])  # 打字「好」不會直接執行
+        p = self.call("POST", "/api/act", {"customer": "C001", "action": "先暫停全部卡片", "conv_id": t["conv_id"]})[1]
+        self.assertIn("幣倍卡", p["confirm"])
+        self.assertIn("DAWHO", p["confirm"])
+        code, r = self.call("POST", "/api/act", {"customer": "C001", "action": "先暫停全部卡片", "conv_id": t["conv_id"], "confirm": True, "token": p["token"]})
+        self.assertEqual(code, 200)
+        self.assertEqual(sorted(snap()), ["A", "B"])
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "兩張都找到了，幫我恢復", "channel": "cust"})
+        self.assertIn("恢復全部卡片", t["reply"]["actions"])
+        p = self.call("POST", "/api/act", {"customer": "C001", "action": "恢復全部卡片", "conv_id": t["conv_id"]})[1]
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "恢復全部卡片", "conv_id": t["conv_id"], "confirm": True, "token": p["token"]})[0], 200)
+        self.assertEqual(snap(), [])
+        # 只回卡名接得上；回「等一下」不算同意；客戶沒回答哪一張就不再等
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "卡片掉了", "channel": "cust"})
+        sid = t["session_id"]
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "DAWHO 那張", "channel": "cust", "session_id": sid})
+        self.assertEqual((t["reply"]["actions"][0], t["reply"].get("action_card")), ("先暫停這張卡", "A"))
+        code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "等一下再說", "channel": "cust", "session_id": sid})
+        self.assertFalse(t["reply"].get("open_act"))
+        self.assertEqual(snap(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

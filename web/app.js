@@ -265,6 +265,7 @@ async function send(t) {
   if (failed) S.msgs.pop();  // 沒送成功（例如送太快被限流）：問題放回輸入框，不留一個沒有回覆的泡泡
   S.busy = false; renderFront();
   if (failed && $('q')) $('q').value = t;
+  else if (last && last.a && last.a.reply.open_act) await A.actAsk(last.a.conv_id, last.a.reply.open_act);  // 客戶打字回「好」：直接帶出確認卡，仍要按「同意」才辦
 }
 function blocksHtml(blocks) {
   return blocks.map(b => `<p class="${b.kind === 'note' ? 'nt' : b.kind === 'followup' ? 'fq' : ''}">${rich(b.text)}</p>`).join('');
@@ -658,7 +659,7 @@ const say = t => { const s = document.querySelector('#demobar .dbt span'); if (s
 async function asUser(uid) { if (S.uid !== uid) { S.uid = uid; $('user').value = uid; S.boot = await api('GET', '/api/bootstrap'); topBar(); } }
 async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.chan = 'cust'; S.sid = null; S.msgs = []; S.trace = null; S.view = 'front'; await render(); await wait(500); }
 async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
-async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); if (S.msgs.length && !S.msgs[S.msgs.length - 1].a) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
+async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); const l = S.msgs[S.msgs.length - 1]; if (l && !l.a && !l.c) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
 const DEMOS = [
   {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '右邊執行軌跡是第二句「大概 5 萬」：客戶沒重講東京與額度，平台接著上一題比對幣倍卡可用額度、算出還差多少，再建議調額或改刷另一張。往上捲是第一句：它先聽懂「東京＝日本」「划算＝回饋」，查了這位客戶的卡與活動才回答。',
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 600); say('看右邊執行軌跡：先聽懂「東京＝日本」「划算＝回饋」，再查林先生的卡、活動與額度'); await wait(2600); await askQ('大概 5 萬'); }},
@@ -700,13 +701,16 @@ const DEMOS = [
       await ask(); }},
   {t: '接模型', d: '打開模型連線：看目前用哪個模型，可填公司 LiteLLM 的網址與金鑰。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。接上模型後，執行軌跡第 7 步會顯示模型實際改寫了什麼；沒接時標「未使用模型」，用量是 0。',
     run: async () => { await toFront('C002'); await askQ('這期卡費多少？', 1200); await A.llmQuick(); }},
-  {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡（王先生按同意才執行）→ 轉真人。再看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄、之後可恢復），再轉真人，這則對話也進入回覆審核清單。這段對話也不再推銷，App 上方的「為您推薦」收起來了。',
+  {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡 → 王先生打字回「好」，助理帶出確認內容（按同意才執行）→ 轉真人。再看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄、之後可恢復），再轉真人，這則對話也進入回覆審核清單。這段對話也不再推銷，App 上方的「為您推薦」收起來了。',
     run: async () => { say('切換到客戶：王先生'); await toFront('C003'); const lastA = () => [...S.msgs].reverse().find(m => m.a), agree = async (act) => {
         const l = lastA(); if (!l || !l.a.reply.actions.includes(act)) return false; await A.actAsk(l.a.conv_id, act); await wait(1500);
         const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { say('王先生按「同意，幫我辦」才會執行'); await A.actDo(i, true); await wait(1200); } return true; };
       if ((S.prof.cards || []).some(k => k.frozen)) { say('王先生的卡在上次示範暫停了，先請他恢復（一樣要按同意）'); await askQ('卡片找到了，恢復這張卡', 900); await agree('恢復這張卡'); }
       await askQ('這筆不是我刷的', 1800);
-      if (await agree('先暫停這張卡')) say('卡片已暫停（左邊持卡顯示「已暫停交易」），接著按「轉接專員」由真人處理這筆交易');
+      say('王先生直接打字回「好，先幫我暫停」：助理帶出確認內容，一樣要按「同意」才執行'); await askQ('好，先幫我暫停', 1500);
+      const ci = S.msgs.length - 1, typed = S.msgs[ci] && S.msgs[ci].c && S.msgs[ci].c.state === 'ask';
+      if (typed) { say('王先生按「同意，幫我辦」才會執行'); await A.actDo(ci, true); await wait(1200); }
+      if (typed || await agree('先暫停這張卡')) say('卡片已暫停（左邊持卡顯示「已暫停交易」），接著按「轉接專員」由真人處理這筆交易');
       return {btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }},
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
@@ -1416,7 +1420,7 @@ const P = {
   async comply() {
     const d = await api('GET', '/api/compliance'), tab = S.tab.cmp || 'ai', cls = {'已具備': 'ok', '部分具備': 'g', '導入時補齊': 'bad', '機構層級': 'n'};
     const kpis = `<div class="grid" style="grid-template-columns:repeat(4,1fr)">${Object.entries(d.tally).map(([k, v]) => `<div class="card kpi"><b>${v}</b><span><span class="tag ${cls[k]}">${esc(k)}</span></span><i>${esc(d.status_note[k])}</i></div>`).join('')}</div>`;
-    const seg = `<div class="seg2" style="max-width:820px;margin-bottom:10px">${[['ai', 'AI 指引六大原則'], ['agent', '代理 AI 諮詢文件'], ['law', 'AI 基本法・公會規範'], ['card', '應用場景登錄卡']].map(([k, v]) => `<button class="${tab === k ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.tabs('cmp','${k}')">${v}</button>`).join('')}</div>`;
+    const seg = `<div class="seg2" style="max-width:820px;margin-bottom:10px">${[['ai', 'AI 指引六大原則'], ['agent', '代理 AI 諮詢文件'], ['law', 'AI 基本法・公會規範'], ['sec', '資安強化措施'], ['card', '應用場景登錄卡']].map(([k, v]) => `<button class="${tab === k ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.tabs('cmp','${k}')">${v}</button>`).join('')}</div>`;
     let body;
     if (tab === 'card') {
       const lv = d.levels, bar = x => `<div class="cmpd"><span>${esc(x.name)}</span><div class="cmpb">${[1, 2, 3, 4].map(i => `<i class="${i <= x.level ? 'on' : ''}"></i>`).join('')}</div><em>第 ${x.level} 級｜${esc(x.why)}</em></div>`;

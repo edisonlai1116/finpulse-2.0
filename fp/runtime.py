@@ -136,7 +136,7 @@ def _run_skill(ctx, agent, skill, env, funcs, out):
                 if gtxt and gtxt not in out["guards"]:
                     out["guards"].append(gtxt)
             if item.get("await"):
-                ctx.session["await"] = {"skill": skill["id"], "slot": item["await"]}
+                ctx.session["await"] = {"skill": skill["id"], "slot": item["await"], "mode": getattr(ctx, "card_mode", "")}
 
 
 SMALLTALK = [  # 可在 設定 › host › smalltalk 覆蓋；順序＝判斷優先序
@@ -221,18 +221,27 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     # 2 語意層
     ts = time.perf_counter()
     # 多輪承接：上一題是知識問答、這一題只說半句（「那年費呢」「DAWAY卡呢」）時，把省略的對象或主題補回來再理解
+    cc = session.get("card_ctx")
+    if cc:  # 剛講過的卡只承接接下來兩句，之後再講「卡片掉了」要重新問是哪一張
+        cc["age"] = cc.get("age", 0) + 1
+        if cc["age"] > 2:
+            session.pop("card_ctx", None)
     prev_kb = session.get("kb_ctx")
     if prev_kb:
         prev_kb["age"] = prev_kb.get("age", 0) + 1
-    courtesy = None if blk or fr else smalltalk(cfg, safe_text)
-    human = None if blk or fr else wants_human(cfg, safe_text)
+    # 上一則提出了代辦（暫停卡片、改電子帳單…），客戶打字回「好，先暫停」「對」：當成要辦，直接帶出確認畫面（仍要按「同意」才執行）
+    pend = session.pop("pending_act", None)
+    yes = pend if pend and not (blk or fr) and not wants_human(cfg, safe_text) and tools.says_yes(
+        safe_text, pend.get("tool", ""), other_card=tools.named_or_all(cfg, bank, cid, safe_text) not in (None, pend.get("card"))) else None
+    courtesy = None if blk or fr or yes else smalltalk(cfg, safe_text)
+    human = None if blk or fr or yes else wants_human(cfg, safe_text)
     if human:
         courtesy, handoff = human, True
         session["quiet"] = session.get("quiet") or "轉真人"
         out["guards"].append("客戶要求真人服務 → 轉接，不由 Agent 回答")
-    q_text, carried = (safe_text, "") if session.get("await") or blk or fr or courtesy else knowledge.contextualize(cfg, safe_text, prev_kb, channel)
+    q_text, carried = (safe_text, "") if session.get("await") or blk or fr or courtesy or yes else knowledge.contextualize(cfg, safe_text, prev_kb, channel)
     fixed = []
-    if not (blk or fr or courtesy):
+    if not (blk or fr or courtesy or yes):
         q_text, fixed = semantic.correct(cfg, q_text)  # 錯字容錯：「幣陪卡的貴兵室」→「幣倍卡的貴賓室」（只改名詞、只差一個字、候選唯一）
     U = semantic.understand(cfg, q_text)
     ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
@@ -256,12 +265,25 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     elif courtesy:
         out["blocks"].append({"kind": "p", "text": courtesy, "agent": "Host", "skill": ""})
         plan = {"plan": [], "unavailable": [], "resumed": None, "agents_online": []}
+    elif yes:
+        sk = cfg["skills"].get(yes.get("skill")) or {}
+        skills_run, agents_run, risk = ([sk["id"]] if sk else []), ([yes["agent"]] if yes.get("agent") else []), sk.get("risk", "低")
+        what = yes["action"] + (f"（{yes['label']}）" if yes.get("label") else "")
+        out["blocks"].append({"kind": "p", "text": f"好的，請確認下方要辦理的內容：{what}。按「同意，幫我辦」才會送出；不想辦理可以按「先不要」。",
+                              "agent": yes.get("agent") or "Host", "skill": sk.get("name", "")})
+        out["actions"] = [yes["action"], "轉接專員"] if sk.get("risk") == "高" else [yes["action"]]
+        ctx.action_card = yes.get("card")
+        out["guards"].append(f"客戶回「{safe_text[:12]}」→ 承接上一則提出的「{yes['action']}」，顯示確認內容（按同意才辦理）")
+        plan = {"plan": [], "unavailable": [], "resumed": {"skill": yes.get("skill"), "slot": "yes"}, "agents_online": [], "confirm": yes["action"]}
     else:
         # 3 路由
         ts = time.perf_counter()
         # 語意向量檢索只在「有對話模型可以複核」的即時對話啟用：只靠向量找到的段落一定要模型確認過才用
         live_p = llm.CONN.resolve() if polish else None
         ctx.vec = vectors.lookup(store, cfg, q_text, channel) if live_p and live_p.source != "free" else None
+        aw = session.get("await")
+        if aw and aw.get("slot") == "card":  # 上一題問「是哪一張？」：這一句點名的卡（或「兩張都」）就是答案
+            U["card"] = tools.named_or_all(cfg, bank, cid, q_text)
         plan = route(cfg, U, channel, session, q_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)], vec=ctx.vec)
         skills_run = [s["id"] for _, s in plan["plan"]]
         ctx.kb_only = skills_run == ["kb"] and not plan.get("triggered")  # 語意檢索只用在純知識問答
@@ -270,6 +292,9 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
         span("host.route", "router", ts, agents=agents_run, skills=skills_run)
         if plan["resumed"]:
             session.pop("await", None)
+        elif aw and aw.get("slot") == "card":  # 客戶沒回答是哪一張、改問別的事：不再等
+            session.pop("await", None)
+        ctx.resumed = plan["resumed"]
 
         # 4 執行情境
         funcs = {}
@@ -440,7 +465,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     idx = [i for i, b in enumerate(out["blocks"]) if b["kind"] in ("p", "followup") and i != kb_i and "\n" not in b["text"] and b["skill"] not in approved]
     if planned and (planned.get("answer") or planned.get("error") or p_plan.source == "free"):  # 模型規劃的回答已經是模型寫的；模型剛失敗就不再等它；免費額度少，規劃過就不再潤飾
         idx, kb_i = [], None
-    if polish and (idx or kb_i is not None) and not blocked and not handoff and risk != "高":
+    if polish and (idx or kb_i is not None) and not blocked and not handoff and risk != "高" and not yes:
         p = llm.CONN.resolve()
         if p:
             temp, banned = cfg["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg)
@@ -533,7 +558,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             trace["retrieval"].update(path=kb.get("path", ""), facts=[p_["text"] for p_ in kb["passages"]])
     kb_gap = locals().get("kb_gap")
     ok = (bool(skills_run) or bool(courtesy) or pii_only) and not unknown and not blocked and not bad and kb_gap is None
-    trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for _, s in plan["plan"]],
+    trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for s in ([s for _, s in plan["plan"]] or [cfg["skills"][k] for k in skills_run if k in cfg["skills"]])],
+                        "confirm": plan.get("confirm", ""),
                         "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", ""), "courtesy": bool(courtesy), "human": bool(human)},
                  accesses=ctx.accesses, calcs=out["calcs"], guards=out["guards"], usage=usage, unknown=unknown)
     trace["reco"]["picked"] = proactive and {"offer": proactive["offer"], "rule": proactive["rule"], "why": proactive["why"]}
@@ -565,8 +591,20 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     made_by = "model" if ((planned and planned.get("answer")) or (called and not (live or {}).get("planned") and (live or {}).get("accepted", 0) > 0)) else "rules"
     reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight,
              "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses)), "made_by": made_by, "quiet": bool(session.get("quiet"))}
-    if ctx.action_card and any(a in actions for a in ("先暫停這張卡", "恢復這張卡")):
+    cat = (cfg["settings"].get("actions") or {}).get("items", {})
+    card_acts = [a for a in actions if (cat.get(a) or {}).get("tool") in ("freeze_card", "unfreeze_card")]
+    if ctx.action_card and card_acts:
         reply["action_card"] = ctx.action_card  # 代辦時照這張卡辦（確認文字與執行都讀這裡，不再自己猜）
+    if yes:
+        reply["open_act"] = yes["action"]  # 畫面直接打開確認卡（客戶仍要按「同意」）
+    offer = next((a for a in actions if a in cat), None)
+    if offer and not yes and not blocked:  # 記住這一則提出的代辦：下一句回「好」就帶出確認
+        owner_of = next(((a, s) for a, s in plan["plan"] if any(offer in str(i.get("action", "")) for i in s.get("reply", []))), None)
+        tool_of = (cat.get(offer) or {}).get("tool", "")
+        card = ctx.action_card if tool_of in ("freeze_card", "unfreeze_card") else None
+        session["pending_act"] = {"action": offer, "tool": tool_of, "card": card, "label": tools.act_label(cfg, bank, cid, tool_of, card),
+                                  "skill": owner_of[1]["id"] if owner_of else (skills_run[0] if skills_run else ""),
+                                  "agent": owner_of[0]["name"] if owner_of else (agents_run[0] if agents_run else "")}
     conv_id = None
     total_ms = round((time.perf_counter() - t0) * 1000, 1)
     if log:

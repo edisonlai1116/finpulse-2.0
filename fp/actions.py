@@ -41,12 +41,18 @@ def _target(store, cfg, cid, conv_id):
         card = json.loads(row[0]["reply"] or "{}").get("action_card") if row else None
     except ValueError:
         card = None
+    if card == "*" and len(held) > 1:  # 「兩張都掉了」：這則回覆提出的是全部卡片
+        return "*"
     return card if card in held else bank.target_card(cid)
 
 
 def _card(cfg, cid, tool="", card=None):
     bank = MockBank(cfg)
     if tool in CARD_TOOLS:
+        if card == "*":
+            held = [k["id"] for k in bank.customer(cid)["cards"]]
+            ids = [k for k in held if k in bank.frozen(cid)] if tool == "unfreeze_card" else held
+            return "全部卡片（" + "、".join(expr.fmt_card(k) for k in (ids or held)) + "）"
         return expr.fmt_card(card or bank.target_card(cid))
     return expr.fmt_card(bank.customer(cid).get("bill", {}).get("card", ""))
 
@@ -148,7 +154,17 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
         after["ebill"] = True
     elif a["tool"] in CARD_TOOLS:
         card, frozen = _target(store, cfg, cid, asked["conv_id"]), list(c.get("frozen") or [])
-        if a["tool"] == "freeze_card":
+        held = [k["id"] for k in c.get("cards", [])]
+        if card == "*":  # 全部卡片：暫停還沒暫停的、恢復暫停中的
+            if a["tool"] == "freeze_card":
+                if set(held) <= set(frozen):
+                    raise ActionError("這些卡都已經暫停了")
+                after["frozen"] = frozen + [k for k in held if k not in frozen]
+            else:
+                if not frozen:
+                    raise ActionError("目前沒有暫停中的卡")
+                after["frozen"] = []
+        elif a["tool"] == "freeze_card":
             if card in frozen:
                 raise ActionError("這張卡已經暫停了")
             after["frozen"] = frozen + [card]
