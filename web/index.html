@@ -11,14 +11,14 @@
 <div id="app">
   <div class="top">
     <div class="lg">Fin<em>Pulse</em><span> Agent Platform</span><small class="ver" id="ver" title="系統版本"></small></div><span class="env">PoC・只使用模擬資料</span>
-    <div class="tabs"><button id="tabF" onclick="A.view('front')">對話體驗</button><button id="tabB" onclick="A.view('back')">管理平台</button></div>
+    <div class="tabs"><button id="tabF" data-onclick="A.view('front')">對話體驗</button><button id="tabB" data-onclick="A.view('back')">管理平台</button></div>
     <div class="sp"></div>
-    <label id="userLb">登入身分</label><select id="user" onchange="A.user(this.value)" title="示範模式：可自由切換身分"></select>
+    <label id="userLb">登入身分</label><select id="user" data-onchange="A.user(this.value)" title="示範模式：可自由切換身分"></select>
     <span id="whoName" style="display:none"></span>
-    <button class="tbtn" id="btnPw" style="display:none" onclick="A.pwDialog()">變更密碼</button>
-    <button class="tbtn" id="btnOut" style="display:none" onclick="A.logout()">登出</button>
-    <button class="tbtn" id="llmchip" onclick="A.llmQuick()" title="設定模型端點與金鑰">模型</button>
-    <button class="tbtn g" onclick="A.guide()">示範腳本</button>
+    <button class="tbtn" id="btnPw" style="display:none" data-onclick="A.pwDialog()">變更密碼</button>
+    <button class="tbtn" id="btnOut" style="display:none" data-onclick="A.logout()">登出</button>
+    <button class="tbtn" id="llmchip" data-onclick="A.llmQuick()" title="設定模型端點與金鑰">模型</button>
+    <button class="tbtn g" data-onclick="A.guide()">示範腳本</button>
   </div>
   <div id="front" class="view"></div>
   <div id="back" class="view"><div class="nav" id="nav"></div><div class="main" id="main"></div></div>

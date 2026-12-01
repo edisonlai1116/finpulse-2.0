@@ -485,7 +485,7 @@ def accounts_list(req):
     cfg = STORE.snapshot()
     can = req.user.get("admin") or req.user.get("readonly") or bool(req.user.get("approve"))
     return {"mode": req.auth_mode, "modes": accounts.MODES, "pinned": bool(accounts.pinned()), "on_server": on_server(req), "mode_req": _mode_req(), "policy": accounts.policy(cfg), "labels": accounts.LABELS,
-            "limits": accounts.LIMITS, "sso": {"header": os.environ.get("FP_SSO_HEADER", "X-Forwarded-User"), "proxies": os.environ.get("FP_SSO_PROXIES", "127.0.0.1,::1")},
+            "limits": accounts.LIMITS, "sso": {"header": os.environ.get("FP_SSO_HEADER", "X-Forwarded-User"), "proxies": os.environ.get("FP_SSO_PROXIES", "127.0.0.1,::1"), "domains": os.environ.get("FP_SSO_DOMAINS", "")},
             "audit_signed": bool(os.environ.get("FP_AUDIT_KEY")),
             "items": accounts.status(STORE, cfg) if can else [a for a in accounts.status(STORE, cfg) if a["id"] == req.user["id"]]}
 
@@ -1414,6 +1414,22 @@ def json_depth_ok(raw, limit=JSON_MAX_DEPTH):
     return True
 
 
+
+_SSO_SEEN = {}
+
+
+def _sso_denied(val, why):
+    """單一登入被拒寫稽核（同一個標頭值 10 分鐘內只記一次，避免每個請求都洗稽核）。"""
+    t = time.time()
+    key = (val or "")[:256]
+    if t - _SSO_SEEN.get(key, 0) < 600:
+        return
+    if len(_SSO_SEEN) > 5000:
+        _SSO_SEEN.clear()
+    _SSO_SEEN[key] = t
+    STORE.audit("system", "單一登入被拒", key[:80], why)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "FinPulse/0.1"
     # 連線逾時：宣告了內容長度卻不送完、送一半就停的連線，逾時就關掉，不會一直占住處理緒（審查 R7）
@@ -1490,8 +1506,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        # 只載入本站的程式與樣式、不准被別的網站內嵌；畫面的按鈕事件寫在標籤上，所以 script 仍需允許 inline（弱點掃描會列為待改善）
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        # 只載入本站的程式與樣式、不准被別的網站內嵌。程式不允許內嵌（審查 R10）：畫面按鈕走 app.js 的事件委派，
+        # 設定裡就算藏了 <img onerror=…> 也不會執行；唯一例外是登入頁那一段固定程式，以雜湊列入白名單。
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' " + auth.LOGIN_SCRIPT_HASH + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
                          "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if self.headers.get("X-Forwarded-Proto", "") == "https":
@@ -1550,9 +1567,11 @@ class Handler(BaseHTTPRequestHandler):
             if s:
                 self.user, self.must_change = governance.user_of(STORE, s["uid"], strict=True), s["must_change"]
         else:
-            uid = accounts.sso_user(cfg, self.headers, self.client_address[0])
+            uid, why = accounts.sso_check(cfg, self.headers, self.client_address[0])
             if uid:
                 self.user = governance.user_of(STORE, uid, strict=True)
+            elif why:
+                _sso_denied(self.headers.get(os.environ.get("FP_SSO_HEADER", "X-Forwarded-User"), ""), why)
 
     def _same_site(self):
         """擋跨站請求：瀏覽器帶來的 Origin 必須是本站；正式登入時另外要求只有本站程式會加的標頭。"""

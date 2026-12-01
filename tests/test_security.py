@@ -91,9 +91,29 @@ class AccountsTest(unittest.TestCase):
 
     def test_sso_header_only_from_trusted_proxy(self):
         h = {"X-Forwarded-User": "BANK\\u_risk"}
+        os.environ["FP_SSO_DOMAINS"] = "bank"
+        self.addCleanup(os.environ.pop, "FP_SSO_DOMAINS", None)
         self.assertEqual(accounts.sso_user(self.cfg, h, "127.0.0.1"), "u_risk")
         self.assertIsNone(accounts.sso_user(self.cfg, h, "10.9.9.9"))  # 不是從代理來的，標頭不算數
         self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "stranger"}, "127.0.0.1"))
+
+    def test_sso_domain_must_match(self):
+        """審查 R16：u_admin@evil.example 不能以系統管理員登入；帶網域的寫法要在允許清單內。"""
+        os.environ.pop("FP_SSO_DOMAINS", None)
+        self.assertEqual(accounts.sso_user(self.cfg, {"X-Forwarded-User": "u_risk"}, "127.0.0.1"), "u_risk")
+        uid, why = accounts.sso_check(self.cfg, {"X-Forwarded-User": "u_admin@evil.example"}, "127.0.0.1")
+        self.assertIsNone(uid)
+        self.assertIn("evil.example", why)
+        self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "BANK\\u_admin"}, "127.0.0.1"))  # 沒設允許網域時帶網域一律拒絕
+        os.environ["FP_SSO_DOMAINS"] = "bank,sinopac.com"
+        try:
+            self.assertEqual(accounts.sso_user(self.cfg, {"X-Forwarded-User": "BANK\\u_admin"}, "127.0.0.1"), "u_admin")
+            self.assertEqual(accounts.sso_user(self.cfg, {"X-Forwarded-User": "U_Admin@SinoPac.com"}, "127.0.0.1"), "u_admin")
+            self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "u_admin@evil.example"}, "127.0.0.1"))
+            self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "u_admin@sinopac.com.evil.example"}, "127.0.0.1"))
+            self.assertIsNone(accounts.sso_user(self.cfg, {"X-Forwarded-User": "u_admin\r\nX: y"}, "127.0.0.1"))
+        finally:
+            os.environ.pop("FP_SSO_DOMAINS", None)
 
     def test_account_changes_go_through_review(self):
         admin, risk, pm = (governance.user_of(self.s, u) for u in ("u_admin", "u_risk", "u_pm"))
@@ -289,6 +309,9 @@ class LoginApiTest(unittest.TestCase):
         code, boot, hdr = self.call(a, "GET", "/api/bootstrap", user="u_admin")
         self.assertEqual((code, boot["auth"]["mode"], boot["user"]["admin"]), (200, "demo", True))
         self.assertIn("frame-ancestors 'none'", hdr["Content-Security-Policy"])
+        script_src = hdr["Content-Security-Policy"].split("script-src")[1].split(";")[0]
+        self.assertNotIn("unsafe-inline", script_src)  # 審查 R10：程式不允許內嵌
+        self.assertNotIn("unsafe-eval", script_src)
         self.assertEqual(self.call(a, "POST", "/api/simulate", {"n": 1}, Origin="https://evil.example")[0], 403)
         self.assertEqual(self.call(a, "POST", "/api/security/mode", {"mode": "accounts", "password": GOOD}, user="u_pm")[0], 403)
         self.assertEqual(self.call(a, "POST", "/api/security/mode", {"mode": "accounts", "password": "weak"}, user="u_admin")[0], 422)
@@ -671,3 +694,60 @@ class ApiGatewayTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoInlineScriptTest(unittest.TestCase):
+    """審查 R10：畫面不能有內嵌事件（onclick= 等），否則內容安全政策拿不掉 unsafe-inline。"""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def _read(self, *p):
+        with open(os.path.join(self.ROOT, *p), encoding="utf-8") as f:
+            return f.read()
+
+    def test_no_inline_handlers(self):
+        import re
+        for name in ("app.js", "index.html"):
+            src = self._read("web", name)
+            hits = re.findall(r"(?<![\w.\-])on[a-z]+=\"", src)
+            self.assertEqual(hits, [], name)
+            self.assertNotIn("javascript:", src, name)
+            self.assertNotIn("eval(", src.replace("// eval(", ""), name)
+
+    def test_esc_escapes_single_quote(self):
+        line = next(l for l in self._read("web", "app.js").split("\n") if l.startswith("const esc ="))
+        self.assertIn("&#39;", line)
+
+    def test_login_page_script_is_whitelisted(self):
+        from fp import auth
+        import base64
+        import hashlib
+        import re
+        body = re.search(r"<script>(.*?)</script>", auth.LOGIN_PAGE, re.S).group(1)
+        h = "'sha256-" + base64.b64encode(hashlib.sha256(body.encode()).digest()).decode() + "'"
+        self.assertEqual(h, auth.LOGIN_SCRIPT_HASH)
+        self.assertNotIn("onsubmit", auth.LOGIN_PAGE)
+
+    def test_every_handler_parses(self):
+        """用 Node 把每個 data-on… 的寫法交給 app.js 的受限直譯器解析一遍（沒有 Node 就略過）。"""
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("沒有 node")
+        js = r"""
+const fs=require('fs');const root=process.argv[1];
+const src=fs.readFileSync(root+'/web/app.js','utf8')+fs.readFileSync(root+'/web/index.html','utf8');
+const block=src.slice(src.indexOf('const ON = (() => {'),src.indexOf('const S = {'));
+global.document={addEventListener(){}};
+const ON=eval(block.replace('const ON =','').trim().replace(/;$/,''));
+const re=/data-on[a-z]+="([^"]*)"/g;let m,bad=[],n=0;
+while((m=re.exec(src))){n++;const h=m[1].replace(/'\$\{[^}]*\}'/g,"'x'").replace(/\$\{[^}]*\}/g,'1').replace(/\\'/g,"'");
+ try{ON.parse(h)}catch(e){bad.push(m[1]+' => '+e.message)}}
+for(const h of ["this.ownerDocument.defaultView.fetch('/x')","A.constructor('x')","A.__proto__","alert(1)","window.x=1","S.x=1;eval('1')"]){
+ try{const p=ON.parse(h);if(h.startsWith('this.')){/* 解析得過，但執行時擋 */}else bad.push('不該接受：'+h)}catch(e){}}
+console.log(JSON.stringify({n,bad}));
+"""
+        out = subprocess.run([node, "-e", js, self.ROOT], capture_output=True, text=True, timeout=60)
+        r = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertGreater(r["n"], 150)
+        self.assertEqual(r["bad"], [])

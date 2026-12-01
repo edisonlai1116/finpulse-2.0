@@ -58,12 +58,24 @@ form{background:#fff;border-radius:12px;padding:32px 34px;width:320px;box-shadow
 p{margin:0 0 18px;font-size:13px;color:#667085}input{width:100%;box-sizing:border-box;font-size:15px;padding:10px 12px;border:1px solid #CBD2DC;border-radius:6px}
 button{margin-top:12px;width:100%;font-size:15px;font-weight:800;padding:10px;border:0;border-radius:6px;background:#D98B2B;color:#fff;cursor:pointer}
 #e{min-height:18px;margin-top:10px;font-size:13px;color:#C0392B;font-weight:700}small{display:block;margin-top:14px;font-size:12px;color:#98A2B3;line-height:1.6}</style></head>
-<body><form onsubmit="return go(event)"><h1>Fin<b>Pulse</b> Agent Platform</h1><p>PoC 示範環境，請輸入存取密碼</p>
+<body><form id="f"><h1>Fin<b>Pulse</b> Agent Platform</h1><p>PoC 示範環境，請輸入存取密碼</p>
 <input id="p" type="password" autocomplete="current-password" placeholder="密碼" autofocus><button>進入</button><div id="e"></div>
 <small>本環境只含模擬資料，未連接任何行內系統。<br>版本 v__VERSION__</small></form>
-<script>async function go(ev){ev.preventDefault();const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('p').value})});
+<script>document.getElementById('f').addEventListener('submit',go);async function go(ev){ev.preventDefault();const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('p').value})});
 if(r.ok){location.href='/';}else{const j=await r.json().catch(()=>({}));document.getElementById('e').textContent=j.error||'無法登入';}return false;}</script></body></html>"""
 
 LOCKED_PAGE = """<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><title>尚未開放</title></head>
 <body style="font-family:sans-serif;padding:48px;line-height:1.8"><h2>尚未設定存取密碼</h2>
 <p>這個環境放在雲端主機上，必須先設定密碼才會開放。</p><p>請到主機後台的 Environment 新增環境變數 <code>FP_PASSWORD</code>，儲存後重新部署。</p></body></html>"""
+
+
+def _script_hash(page):
+    """登入頁唯一一段內嵌程式的 sha256，給內容安全政策白名單用（政策不允許其他內嵌程式）。"""
+    import base64
+    import hashlib
+    import re as _re
+    body = _re.search(r"<script>(.*?)</script>", page, _re.S).group(1)
+    return "'sha256-" + base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode() + "'"
+
+
+LOGIN_SCRIPT_HASH = _script_hash(LOGIN_PAGE)

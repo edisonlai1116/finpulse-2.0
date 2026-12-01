@@ -75,19 +75,48 @@ def set_mode(store, m):
         store.x("DELETE FROM auth_sessions")
 
 
-def sso_user(cfg, headers, peer):
-    """單一登入：只接受來自受信任代理的標頭。回傳 users 集合裡的代號，對不上就是 None。"""
+def sso_domains():
+    """允許的網域（FP_SSO_DOMAINS，逗號分隔，例如 sinopac.com,SINOPAC）。只在標頭帶的是員工代號＋網域時使用。"""
+    return {d.strip().lower() for d in os.environ.get("FP_SSO_DOMAINS", "").split(",") if d.strip()}
+
+
+def sso_check(cfg, headers, peer):
+    """單一登入：只接受來自受信任代理的標頭。回傳 (使用者代號或 None, 拒絕原因或 "")。
+
+    比對規則（審查 R16：原本只取 @ 前面，u_admin@evil.example 會被當成系統管理員）：
+    - 帳號有登記 email：標頭是完整 email（UPN）時必須完全相同。
+    - 員工代號：DOMAIN\\emp001 或 emp001@網域 時，網域必須在 FP_SSO_DOMAINS；沒設就一律拒絕帶網域的寫法。
+    - 只有員工代號（沒帶網域）：代理本身已驗證過，直接比對。
+    """
     proxies = [p.strip() for p in os.environ.get("FP_SSO_PROXIES", "127.0.0.1,::1").split(",") if p.strip()]
     if peer not in proxies:
-        return None
+        return None, ""
     val = (headers.get(os.environ.get("FP_SSO_HEADER", "X-Forwarded-User")) or "").strip()
     if not val:
-        return None
-    key = val.split("\\")[-1].split("@")[0].lower()  # DOMAIN\\emp001、emp001@bank.com 都取員工代號
+        return None, ""
+    if len(val) > 256 or any(c in val for c in "\r\n\t"):
+        return None, "標頭格式不正確"
+    low, domain = val.lower(), ""
+    if "\\" in low:
+        domain, key = low.rsplit("\\", 1)
+    elif "@" in low:
+        key, domain = low.rsplit("@", 1)
+    else:
+        key = low
     for u in cfg["users"].values():
-        if key in (u["id"].lower(), str(u.get("login", "")).lower()) or val.lower() == str(u.get("email", "")).lower():
-            return u["id"] if u.get("enabled", True) else None
-    return None
+        email = str(u.get("email", "")).lower()
+        if email and low == email:
+            return (u["id"], "") if u.get("enabled", True) else (None, "帳號已停用")
+    if domain and domain not in sso_domains():
+        return None, f"網域「{domain}」不在允許清單（FP_SSO_DOMAINS）"
+    for u in cfg["users"].values():
+        if key and key in (u["id"].lower(), str(u.get("login", "")).lower()):
+            return (u["id"], "") if u.get("enabled", True) else (None, "帳號已停用")
+    return None, "找不到對應的帳號"
+
+
+def sso_user(cfg, headers, peer):
+    return sso_check(cfg, headers, peer)[0]
 
 
 # ---------------------------------------------------------------- 密碼政策

@@ -742,6 +742,50 @@ async def main():
         await strict.evaluate("A.view('front')")
         await strict.wait_for_timeout(500)
         assert not blocked, blocked
+        # 事件委派：策略下按鈕要照樣能用（切到管理平台再切回來）
+        await strict.click("#tabB")
+        await strict.wait_for_timeout(400)
+        assert await strict.evaluate("S.view") == "back"
+        await strict.close()
+
+        # 17 設定字串不能變成畫面上的程式（審查 R10）：
+        #    (a) 真的走變更單把 XSS 字串存進本體／Persona／Agent／通路的名稱並核准；
+        #    (b) 再把畫面手上每個集合的顯示欄位都塞 XSS 字串；
+        #    每一頁走一遍：不能出現被解析成標籤的 <img data-xss>，也不能有 onerror 執行（這個頁面繞過政策，靠的是跳脫）。
+        bad = await pg.evaluate("""(async()=>{
+          const P = '<img src=x data-xss=1 onerror="window.__xss=(window.__xss||0)+1">', errs = [];
+          for (const c of ['ontology', 'personas', 'agents', 'channels']) {
+            try { await asUser('u_data'); await need(c); const d = JSON.parse(JSON.stringify(D[c][0])); d.name = (d.name || d.id) + P;
+                  await api('PUT', `/api/cfg/${c}/${d.id}`, {body: d, note: 'XSS 測試'}); } catch (e) { errs.push(c + '：' + e.message); }
+          }
+          for (const u of ['u_mgr', 'u_risk', 'u_admin']) {
+            await asUser(u);
+            for (const ch of (await api('GET', '/api/changes')).items.filter(x => x.status === '待覆核' && x.note === 'XSS 測試')) {
+              try { await api('POST', `/api/changes/${ch.id}/approve`, {}); } catch (e) {}
+            }
+          }
+          const left = (await api('GET', '/api/changes')).items.filter(x => x.status === '待覆核' && x.note === 'XSS 測試');
+          if (left.length) errs.push('沒核准：' + left.map(x => x.coll).join('、'));
+          await asUser('u_admin');
+          return errs; })()""")
+        assert not bad, bad
+        await pg.evaluate("""(async()=>{
+          await need('policies'); const cs = D.policies.map(p => p.id).filter(c => c !== 'users');
+          await need(...cs);
+          const P = '<img src=x data-xss=1 onerror="window.__xss=(window.__xss||0)+1">';
+          const F = ['name', 'title', 'text', 'desc', 'description', 'note', 'label', 'summary', 'goal', 'owner', 'dept', 'tagline'];
+          for (const c of cs) for (const d of (D[c] || [])) for (const f of F) if (typeof d[f] === 'string') d[f] += P;
+        })()""")
+        for page in await pg.evaluate("NAV.map(n => n[1])"):
+            await pg.evaluate(f"A.open('{page}')")
+            await settle()
+            hit = await pg.evaluate("[document.querySelectorAll('[data-xss]').length, window.__xss || 0]")
+            assert hit == [0, 0], (page, hit)
+        for cid in ("C001", "C003"):
+            await pg.evaluate(f"A.view('front'); A.cust('{cid}')")
+            await settle()
+            hit = await pg.evaluate("[document.querySelectorAll('[data-xss]').length, window.__xss || 0]")
+            assert hit == [0, 0], ("front", cid, hit)
 
         await b.close()
         assert not errs, errs
