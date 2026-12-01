@@ -29,9 +29,14 @@ def catalog(cfg):
     return (cfg.get("settings", {}).get("actions") or {}).get("items", {})
 
 
-def _card(cfg, cid):
-    c = MockBank(cfg).customer(cid)
-    return expr.fmt_card(c.get("bill", {}).get("card", ""))
+CARD_TOOLS = ("freeze_card", "unfreeze_card")  # 對象是單一張卡（最近一筆交易的卡），不是帳單
+
+
+def _card(cfg, cid, tool=""):
+    bank = MockBank(cfg)
+    if tool in CARD_TOOLS:
+        return expr.fmt_card(bank.target_card(cid))
+    return expr.fmt_card(bank.customer(cid).get("bill", {}).get("card", ""))
 
 
 TTL_S = 300        # 同意代碼幾秒內有效（settings/actions 的 consent_ttl_s 可改）
@@ -55,7 +60,7 @@ def preview(cfg, cid, name):
     a = catalog(cfg).get(name)
     if not a:
         raise ActionError(f"沒有這個動作：{name}")
-    card = _card(cfg, cid)
+    card = _card(cfg, cid, a.get("tool"))
     return {"action": name, "confirm": a["confirm"].replace("{card}", card), "undo": a.get("undo", "")}
 
 
@@ -126,13 +131,23 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
         if c.get("ebill"):
             raise ActionError("已經是電子帳單了")
         after["ebill"] = True
+    elif a["tool"] in CARD_TOOLS:
+        card, frozen = MockBank(cfg).target_card(cid), list(c.get("frozen") or [])
+        if a["tool"] == "freeze_card":
+            if card in frozen:
+                raise ActionError("這張卡已經暫停了")
+            after["frozen"] = frozen + [card]
+        else:
+            if card not in frozen:
+                raise ActionError("這張卡目前沒有暫停")
+            after["frozen"] = [k for k in frozen if k != card]
     else:
         raise ActionError("這個動作還沒有實作")
     if not _consume(store, asked["id"]):
         store.audit(user, "代辦同意驗證失敗", f"{cid}：{name}", "已經用過（同時送出）")
         raise ActionError(BAD)
     store.put("mock_customers", cid, after, "代客戶辦理", note=f"{name}（客戶同意）")  # 模擬帳務系統的寫入
-    done = a["done"].replace("{card}", _card(cfg, cid))
+    done = a["done"].replace("{card}", _card(cfg, cid, a["tool"]))
     store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (now(), cid, name, a["tool"], asked["shown"], channel, asked["conv_id"], user.get("id", ""), "完成", asked["at"], asked["id"]))
     store.audit(user, "代客戶辦理", f"{cid}：{name}",

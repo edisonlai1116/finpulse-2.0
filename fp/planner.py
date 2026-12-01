@@ -36,6 +36,7 @@ HINTS = {
     "get_statement": ("查本期帳單：應繳金額、最低應繳、繳款截止日、有沒有設定自動扣繳", {}),
     "spend_summary": ("加總某個月份的刷卡消費與主要類別", {"month": {"type": "string", "enum": ["this", "last"], "description": "this＝本月、last＝上月"}}),
     "recent_transaction": ("查最近一筆刷卡交易", {}),
+    "card_status": ("查最近一筆交易那張卡目前是否暫停交易", {}),
     "get_rewards": ("查本期已得回饋與回饋上限", {}),
     "get_points": ("查紅利點數餘額", {}),
     "list_campaigns": ("列出客戶持卡適用、進行中的活動：回饋、期限、是否已登錄、指定任務完成到哪一項；可限定地區", {"region": _REGION}),

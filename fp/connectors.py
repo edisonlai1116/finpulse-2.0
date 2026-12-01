@@ -33,8 +33,20 @@ class MockBank:
         out = []
         for k in self.customer(cid)["cards"]:
             p = self.cfg["products"].get(k["id"], {})
-            out.append({"id": k["id"], "name": p.get("name", k["id"]), "limit": k["limit"], "used": k["used"], "avail": k["limit"] - k["used"]})
+            out.append({"id": k["id"], "name": p.get("name", k["id"]), "limit": k["limit"], "used": k["used"], "avail": k["limit"] - k["used"],
+                        "frozen": k["id"] in self.frozen(cid)})
         return out
+
+    def frozen(self, cid):
+        """暫停交易中的卡（發卡系統的卡片狀態）。"""
+        return list(self.customer(cid).get("frozen") or [])
+
+    def target_card(self, cid):
+        """暫停／恢復的對象：最近一筆交易的那張卡；沒有交易就用第一張。"""
+        c = self.customer(cid)
+        held = [k["id"] for k in c["cards"]]
+        last = (c.get("tx") or [{}])[-1].get("card")
+        return last if last in held else (held[0] if held else "")
 
     def statement(self, cid):
         return dict(self.customer(cid)["bill"])

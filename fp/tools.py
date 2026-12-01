@@ -248,6 +248,18 @@ def recent_transaction(ctx):
     return t
 
 
+RESTORE_WORDS = ("恢復", "解除暫停", "找到了", "卡片找到", "卡找到", "解凍")
+
+
+@tool("card_status")
+def card_status(ctx):
+    """卡片目前是否暫停交易（發卡系統）。暫停／恢復的對象是最近一筆交易的那張卡（「這筆不是我刷的」指的就是它）。"""
+    card = ctx.bank.target_card(ctx.cid)
+    frozen = card in ctx.bank.frozen(ctx.cid)
+    ctx.access("發卡系統", "卡片狀態", f"{expr.CARD_NAMES.get(card, card)}：{'已暫停交易' if frozen else '正常'}")
+    return {"card": expr.CARD_NAMES.get(card, card), "frozen": frozen, "restore": any(w in (ctx.text or "") for w in RESTORE_WORDS)}
+
+
 @tool("customer_profile")
 def customer_profile(ctx):
     f = reco.features(ctx.cfg, ctx.bank, ctx.cid)

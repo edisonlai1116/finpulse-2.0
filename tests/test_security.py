@@ -195,7 +195,7 @@ class ComplianceTest(unittest.TestCase):
     def test_scenario_cards_and_risk_levels_follow_the_live_config(self):
         cards = {c["id"]: c for c in compliance.scenarios(self.cfg)}
         cc = cards["credit_card"]
-        self.assertEqual((cc["risk"]["level"], [d["level"] for d in cc["risk"]["dims"]]), (3, [3, 2, 2]))  # 碰客戶資料、直接回客戶 → 中高
+        self.assertEqual((cc["risk"]["level"], [d["level"] for d in cc["risk"]["dims"]]), (3, [3, 3, 2]))  # 碰客戶資料、可代客戶暫停卡片（可復原的寫入）→ 中高
         self.assertEqual(cards["market"]["risk"]["level"], 1)  # 只給行員看的公開資訊
         self.assertTrue(not cc["actions"]["read_only"] and "客戶當下同意" in cc["actions"]["text"] and not cc["missing"])  # 代客戶改電子帳單：寫入但要同意
         self.assertIn("交易疑問", cc["abnormal"][0][1])

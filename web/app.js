@@ -123,7 +123,7 @@ function renderFront() {
     <div class="card pf">
       <div class="h2">${c.name}的輪廓<small>Agent 看得到的</small></div>
       <div class="r"><label>客群</label><span><span class="tag g">${f.segment}</span> 資產約 ${wan(f.aum)}</span></div>
-      <div class="r"><label>持卡</label><span>${p.cards.map(k => `${esc(k.name)}（可用 ${nt(k.avail)}）`).join('<br>')}</span></div>
+      <div class="r"><label>持卡</label><span>${p.cards.map(k => `${esc(k.name)}（可用 ${nt(k.avail)}）${k.frozen ? ' <span class="tag bad">已暫停交易</span>' : ''}`).join('<br>')}</span></div>
       <div class="r"><label>往來</label><span>${p.profile.years} 年${p.profile.salary ? '・薪轉' : ''}${p.profile.fx_account ? '・外幣帳戶' : ''}${p.profile.rm ? '・理專 ' + p.profile.rm : ''}</span></div>
       <div class="r"><label>偏好</label><span>${p.profile.interests.join('、')}｜語氣${p.profile.tone}</span></div>
       <div class="r"><label>行銷同意</label><span>${p.profile.consent ? '<span class="tag ok">已同意</span>' : '<span class="tag bad">未同意</span>'}</span></div>
@@ -503,8 +503,13 @@ const DEMOS = [
       await ask(); }},
   {t: '接模型', d: '打開模型連線：看目前用哪個模型，可填公司 LiteLLM 的網址與金鑰。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。接上模型後，執行軌跡第 7 步會顯示模型實際改寫了什麼；沒接時標「未使用模型」，用量是 0。',
     run: async () => { await toFront('C002'); await askQ('這期卡費多少？', 1200); await A.llmQuick(); }},
-  {t: '治理與監控', d: '王先生說「這筆不是我刷的」→ 高風險，轉真人。再看回覆審核。', done: '高風險問題不讓 AI 自己答，直接轉真人，並進入回覆審核清單。',
-    run: async () => { say('切換到客戶：王先生'); await toFront('C003'); await askQ('這筆不是我刷的');
+  {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡（王先生按同意才執行）→ 轉真人。再看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄、之後可恢復），再轉真人，這則對話也進入回覆審核清單。',
+    run: async () => { say('切換到客戶：王先生'); await toFront('C003'); const lastA = () => [...S.msgs].reverse().find(m => m.a), agree = async (act) => {
+        const l = lastA(); if (!l || !l.a.reply.actions.includes(act)) return false; await A.actAsk(l.a.conv_id, act); await wait(1500);
+        const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { say('王先生按「同意，幫我辦」才會執行'); await A.actDo(i, true); await wait(1200); } return true; };
+      if ((S.prof.cards || []).some(k => k.frozen)) { say('王先生的卡在上次示範暫停了，先請他恢復（一樣要按同意）'); await askQ('卡片找到了，恢復這張卡', 900); await agree('恢復這張卡'); }
+      await askQ('這筆不是我刷的', 1800);
+      if (await agree('先暫停這張卡')) say('卡片已暫停（左邊持卡顯示「已暫停交易」），接著按「轉接專員」由真人處理這筆交易');
       return {btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }},
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);

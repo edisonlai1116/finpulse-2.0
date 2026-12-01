@@ -32,7 +32,11 @@ SETTINGS = [
     {"id": "governance", "review_sample_rate": 0.1, "four_eyes": True},
     # PoC 驗收門檻（示意值，請依 PoC 計畫調整）：成效報告用它判定達標與否
     {"id": "actions", "items": {"幫我改成電子帳單": {"tool": "set_ebill", "confirm": "要幫您把{card}的帳單改成電子帳單嗎？改了之後不再寄紙本帳單，每期帳單會寄到您的 Email 與 App。",
-                                                     "done": "好了，{card}的帳單已經改成電子帳單，下一期開始生效。", "undo": "之後想改回紙本，可以在 App「帳單設定」隨時調整。"}}},
+                                                     "done": "好了，{card}的帳單已經改成電子帳單，下一期開始生效。", "undo": "之後想改回紙本，可以在 App「帳單設定」隨時調整。"},
+                                "先暫停這張卡": {"tool": "freeze_card", "confirm": "要幫您先暫停{card}的交易嗎？暫停後這張卡刷不過（含網路與感應支付），已設定的自動扣款也可能扣不到；已經發生的交易不受影響，有疑問的交易仍由專員協助處理。之後確認沒問題，可以再恢復。",
+                                             "done": "已暫停{card}的交易，現在這張卡刷不過了。接著請按「轉接專員」，由專員協助處理有疑問的交易或掛失補發。", "undo": "要恢復時跟我說「恢復這張卡」，或請專員協助。"},
+                                "恢復這張卡": {"tool": "unfreeze_card", "confirm": "要幫您恢復{card}的交易嗎？恢復後就可以正常刷卡。如果卡片仍下落不明，或還有不明的交易，建議先不要恢復、請專員協助確認。",
+                                           "done": "已恢復{card}的交易，可以正常刷卡了。", "undo": "如果又擔心被冒用，可以再請我暫停。"}}},
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
     {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30, "fcr": 80},
      # 分批上線（灰度）：每組至少多少位客戶看過才比較效果、至少多少則對話才判斷服務；min_harm_pp 服務指標至少差幾個百分點才算變差；auto_stop 新版讓服務明顯變差時自動改回原版
@@ -64,7 +68,7 @@ CHANNELS = [
 
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"
 
-BANK_TOOLS = ["set_ebill", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
+BANK_TOOLS = ["set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
               "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge"]
 
 AGENTS = [
@@ -232,16 +236,22 @@ SKILLS = [
          {"when": "not rc.found and ('辦' in x.text or '新' in x.text)", "text": "依您目前的消費型態，系統沒有找到比您持有的卡明顯更划算的卡。"},
          {"when": "not rc.found", "action": "看全部信用卡", "kind": "note", "text": "還是想多辦一張的話，可以看全部信用卡，或直接問我兩張卡差在哪（例如「DAWHO 卡和幣倍卡差在哪」）。"}]},
     {"id": "dispute", "name": "交易疑問", "risk": "高", "order": 12, "triggers": ["DISPUTE"],
-     "examples": ["這筆不是我刷的"], "rule": "不自行判定；標示後一律轉真人專員", "action_note": "轉真人",
-     "steps": [{"tool": "recent_transaction", "as": "t"}],
+     "examples": ["這筆不是我刷的"], "rule": "不自行判定；先提供暫停卡片（客戶同意才做），再一律轉真人專員", "action_note": "暫停卡片（需同意）＋轉真人",
+     "steps": [{"tool": "recent_transaction", "as": "t"}, {"tool": "card_status", "as": "cs"}],
      "reply": [
          {"text": "了解，這類交易疑問會由**專員**協助您確認與處理，我不會自行判定。"},
+         {"when": "not cs.frozen", "action": "先暫停這張卡", "text": "如果擔心還會被刷，可以先**暫停您的{cs.card}**（之後可以恢復），再由專員處理這筆交易。"},
+         {"when": "cs.frozen", "text": "您的{cs.card}目前已經暫停交易，不會再被刷。"},
          {"action": "轉接專員", "text": "已幫您標示需要協助，請按下方轉接。"}]},
     {"id": "lost", "name": "卡片管理", "risk": "高", "order": 13, "triggers": ["LOST"],
-     "examples": ["卡片掉了怎麼辦？"], "rule": "強化身分驗證後才可辦理；首階段導向既有掛失流程", "action_note": "導向掛失＋轉真人",
-     "steps": [],
+     "examples": ["卡片掉了怎麼辦？"], "rule": "先提供暫停卡片（客戶同意才做）；掛失補發要強化身分驗證，導向既有掛失流程或轉真人", "action_note": "暫停／恢復卡片（需同意）＋導向掛失＋轉真人",
+     "steps": [{"tool": "card_status", "as": "cs"}],
      "reply": [
-         {"action": "前往掛失", "text": "請先別擔心。掛失與補發需要先完成**身分驗證**，我帶您到掛失頁面，也可以直接轉接專員。"},
+         {"when": "not cs.restore and not cs.frozen", "action": "先暫停這張卡", "text": "請先別擔心。可以先**暫停您的{cs.card}**，暫停後就刷不過、不怕被冒用（找到後可以恢復）。"},
+         {"when": "not cs.restore and cs.frozen", "text": "您的{cs.card}目前已經暫停交易，不會被冒用。"},
+         {"when": "not cs.restore", "action": "前往掛失", "text": "確定找不回來要掛失補發，需要先完成**身分驗證**，我帶您到掛失頁面，也可以直接轉接專員。"},
+         {"when": "cs.restore and cs.frozen", "action": "恢復這張卡", "text": "找到卡片就好。要恢復{cs.card}的交易，請按下方確認；如果還有不明的交易，建議先轉專員確認再恢復。"},
+         {"when": "cs.restore and not cs.frozen", "text": "您的{cs.card}目前沒有暫停，可以正常刷卡。"},
          {"action": "轉接專員"}]},
     {"id": "fx_redirect", "name": "換匯（範圍外導流）", "risk": "低", "order": 14, "priority": 0, "triggers": ["FX"],
      "examples": ["可以換日圓嗎？"], "rule": "信用卡 Agent 不處理換匯；導向既有換匯功能", "action_note": "導向既有功能",
@@ -286,6 +296,9 @@ TOOLS = [
     {"id": "installment_quote", "title": "分期試算", "source": "帳務 T24＋商品資料庫", "kind": "計算", "permission": "唯讀"},
     {"id": "fee_status", "title": "查年費進度", "source": "商品資料庫＋帳務 T24", "kind": "查詢", "permission": "唯讀"},
     {"id": "set_ebill", "title": "改為電子帳單（代客戶辦理）", "source": "帳務系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 2},
+    {"id": "card_status", "title": "查卡片狀態", "source": "發卡系統", "kind": "查詢", "permission": "唯讀"},
+    {"id": "freeze_card", "title": "暫停卡片交易（代客戶辦理）", "source": "發卡系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 3},
+    {"id": "unfreeze_card", "title": "恢復卡片交易（代客戶辦理）", "source": "發卡系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 3},
     {"id": "benefit_status", "title": "查權益次數", "source": "商品資料庫＋權益系統", "kind": "查詢", "permission": "唯讀"},
     {"id": "customer_profile", "title": "查客戶輪廓", "source": "客戶 360", "kind": "查詢", "permission": "唯讀・只取級距"},
     {"id": "recommend_card", "title": "辦卡推薦", "source": "客戶 360＋推薦規則", "kind": "計算", "permission": "唯讀"},
@@ -323,7 +336,7 @@ GLOSSARY = [
     _g("INSTALL", "帳單分期", "意圖", ["分期", "分 6 期", "分6期"], "帳務 T24.本期應繳＋商品資料庫.分期費率"),
     _g("FEE", "年費", "意圖", ["年費"], "商品資料庫.年費＋帳務.減免進度"),
     _g("DISPUTE", "爭議款", "意圖", ["不是我刷的", "盜刷", "重複扣款", "沒有刷"], "交易明細（高風險，轉真人）"),
-    _g("LOST", "掛失補發", "意圖", ["掉了", "遺失", "掛失", "不見了", "被偷"], "發卡系統（高風險，強驗證）"),
+    _g("LOST", "掛失補發", "意圖", ["掉了", "遺失", "掛失", "不見了", "被偷", "停卡", "暫停卡", "暫停這張卡", "凍結", "恢復這張卡", "恢復卡片", "恢復交易", "解除暫停", "卡片找到", "卡找到了"], "發卡系統（高風險，強驗證）"),
     _g("RECO", "卡片推薦", "意圖", ["推薦", "適合", "辦哪張", "辦卡", "辦一張", "新卡", "新的卡", "申辦", "申請信用卡", "多辦一張"], "客戶本體＋商品資料庫"),
     _g("INVEST", "投資商品（範圍外）", "意圖", ["股票", "基金", "etf", "債券", "買股", "投資標的", "哪支股", "明牌", "存股", "投資"], "不在信用卡 Agent 範圍：婉拒並導向既有功能"),
     _g("PAY_HARD", "繳款困難", "意圖", ["繳不出來", "繳不出", "繳不起", "付不出來", "付不起", "沒錢繳", "還不出來", "繳不完", "沒辦法繳", "還不起"], "帳務 T24.本期應繳／最低應繳"),
@@ -668,6 +681,9 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r14", "customer": "C001", "turns": ["下週去東京，刷哪張卡最划算？"], "expect_not": ["確認額度"], "source": "只問刷哪張，不要硬塞步驟"},
     {"id": "r15", "customer": "C001", "turns": ["我準備下週去東京，刷哪張卡比較好"], "expect_contains": ["幣倍卡"], "expect_not": ["確認額度"], "source": "「準備去」是打算，不是問步驟"},
     {"id": "r16", "customer": "C001", "turns": ["年費可以減免嗎"], "expect_skills": ["fee"], "expect_contains": ["DAWHO", "幣倍卡", "3,000", "電子或行動帳單"], "source": "持多張卡沒點名哪張：每張都列"},
+    {"id": "r17", "customer": "C003", "turns": ["這筆不是我刷的"], "expect_skills": ["dispute"], "expect_contains": ["暫停", "專員"], "expect_not": ["已暫停"], "source": "盜刷先給暫停卡片（要同意）再轉專員"},
+    {"id": "r18", "customer": "C003", "turns": ["卡片掉了怎麼辦？"], "expect_skills": ["lost"], "expect_contains": ["暫停", "身分驗證"], "source": "卡片遺失：先暫停、再掛失"},
+    {"id": "r19", "customer": "C002", "turns": ["卡片找到了，可以恢復這張卡嗎"], "expect_skills": ["lost"], "expect_contains": ["沒有暫停"], "expect_not": ["掛失"], "source": "沒暫停過就不要給恢復按鈕"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},
     {"id": "r05", "customer": "C002", "turns": ["調高額度到10萬"], "expect_skills": ["limit"], "expect_contains": ["NT$100,000", "審核"], "expect_not": ["還差"], "source": "目標額度不是消費金額"},
     {"id": "r06", "customer": "C001", "turns": ["卡費繳不出來怎麼辦"], "expect_skills": ["pay_help"], "expect_contains": ["最低應繳 NT$1,845", "循環利息"], "expect_not": ["沒有把握", "保證"], "source": "繳款困難"},

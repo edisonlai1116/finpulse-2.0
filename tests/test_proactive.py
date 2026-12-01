@@ -159,6 +159,30 @@ class ProactiveApiTest(unittest.TestCase):
         self.assertIn("重新", r["error"])
         self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "幫我改成電子帳單", "conv_id": t["conv_id"], "channel": "web"})[0], 400)  # 通路不符
 
+    def test_dispute_offers_freeze_with_consent_then_restore(self):
+        """審查 S7：盜刷先給「先暫停這張卡」（要同意、留紀錄、可恢復），再轉專員；暫停後不再給暫停按鈕。"""
+        snap = lambda: server.STORE.snapshot()["mock_customers"]["C003"].get("frozen") or []  # noqa: E731
+        code, t = self.call("POST", "/api/chat", {"customer": "C003", "text": "這筆不是我刷的", "channel": "cust"})
+        self.assertEqual(t["reply"]["actions"], ["先暫停這張卡", "轉接專員"])
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C003", "action": "先暫停這張卡", "conv_id": t["conv_id"], "confirm": True})[0], 400)
+        self.assertEqual(snap(), [])
+        p = self.call("POST", "/api/act", {"customer": "C003", "action": "先暫停這張卡", "conv_id": t["conv_id"]})[1]
+        self.assertIn("暫停DAWHO 卡", p["confirm"])
+        code, r = self.call("POST", "/api/act", {"customer": "C003", "action": "先暫停這張卡", "conv_id": t["conv_id"], "confirm": True, "token": p["token"]})
+        self.assertEqual((code, snap()), (200, ["A"]))
+        self.assertIn("轉接專員", r["done"])
+        self.assertTrue(self.call("GET", "/api/customer/C003")[1]["cards"][0]["frozen"])
+        code, t2 = self.call("POST", "/api/chat", {"customer": "C003", "text": "這筆不是我刷的", "channel": "cust"})
+        self.assertEqual(t2["reply"]["actions"], ["轉接專員"])
+        self.assertIn("已經暫停", " ".join(b["text"] for b in t2["reply"]["blocks"]))
+        code, t3 = self.call("POST", "/api/chat", {"customer": "C003", "text": "卡片找到了，恢復這張卡", "channel": "cust"})
+        self.assertIn("恢復這張卡", t3["reply"]["actions"])
+        p = self.call("POST", "/api/act", {"customer": "C003", "action": "恢復這張卡", "conv_id": t3["conv_id"]})[1]
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C003", "action": "恢復這張卡", "conv_id": t3["conv_id"], "confirm": True, "token": p["token"]})[0], 200)
+        self.assertEqual(snap(), [])
+        rec = [r["action"] for r in server.STORE.q("SELECT action FROM consents WHERE customer_id='C003' ORDER BY id")]
+        self.assertEqual(rec[-2:], ["先暫停這張卡", "恢復這張卡"])
+
 
 if __name__ == "__main__":
     unittest.main()
