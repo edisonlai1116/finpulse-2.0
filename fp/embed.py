@@ -24,7 +24,11 @@ DDL = """
 CREATE TABLE IF NOT EXISTS embed_tickets(hash TEXT PRIMARY KEY, client_id TEXT, customer_id TEXT, channel TEXT, exp REAL, used_at TEXT, demo INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS embed_sessions(hash TEXT PRIMARY KEY, client_id TEXT, customer_id TEXT, channel TEXT, created REAL, exp REAL, seen REAL,
   session_id TEXT DEFAULT '', ended INTEGER DEFAULT 0, demo INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS embed_tickets_exp ON embed_tickets(exp);
+CREATE INDEX IF NOT EXISTS embed_sessions_exp ON embed_sessions(exp);
+CREATE INDEX IF NOT EXISTS embed_sessions_created ON embed_sessions(created);
 """
+_SWEPT = [0.0]  # 上次清過期資料的時間：每 10 分鐘最多清一次，不要每發一張票就清
 DEFAULTS = {"ticket_s": 60, "session_min": 30, "idle_min": 10}
 # 通路設定沒有寫時用這兩個（通路可設 embed_greeting、suggestions 覆蓋）
 GREETING = "{name}您好，我可以幫您看信用卡的帳單、額度、回饋、活動與權益，也可以先幫您暫停遺失的卡片。直接問我就可以。"
@@ -67,6 +71,9 @@ def issue_ticket(store, cfg, client_id, cid, channel, demo=False):
 
 
 def _sweep(store):
+    if time.time() - _SWEPT[0] < 600:
+        return
+    _SWEPT[0] = time.time()
     old = time.time() - 86400
     store.x("DELETE FROM embed_tickets WHERE exp < ?", (old,))
     store.x("DELETE FROM embed_sessions WHERE exp < ?", (old,))
@@ -104,7 +111,9 @@ def session(store, cfg, header):
         raise EmbedError(401, "session_invalid", "對話已結束，請從 App 重新開啟")
     r = dict(r[0])
     idle = 60 * float(policy(cfg)["idle_min"])
-    if r["ended"] or r["exp"] < t or r["seen"] + idle < t:
+    if r["ended"]:
+        raise EmbedError(401, "session_ended", "這段對話已結束，請從 App 重新開啟")
+    if r["exp"] < t or r["seen"] + idle < t:
         raise EmbedError(401, "session_expired", "對話閒置太久已結束，請從 App 重新開啟")
     store.x("UPDATE embed_sessions SET seen=? WHERE hash=?", (t, h))
     r["_hash"] = h

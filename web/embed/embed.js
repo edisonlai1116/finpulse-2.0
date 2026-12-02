@@ -5,7 +5,7 @@
 //   React Native（ReactNativeWebView）；都沒有時（例如管理畫面的手機框預覽）送 postMessage 給上一層同網站頁面。
 (function () {
   'use strict';
-  var TOKEN = null, busy = false, idleTimer = null, IDLE = 600;
+  var TOKEN = null, busy = false, idleTimer = null, IDLE = 600, DEMO = false;
   var $ = function (id) { return document.getElementById(id); };
   var box = $('emsg');
 
@@ -25,6 +25,8 @@
   }
   function add(cls, html) { var d = document.createElement('div'); d.className = cls; d.innerHTML = html; box.appendChild(d); box.scrollTop = box.scrollHeight; return d; }
   function sys(text, bad) { return add('sys' + (bad ? ' bad' : ''), esc(text)); }
+  // 「App 會開啟…」這類說明只在管理畫面預覽時顯示；正式在 App 裡，App 收到訊息就直接開頁面，客戶不需要看到
+  function hint(text) { if (DEMO) sys(text); }
   function enable(on) { $('ein').disabled = $('esend').disabled = !on; }
 
   function call(path, body) {
@@ -75,7 +77,7 @@
       if (cb) cb.addEventListener('click', function () {
         call('event', {type: 'click', offer_id: rc.offer_id}).catch(function () { /* 同上 */ });
         bridge({type: 'open_offer', offer_id: rc.offer_id, title: rc.title});
-        sys('（App 會開啟「' + rc.title + '」介紹頁）');
+        hint('（App 會開啟「' + rc.title + '」介紹頁）');
       });
       links(c);
     }
@@ -94,7 +96,7 @@
   function action(a, r, btn) {
     if (!a || !TOKEN) return;
     if (a.type === 'handoff') { btn.disabled = true; handoff(r); return; }
-    if (a.type === 'link') { bridge({type: 'open_feature', id: a.id, target: a.target || ''}); sys('（App 會開啟「' + a.label + '」功能頁）'); return; }
+    if (a.type === 'link') { bridge({type: 'open_feature', id: a.id, target: a.target || ''}); hint('（App 會開啟「' + a.label + '」功能頁）'); return; }
     btn.disabled = true;
     call('act', {action: a.id, conversation_ref: r.conversation_ref}).then(function (q) {
       var c = add('cf', '<div class="ct">請確認</div>' + md(q.confirm_text) + '<div class="acts"><button type="button" class="pri">同意，幫我辦</button><button type="button">先不要</button></div>');
@@ -123,9 +125,9 @@
   function start() {
     var m = /(?:^|[#&])t=([A-Za-z0-9_\-]+)/.exec(location.hash || ''), ticket = m ? m[1] : '';
     try { history.replaceState(null, '', location.pathname); } catch (e) { /* 拿不掉也沒關係：票只能用一次 */ }
-    if (!ticket) { sys('請從永豐 App 開啟這個對話', true); return; }
+    if (!ticket) { sys('請從永豐 App 開啟這個對話', true); bridge({type: 'session_ended', reason: 'no_ticket'}); return; }  // 例如 WebView 被系統回收後重新載入：通知 App 換一張新票
     call('start', {ticket: ticket}).then(function (s) {
-      TOKEN = s.session_token; IDLE = s.idle_timeout || IDLE;
+      TOKEN = s.session_token; IDLE = s.idle_timeout || IDLE; DEMO = !!s.demo;
       $('who').textContent = (s.customer && s.customer.title ? s.customer.title + '・' : '') + (s.demo ? '管理畫面預覽（示範客戶）' : '已用 App 登入身分開啟');
       var dd = add('disc', esc(s.disclosure));
       setTimeout(function () { dd.classList.add('mini'); dd.title = s.disclosure; dd.addEventListener('click', function () { dd.classList.toggle('mini'); }); }, 6000);

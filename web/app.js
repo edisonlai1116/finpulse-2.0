@@ -829,6 +829,10 @@ function llmChip() { const l = S.boot.llm || {source: 'rules'}, c = $('llmchip')
 const noModel = () => !S.boot.llm || S.boot.llm.source === 'rules';
 // 沒接模型時，示範哪幾段會不一樣、接上後會變成什麼（審查 V2）
 const MODEL_GAIN = '接上行內模型後：① 回覆語氣更自然（數字與條件仍逐段檢查、不能改）② 複雜問題由模型自己決定查哪些資料、先後順序，執行軌跡寫出每一步的原因 ③ 規則沒有的問法也比較接得住。';
+// 客戶權杖的驗章方式（對外 API 頁）：公鑰（RS256／JWKS）、共用金鑰（HS256）或示範金鑰
+const tokRow = t => t.mode === 'rs256' ? `<span class="tag ok">公鑰驗章</span> RS256，平台只有公鑰（來源：${esc(t.source)}；公鑰 ${(t.kids || []).length ? (t.kids || []).map(k => '<code>' + esc(k) + '</code>').join('、') : '<b style="color:var(--bad)">一把都沒讀到</b>'}${t.error ? `，上次讀取失敗：${esc(t.error)}` : ''}）${t.iss ? `；簽發者必須是 <code>${esc(t.iss)}</code>` : '；<b>建議再設 FP_CUSTOMER_TOKEN_ISS</b>（核對簽發者，IdP 的金鑰若也用在別的系統才擋得住）'}${t.hs256_too ? '；過渡期也收共用金鑰簽的 HS256' : '；不收 HS256'}。平台不能代簽`
+  : t.mode === 'hs256' ? '<span class="tag ok">共用金鑰</span> HS256，由環境變數 FP_CUSTOMER_TOKEN_SECRET 提供，與 App 登入系統共用；平台不代簽。建議改成公鑰驗章（平台就不必保管能簽客戶權杖的金鑰）'
+  : '<span class="tag g">示範金鑰</span> 沒有設定公鑰或共用金鑰，平台每次啟動隨機產生一把、只放記憶體。正式環境請設 FP_CUSTOMER_TOKEN_JWKS（行內 IdP 的公鑰），設定後平台就不能代簽';
 // 放進永豐 App（主線 6）：管理畫面用手機框預覽 App 嵌入頁；嵌入頁送給 App 的訊息列在旁邊（正式環境由 App 原生程式接收）
 const EMB = {
   log: [], src: '', cid: '',
@@ -1098,8 +1102,14 @@ const DEMOS = [
       return {say: `唸給林先生聽的是：「${sp.slice(0, 60)}${sp.length > 60 ? '…' : ''}」接著他問怎麼完成任務，助理列出還差哪幾項，「幫我改成電子帳單」在通話畫面上就能按（按了仍要同意才辦）。${c.sayWhere ? '朗讀用' + c.sayWhere + '。' : '這台電腦沒有中文語音，所以用字幕代替；接上行內語音模型就會出聲。'}`,
         btn: '看語音怎麼接行內模型', fn: async () => { await A.call(false); await A.llmQuick(); }}; }},
   {t: '放進永豐 App（不用自己做聊天畫面）', d: 'App 後端換一張一次性開啟票，App 用 WebView 開平台的對話畫面。這裡用手機框代替 App：林先生問東京刷哪張，再說要轉真人，看 App 收到什麼。', done: '右邊手機框裡就是會放進永豐 App 的畫面：App 只要開一個網址，客戶身分沿用 App 登入（平台不經手密碼），對話、代辦同意、轉真人都和對外 API 同一套。轉真人時 App 收到交接代碼，接到客服系統就能看整段對話。',
-    run: async () => { say('對外 API 頁 →「放進永豐 App」：以林先生開啟（等同 App 後端換票、WebView 開頁面）'); await toPage('api', 'u_data'); await EMB.open('C001'); await wait(400);
-      const card = $('embcard'); if (card) card.scrollIntoView({block: 'start', behavior: 'smooth'});
+    run: async () => {
+      await toFront('C001');  // 預覽裡按「暫停卡片」是真的辦（模擬資料）：之前示範暫停過的卡，先照正常流程請林先生恢復（一樣要同意）
+      for (const k of (S.prof.cards || []).filter(k => k.frozen)) {
+        say(`林先生的${k.name}在之前的示範暫停了，先恢復（一樣要按同意）`); await askQ(k.name + '找到了，恢復這張卡', 900);
+        const l = [...S.msgs].reverse().find(m => m.a); if (l && l.a.reply.actions.includes('恢復這張卡')) { await A.actAsk(l.a.conv_id, '恢復這張卡'); await wait(1200);
+          const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { await A.actDo(i, true); await wait(1000); } } }
+      say('對外 API 頁 →「放進永豐 App」：以林先生開啟（等同 App 後端換票、WebView 開頁面）'); await toPage('api', 'u_data'); await EMB.open('C001'); await wait(400);
+      const card = innerWidth <= 820 ? $('embph') : $('embcard'); if (card) card.scrollIntoView({block: innerWidth <= 820 ? 'center' : 'start', behavior: 'smooth'});  // 手機：捲到手機框，觀眾才看得到對話
       const fdoc = () => ($('embfr') || {}).contentDocument;
       for (let k = 0; k < 60 && !EMB.log.some(m => m.type === 'ready'); k++) await wait(150);
       if (!EMB.log.some(m => m.type === 'ready')) throw new Error('嵌入頁沒有開起來');
@@ -1773,7 +1783,8 @@ const P = {
           <div class="note">PoC 的限制：限流計數在單一主機的記憶體；正式環境建議放在行內 API 管理平台後面，再加 mTLS 或來源 IP 白名單。</div></div></div>
       <div class="card dt" id="ctokcard"><div class="h2">客戶身分怎麼確認<small>金鑰只證明「是哪個系統」；「是哪位客戶」由 App 登入系統簽章決定</small></div>
         <div class="flow2"><div><b>1　客戶登入 App</b><span>App 的登入系統（行內 IdP）確認本人</span></div><div><b>2　簽一張短效權杖</b><span>內含客戶代號、給哪個系統用、幾點到期，最長 1 小時（技術格式：JWT）</span></div><div><b>3　App 後端呼叫 /v1</b><span>帶系統金鑰＋客戶權杖；平台核對簽章與到期，客戶以權杖為準</span></div></div>
-        <table class="kgp"><tr><td>簽章金鑰</td><td>${ac.token_configured ? '<span class="tag ok">已設定</span> 由環境變數 FP_CUSTOMER_TOKEN_SECRET 提供，與 App 登入系統共用；平台不代簽' : '<span class="tag g">示範金鑰</span> 沒有設定 FP_CUSTOMER_TOKEN_SECRET，平台每次啟動隨機產生一把、只放記憶體。正式環境請設定（或改接行內 OIDC），設定後平台就不能代簽'}</td></tr>
+        <table class="kgp"><tr><td>驗章方式</td><td>${tokRow(ac.token || {})}</td></tr>
+          <tr><td>三種方式</td><td class="sm"><b>公鑰驗章（建議正式用）</b>：行內 IdP 用私鑰簽 RS256，平台只拿公鑰（OIDC 標準的 JWKS：設環境變數 <code>FP_CUSTOMER_TOKEN_JWKS</code>＝IdP 的 jwks_uri 網址或檔案），平台自己簽不出客戶權杖，IdP 換金鑰也不用重啟；可再設 <code>FP_CUSTOMER_TOKEN_ISS</code> 核對簽發者。<b>共用金鑰</b>：<code>FP_CUSTOMER_TOKEN_SECRET</code>（HS256，兩邊同一把，過渡用）。<b>示範金鑰</b>：都沒設時平台每次啟動隨機產生，可代簽示範權杖。想先試公鑰驗章：<code>python tools/customer_token.py keygen var/idp</code> 產生一組測試金鑰、<code>sign var/idp C001</code> 簽權杖。</td></tr>
           <tr><td>擋下什麼</td><td>只帶 customer_id、權杖被竄改、過期、有效期太長、和 customer_id 不同、拿別人的 session_id 接續，都會被拒絕</td></tr></table>
         ${demoMode() && !ac.token_configured ? '<div class="note b">切換為帳號密碼或單一登入、產生金鑰之後，這裡可以替模擬客戶簽示範權杖，用 curl 實際試打。</div>' : ''}
         ${!demoMode() && !ac.token_configured && canKey ? `<div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="A.ctokSign()">替 林先生（C001）簽一張示範權杖</button><span class="mut sm">10 分鐘有效；上方呼叫範例會自動帶入</span></div>${S.tab.ctok ? `<pre class="apipre" id="ctok">${esc(S.tab.ctok.token)}</pre>` : ''}` : ''}</div>`;

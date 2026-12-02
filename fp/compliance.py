@@ -362,7 +362,7 @@ def sec_rows(e, rt, rt_ok):
               OK, (f"查看客戶資料每分鐘最多 {cv.get('per_min', '—')} 次、" if e["rate_limit"] else "查看客戶資料的限流已關閉；")
               + f"10 分鐘超過 {lim.get('view_alert', '—')} 位就告警；已記錄查看 {e['audit_views']} 筆、告警 {e['view_alerts']} 次",
               "；".join(x for x in (("限流已用 FP_RATE_LIMIT=0 關閉" if not e["rate_limit"] else ""), ("沒有設定大量查看告警門檻" if not lim.get("view_alert") else ""),
-                                     ("客戶權杖的簽章金鑰還是示範金鑰（平台可以代簽），正式要設 FP_CUSTOMER_TOKEN_SECRET 或接行內 OIDC" if not e["token_secret"] else ""),
+                                     ("客戶權杖的簽章金鑰還是示範金鑰（平台可以代簽），正式要設 FP_CUSTOMER_TOKEN_JWKS（行內 IdP 公鑰，RS256）" if not e["token_secret"] else ""),
                                      (("「" + "、".join(e["trusted_clients"]) + "」由呼叫端負責確認客戶身分（信任呼叫端帶的客戶代號）") if e["trusted_clients"] else "")) if x), "audit"),
         _item(S, "防線三｜防衍生詐騙", "防止 AI 被用來詐騙客戶或被詐騙話術利用", "疑似詐騙話術先提醒客戶、轉真人；問別人的資料只回答本人；代客戶辦理只能用助理在這段對話提出的動作，要一次性同意代碼；推銷文案只用核准過的",
               OK if e["fraud"] and e["others"] and e["copy_approved"] else PART,

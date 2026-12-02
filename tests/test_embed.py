@@ -13,6 +13,8 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
 from fp import apigw, embed, identity, ratelimit  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import customer_token  # noqa: E402
 
 
 class EmbedTest(unittest.TestCase):
@@ -107,7 +109,22 @@ class EmbedTest(unittest.TestCase):
         # 客戶按關閉
         tok = self.start(self.ticket()["ticket"])[1]["session_token"]
         self.assertEqual(self.http("POST", "/embed/api/end", {}, {"Authorization": "Bearer " + tok})[0], 200)
-        self.assertEqual(self.chat(tok, "嗨")[0], 401)
+        self.assertEqual(self.chat(tok, "嗨")[1]["error"]["code"], "session_ended")
+
+    def test_start_limit_counts_only_failures(self):
+        # 手機網路很多人共用同一個位址：成功開啟的不算；拿亂碼一直試才會被擋
+        key = self.key()
+        for _ in range(15):
+            self.assertEqual(self.start(self.ticket(key=key)["ticket"])[0], 200)
+        for _ in range(10):
+            self.assertEqual(self.start("et_" + "z" * 32)[0], 401)
+        self.assertEqual(self.start("et_" + "z" * 32)[0], 429)
+
+    def test_embed_does_not_send_trace_header_to_phone(self):
+        tok = self.start(self.ticket()["ticket"])[1]["session_token"]
+        code, r, h = self.http("POST", "/embed/api/chat", {"text": "這期帳單多少"}, {"Authorization": "Bearer " + tok, "traceparent": "00-" + "a" * 32 + "-" + "b" * 16 + "-01"})
+        self.assertEqual(code, 200, r)
+        self.assertIsNone(h.get("traceparent"))
 
     def test_two_step_consent_through_embed(self):
         cfg = self.s.snapshot()
@@ -148,6 +165,26 @@ class EmbedTest(unittest.TestCase):
         cid = self.chat(tok, "這期帳單多少")[1]["conversation_id"]
         self.assertEqual(self.s.q("SELECT simulated FROM conversations WHERE id=?", (cid,))[0]["simulated"], 1)
         self.assertIn("/v1/embed/sessions", self.http("GET", "/v1/openapi.json")[1]["paths"])
+
+
+    def test_rs256_customer_token_from_bank_idp(self):
+        # 主線 6：行內 IdP 用私鑰簽 RS256，平台只拿公鑰（JWKS）。平台自己的示範金鑰簽的 HS256 一律不收，也不能代簽
+        priv, jwks = customer_token.keygen(kid="idp-test")
+        os.environ["FP_CUSTOMER_TOKEN_JWKS"] = json.dumps(jwks)
+        self.addCleanup(os.environ.pop, "FP_CUSTOMER_TOKEN_JWKS", None)
+        key = self.key()
+        H = {"Authorization": "Bearer " + key}
+        code, r, _ = self.http("POST", "/v1/embed/sessions", {"customer_token": customer_token.sign(priv, "C002")}, H)
+        self.assertEqual(code, 200, r)
+        self.assertEqual(self.start(r["ticket"])[1]["customer"], {"title": "陳小姐"})
+        code, r, _ = self.http("POST", "/v1/chat", {"customer_token": identity.sign("C002"), "text": "這期帳單多少"}, H)
+        self.assertEqual((code, r["error"]["code"]), (401, "customer_token_invalid"))
+        code, r, _ = self.http("POST", "/v1/chat", {"customer_token": customer_token.sign(priv, "C002"), "text": "這期帳單多少"}, H)
+        self.assertEqual(code, 200, r)
+        self.assertEqual(self.http("POST", "/api/customer-token", {"customer": "C002"}, {"X-User": "u_data", "X-FP-Request": "1"})[0], 403)  # 平台不代簽
+        st = self.http("GET", "/api/apiclients", headers={"X-User": "u_data"})[1]["token"]
+        self.assertEqual((st["mode"], st["kids"]), ("rs256", ["idp-test"]))
+        self.assertNotIn(jwks["keys"][0]["n"], json.dumps(st))  # 畫面只看得到代號，不回金鑰內容
 
 
 if __name__ == "__main__":

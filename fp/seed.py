@@ -116,6 +116,7 @@ NOT_CARD_STOP = ["扣繳", "扣款", "自動扣", "電子帳單", "簡訊", "通
 
 # 「辦哪張卡」是要辦新卡（交給辦卡推薦），不是比較手上的卡刷哪張
 BILL_WHY = "('為什麼' in x.text or '怎麼這麼' in x.text or '怎麼會這麼' in x.text or '變多' in x.text or '變高' in x.text or '太多' in x.text or '暴增' in x.text or '這麼貴' in x.text or '好貴' in x.text or '太貴' in x.text or '爆表' in x.text or '多這麼多' in x.text)"
+NOT_CARD_PRODUCTS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款", "定存", "保險"]  # 別的銀行商品：辦卡推薦、申辦入口不能接手（獨立審查 2026-12-03：問房貸推了 DAWAY 卡）
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
 
 SKILLS = [
@@ -303,7 +304,7 @@ SKILLS = [
          {"when": "bf.has and bf.left <= 0", "text": "您持有{bf.card|card}，但系統顯示您今年**目前沒有可用的機場接送次數**。次數依卡片等級、前一年度消費與尊榮理財等級計算。"},
          {"when": "not bf.has", "text": "您目前持有的卡**沒有機場接送服務**。"},
          {"when": "not bf.has or bf.left <= 0", "kind": "note", "text": "機場接送的取得條件以官網公告為準。"}]},
-    {"id": "reco", "name": "辦卡推薦", "risk": "中", "order": 11, "triggers": ["RECO"], "unless_words": ["電影", "景點", "音樂", "歌", "美食", "遊戲", "影集", "小說", "餐廳", "書"],
+    {"id": "reco", "name": "辦卡推薦", "risk": "中", "order": 11, "triggers": ["RECO"], "unless_words": ["電影", "景點", "音樂", "歌", "美食", "遊戲", "影集", "小說", "餐廳", "書"] + NOT_CARD_PRODUCTS,
      "examples": ["有沒有適合網購的卡？"], "rule": "依消費型態、資產與持卡推薦，揭露年費與條件", "action_note": "導向申辦頁",
      "steps": [{"tool": "recommend_card", "as": "rc"}, {"tool": "apply_info", "as": "ap", "when": "not rc.found"}],
      "reply": [
@@ -315,7 +316,7 @@ SKILLS = [
          {"when": "not rc.found and ('辦' in x.text or '新' in x.text)", "action": "看全部信用卡", "kind": "note", "text": "告訴我想辦哪一張（例如「我要申請{ap.first}」），我直接給您官網申辦入口；也可以問我兩張卡差在哪。"},
          {"when": "not rc.found and not ('辦' in x.text or '新' in x.text)", "action": "看全部信用卡", "kind": "note", "text": "還是想多辦一張的話，可以看全部信用卡，或直接問我兩張卡差在哪（例如「DAWHO 卡和幣倍卡差在哪」）。"}]},
     {"id": "apply", "name": "申辦信用卡", "risk": "低", "order": 11, "triggers": ["APPLY", "RECO"], "priority": 2, "need_named": True, "no_kb": True, "suppress": ["reco"],
-     "unless_words": ["帳單", "調額", "額度", "分期", "掛失", "補發", "暫停", "停卡", "恢復", "年費", "貴賓室", "接送", "預借", "附卡"],
+     "unless_words": ["帳單", "調額", "額度", "分期", "掛失", "補發", "暫停", "停卡", "恢復", "年費", "貴賓室", "接送", "預借", "附卡"] + NOT_CARD_PRODUCTS,
      "examples": ["我要申請幣倍卡"], "rule": "問題點名要辦的卡（need_named）才走這裡：給官網申辦入口與一句重點，已持有就說明；沒點名就請客戶選一張並列出還沒有的卡；不承諾核卡", "action_note": "導向官網申辦頁",
      "steps": [{"tool": "apply_info", "as": "ap"}],
      "reply": [
@@ -894,6 +895,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r88", "customer": "C003", "turns": ["最近有啥優惠"], "expect_contains": ["等級加碼照常適用", "其他卡片目前進行中的活動"], "expect_not": ["沒有進行中的加碼活動"], "source": "沒有限時活動但有等級加碼：不要前後矛盾（獨立審查）"},
     {"id": "r89", "customer": "C003", "turns": ["機場貴賓室怎麼用？"], "expect_skills": ["benefit"], "expect_contains": ["沒有機場貴賓室權益", "幣倍卡", "每年 4 次"], "source": "沒有權益不要只回「沒有」：接上有這項權益的卡（獨立審查 V3）"},
     {"id": "r90", "customer": "C001", "turns": ["Apple Pay 怎麼綁"], "expect_contains": ["加入卡片", "DACARD"], "expect_not": ["※永豐銀行所發行"], "source": "Apple Pay 綁定給步驟，不丟官網的「※」但書原文（獨立審查 V3）"},
+    {"id": "r91", "customer": "C002", "turns": ["我想申辦房貸"], "expect_contains": ["沒有把握"], "expect_not": ["DAWAY", "蠻適合您", "申辦入口"], "source": "問房貸、信貸不能推信用卡或給辦卡入口（獨立審查 2026-12-03）：知識庫沒有就照記缺口"},
+    {"id": "r92", "customer": "C002", "turns": ["有沒有適合網購的卡"], "expect_contains": ["DAWAY"], "source": "反例：真的問辦卡推薦照常推"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},

@@ -469,10 +469,14 @@ def _embed_api(h, method, path):
     b = h.body
     try:
         if method == "POST" and path == "/embed/api/start":
-            ok, wait = ratelimit.check(cfg, "embed_start", h._client())  # 擋拿亂碼一直試（票本身 24 位元組隨機，猜不到）
+            ok, wait = ratelimit.peek(cfg, "embed_start", h._client())  # 擋拿亂碼一直試（票本身 24 位元組隨機，猜不到）；只算失敗的，共用位址的真客戶不受影響
             if not ok:
                 raise apigw.ApiError(429, "rate_limited", f"嘗試太頻繁，請 {wait} 秒後再試", wait)
-            tok, s = embed.start(STORE, cfg, b.get("ticket"))
+            try:
+                tok, s = embed.start(STORE, cfg, b.get("ticket"))
+            except embed.EmbedError:
+                ratelimit.check(cfg, "embed_start", h._client())
+                raise
             client = apigw.clients(cfg).get(s["client_id"])
             if not client or not client.get("enabled", True):
                 raise apigw.ApiError(403, "client_disabled", "這個 App 用戶端已停用")
@@ -495,9 +499,9 @@ def _embed_api(h, method, path):
             text = str(b.get("text") or "").strip()
             if not text:
                 raise apigw.ApiError(400, "bad_request", "text 不可空白")
-            out, extra = _api_chat(h, cfg, client, s["customer_id"], s["channel"], text, s.get("session_id") or None, simulated=bool(s["demo"]))
+            out, _ = _api_chat(h, cfg, client, s["customer_id"], s["channel"], text, s.get("session_id") or None, simulated=bool(s["demo"]))
             embed.remember(STORE, s, out.get("session_id"))
-            return 200, out, extra
+            return 200, out, []  # 追蹤標頭（traceparent）只給 App 後端，不送到客戶手機
         if method == "POST" and path == "/embed/api/act":
             return 200, _v1_act(h, cfg, client, b, cid=s["customer_id"]), []
         if method == "POST" and path == "/embed/api/feedback":
@@ -547,7 +551,7 @@ def embed_demo(req):
 def apiclients(req):
     cfg = STORE.snapshot()
     return {"items": apigw.status(STORE, cfg), "can_key": req.auth_mode == "demo" or req.user["role"] in ("admin", "data"),
-            "token_configured": identity.configured(), "key_policy": apigw.key_policy(cfg), "embed": embed.stats(STORE)}
+            "token_configured": identity.configured(), "token": identity.status(), "key_policy": apigw.key_policy(cfg), "embed": embed.stats(STORE)}
 
 
 @route("POST", "/api/apiclients/([A-Za-z0-9_\\-]+)/(key|rotate|revoke)")
