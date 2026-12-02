@@ -287,6 +287,7 @@ SKILLS = [
      "steps": [{"tool": "benefit_status", "as": "bf"}],
      "reply": [
          {"when": "not bf.has", "text": "您目前持有的卡沒有機場貴賓室權益。"},
+         {"when": "not bf.has and bf.alt", "text": "本行有這項權益的是**{bf.alt}**（每年 {bf.alt_quota} 次，需以該卡支付機票全額或八成以上團費等條件，依官網公告）；常出國的話可以參考。"},
          {"when": "bf.has and bf.left <= 0", "text": "{bf.card|card}機場貴賓室每年 {bf.quota} 次，您今年的次數**已用完**。"},
          {"when": "bf.has and bf.left > 0", "action": "查看使用方式", "text": "{bf.card|card}今年還有 **{bf.left} 次**機場貴賓室可用。"},
          {"when": "bf.has and bf.left > 0", "kind": "note", "text": "需以該卡支付機票全額或八成以上團費、單筆達 NT$30,000，刷卡後 90 日內使用，每次出國最多 2 次；另外要前一年度指定卡片正附卡合計一般消費達 NT$30 萬才能申請 U.First 電子票卡（依官網〈永豐幣倍卡〉）。"},
@@ -891,6 +892,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r86", "customer": "C001", "turns": ["這期怎麼這麼貴"], "expect_skills": ["bill"], "expect_contains": ["金額最大的三類"], "expect_not": ["範圍"], "source": "口語「這期怎麼這麼貴」：是帳單問題，不是範圍外（獨立審查）"},
     {"id": "r87", "customer": "C002", "turns": ["最近有什麼好康"], "expect_skills": ["campaign"], "expect_contains": ["其他卡片目前進行中的活動"], "expect_not": ["範圍"], "source": "口語「好康」＝優惠活動（獨立審查）"},
     {"id": "r88", "customer": "C003", "turns": ["最近有啥優惠"], "expect_contains": ["等級加碼照常適用", "其他卡片目前進行中的活動"], "expect_not": ["沒有進行中的加碼活動"], "source": "沒有限時活動但有等級加碼：不要前後矛盾（獨立審查）"},
+    {"id": "r89", "customer": "C003", "turns": ["機場貴賓室怎麼用？"], "expect_skills": ["benefit"], "expect_contains": ["沒有機場貴賓室權益", "幣倍卡", "每年 4 次"], "source": "沒有權益不要只回「沒有」：接上有這項權益的卡（獨立審查 V3）"},
+    {"id": "r90", "customer": "C001", "turns": ["Apple Pay 怎麼綁"], "expect_contains": ["加入卡片", "DACARD"], "expect_not": ["※永豐銀行所發行"], "source": "Apple Pay 綁定給步驟，不丟官網的「※」但書原文（獨立審查 V3）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},

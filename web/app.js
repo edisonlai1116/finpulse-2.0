@@ -228,7 +228,10 @@ function topBar() {
   document.querySelector('.top .tabs').style.display = $('llmchip').style.display = fo ? 'none' : '';
   if (fo) { S.view = 'front'; S.trace = null; $('drawer').classList.remove('on'); if ($('demobar')) $('demobar').className = ''; setPath(); }
   document.querySelector('.top .tbtn.g').style.display = demo && !fo ? '' : 'none';
-  document.querySelector('.top .env').textContent = demo ? 'PoC・只使用模擬資料' : 'PoC・模擬資料・' + S.boot.auth.mode_name;
+  const env = document.querySelector('.top .env'), bd = ((S.boot.business || {}).today || '').slice(5).replace('-', '/');
+  env.textContent = (demo ? 'PoC・只使用模擬資料' : 'PoC・模擬資料・' + S.boot.auth.mode_name) + (bd ? '・示範基準日 ' + bd : '');
+  // 審查 V5：模擬資料的「今天」是固定的一天（帳單、活動期限、本月／上個月都以它計算），題庫與示範結果才固定；畫面要講清楚
+  env.title = bd ? `模擬資料的「今天」固定為 ${S.boot.business.today}（示範基準日）：帳單、活動期限、「本月／上個月」都以這天計算，示範與題庫結果才會固定。實際日期是 ${new Date().toLocaleDateString('zh-TW')}。` : '';
 }
 async function dl(path, fallback) { const r = await fetch(path, {headers: {'X-User': S.uid, 'X-FP-Request': '1'}}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '下載失敗');
   const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = (r.headers.get('Content-Disposition') || '').replace(/.*filename="([^"]+)".*/, '$1') || fallback; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }

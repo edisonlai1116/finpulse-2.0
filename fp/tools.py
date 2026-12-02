@@ -357,8 +357,12 @@ def benefit_status(ctx, kind="lounge"):
         return {"has": True, "card": has["id"], "left": left, "how": has["pickup"]}
     ctx.access("商品資料庫", "機場貴賓室權益", "、".join(f"{_nm(ctx, p['id'])} {p.get('lounge', 0)} 次／年" for p in prods))
     has = next((p for p in prods if p.get("lounge", 0) > 0), None)
-    if not has:
-        return {"has": False}
+    if not has:  # 沒有這項權益：順便從商品資料庫找有這項權益、客戶還沒持有的卡（審查 V3：不要只回「沒有」）
+        held = {k["id"] for k in cards}
+        alt = [p for p in ctx.cfg["products"].values() if p.get("lounge", 0) > 0 and p["id"] not in held and p.get("status", "已發布") == "已發布"]
+        if alt:
+            ctx.access("商品資料庫", "有機場貴賓室的卡", "、".join(f"{p['short']} {p['lounge']} 次／年" for p in alt))
+        return {"has": False, "alt": "、".join(p["short"] for p in alt), "alt_quota": alt[0]["lounge"] if alt else 0}
     left = ctx.bank.benefits(ctx.cid)["lounge"]
     ctx.access("權益系統", "剩餘次數", f"今年剩 {left} 次")
     return {"has": True, "card": has["id"], "quota": has["lounge"], "left": left}
