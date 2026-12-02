@@ -100,6 +100,8 @@ def spoken(blocks, actions=(), looked_up=False, risk="低"):
     blocks = blocks or []
     greet = next((b["text"] for b in blocks if b.get("kind") == "greet" and b.get("text")), "").rstrip("，,。 ")
     main = [b for b in blocks if b.get("kind") not in ("greet", "note", "offer", "followup") and b.get("text")]
+    if not main:  # 整則回答就是核准文案（例如問「有沒有適合網購的卡」，回答只有一則推薦）：照原文唸，只把數字改成好唸的說法
+        main = [b for b in blocks if b.get("kind") == "offer" and b.get("text")][:1]
     if not main:
         main = [b for b in blocks if b.get("kind") == "note" and b.get("text")][:1]  # 只有說明（例如官網原文）：唸第一段
     parts, cur = [], ""
@@ -121,10 +123,13 @@ def spoken(blocks, actions=(), looked_up=False, risk="低"):
                 break
             out += sent
         text = (out or text[:MAX_CHARS]).rstrip("，") + "其他細節我放在畫面上了。"
+    if not text:  # 沒有可以唸的內容：不要只唸一句「我幫您查了一下」就停住，請客戶看畫面
+        return ((greet + "，") if greet else "") + "答案我放在畫面上了，請您看一下。"
     lead = ""
     if looked_up and risk != "高" and not text.startswith(("請先別擔心", "好的", "了解", "抱歉", "想先跟您確認")):
         lead = "我幫您查了一下，"  # 像真人一樣先回應一句，再講結果
-    if greet:
+    name = greet.replace("您好", "").strip("，, ")
+    if greet and not (name and text.startswith(name)):  # 文案自己已經叫了客戶（「陳小姐，您近兩個月…」）就不再重複問候
         lead = greet + "，" + lead
     text = lead + text
     if any(("暫停" in a or "電子帳單" in a or "恢復" in a) for a in actions or ()) and "按" not in text:

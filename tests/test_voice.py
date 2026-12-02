@@ -30,6 +30,10 @@ class SpokenTest(unittest.TestCase):
         sp = voice.spoken([{"text": "您的任務進度：✗ 帳戶自動扣繳幣倍卡帳款　✓ 往來資產 NT$10 萬以上。"}])
         self.assertIn("還沒完成帳戶自動扣繳幣倍卡帳款，已完成往來資產十萬元以上", sp)  # 勾叉不唸成符號
         self.assertNotRegex(sp, "[✓✗×]")
+        # 整則回答就是一則核准的推薦文案：照原文唸（只改數字唸法），不是只唸「我幫您查了一下」就停住；稱呼不重複
+        sp = voice.spoken([{"kind": "greet", "text": "陳小姐您好，"}, {"kind": "offer", "text": "陳小姐，您近兩個月網購約占消費 79%，蠻適合您的。"}], looked_up=True)
+        self.assertEqual(sp, "我幫您查了一下，陳小姐，您近兩個月網購約占消費百分之七十九，蠻適合您的。")
+        self.assertIn("畫面上", voice.spoken([{"kind": "greet", "text": "陳小姐您好，"}], looked_up=True))  # 沒有可唸的也不會只剩開場白
 
     def test_spoken_keeps_content_drops_sources(self):
         blocks = [{"kind": "greet", "text": "陳小姐您好，"},
