@@ -79,6 +79,20 @@
 - **App 怎麼接**：`/v1/chat` 回應多了 `speech` 欄位（口語版），App 用自己的語音合成唸它即可；收音由 App 自己做，轉成文字後照常呼叫 `/v1/chat`。
 - 示範腳本第 14 段：林先生用說的問東京刷哪張卡（腳本用一句預先準備的話代替麥克風，現場可以直接按 🎤 說）。
 
+## 保留同仁的測試對話（雲端示範站）
+
+Render 免費方案的硬碟是暫時的：換版、或閒置約 15 分鐘被休眠後重新啟動，資料庫就清空。設定「自動保存到 GitHub」後，主管與同仁實際問過的對話就會一直留著，換版也在：
+
+- **保存什麼**：實際對話（不含啟動時的模擬流量與示範腳本自動送出的）、執行軌跡、👍👎 與點擊、知識缺口、聽不懂的說法、代辦同意紀錄、最近的評測結果。**設定不保存**——換版時用新版本的設定，才吃得到新功能。稽核紀錄不搬（雜湊鏈只能由平台自己寫）。客戶都是模擬的；問題裡的卡號、身分證等在記錄前就已遮蔽。
+- **怎麼運作**（`fp/backup.py`）：每 5 分鐘有新資料才寫一次、主機關機前再寫一次，存成私有 repo 裡的一個壓縮檔（每次寫入是一個 commit，有歷史）；啟動時資料庫沒有實際對話就先還原，還原後有對話就不再產生 60 則模擬流量。
+- **在哪裡看**：管理平台 →「對話與追蹤」最上面的「同仁測試紀錄」：實際對話幾則、上次保存時間、「只看同仁實際問的」、「下載測試紀錄（CSV）」（問題、回答、有沒有答到、👍👎），可以拿去分析、補題庫。
+- **設定步驟（一次）**：
+  1. 在 GitHub 建一個**新的私有 repo**（例如 `finpulse-test-records`），不要用程式碼這個 repo。
+  2. GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate：Repository access 只選剛建的 repo；Permissions → Repository permissions → **Contents：Read and write**；有效期限依公司規定。
+  3. Render 後台 → 這個服務 → Environment：新增 `FP_BACKUP_REPO`＝`你的帳號/finpulse-test-records`、`FP_BACKUP_TOKEN`＝剛產生的金鑰，存檔（會自動重新部署）。
+  4. 選填：`FP_BACKUP_EVERY`（秒，預設 300，最快 60）、`FP_BACKUP_PATH`（預設 `finpulse/test-records.json.gz`）、`FP_BACKUP_API`（行內 GitHub Enterprise 的 API 網址）。
+- 金鑰只放在環境變數與記憶體，不進設定庫、稽核、畫面與錯誤訊息。正式環境不需要這個：資料在行內資料庫，由資料庫備份負責。
+
 ## 模型規劃模式：Agent 自己想步驟
 
 沒接模型時，每一題照「情境」設定好的步驟查資料（規則模式）。接上模型後，客戶要**先後步驟**的問題（「要先做什麼」「該怎麼準備」；也可以設定成同時問好幾件事時也用）改由模型自己決定還要查哪些資料、先後順序；規則模式已查到的資料先交給模型，不重查（OpenAI 相容的 function calling，Azure OpenAI、LiteLLM、vLLM、Ollama 都是同一個格式）：

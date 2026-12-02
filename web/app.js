@@ -1702,8 +1702,13 @@ const P = {
 
   async logs() {
     await need('skills');
-    const items = (await api('GET', '/api/conversations?limit=120')).items;
+    const real = !!S.logsReal, [items, bk] = await Promise.all([api('GET', '/api/conversations?limit=' + (real ? 500 : 120) + (real ? '&real=1' : '')).then(r => r.items), api('GET', '/api/backup')]);
+    const keep = bk.configured ? (bk.last_error ? `<span class="tag bad">備份出問題</span> ${esc(bk.last_error)}` : `<span class="tag ok">自動保存中</span> 每 ${Math.round(bk.every_s / 60)} 分鐘有新資料就備份到私有 GitHub repo${bk.last_ok ? `，上次 ${esc(bk.last_ok.slice(5, 16))}` : ''}${bk.restored && bk.restored.counts && bk.restored.counts.conversations ? `；這次啟動已還原 ${bk.restored.counts.conversations} 則` : ''}；換版或主機休眠後會自動還原`)
+      : '<span class="tag">只存在這台主機</span> 雲端示範站換版或閒置休眠後會清空；請管理者開啟「自動保存到 GitHub」（步驟見 README）';
     return head('對話與追蹤', '每一則對話都留下完整執行軌跡（span 結構對齊 OpenTelemetry，可匯出到任何監控工具）')
+      + `<div class="card" id="realcard"><div class="h2">同仁測試紀錄<small>主管與同仁實際問過的（不含模擬流量與示範腳本）</small></div>
+        <div class="kv2"><b style="font-size:22px">${bk.real_conversations.toLocaleString()}</b><span>則實際對話</span></div><div class="sm" style="margin:6px 0">${keep}</div>
+        <div class="syn"><button class="b${real ? '' : ' l'}" data-fp="${ONK}" data-onclick="S.logsReal=!S.logsReal;renderBack()">${real ? '✓ 只看同仁實際問的' : '只看同仁實際問的'}</button><a class="b l" style="text-decoration:none;display:inline-block" href="/api/conversations/real.csv">下載測試紀錄（CSV）</a>${bk.configured ? `<button class="b l" data-fp="${ONK}" data-onclick="A.backupNow()">立即備份</button>` : ''}</div></div>`
       + `<div class="card"><table><tr><th>#</th><th>時間</th><th>通路</th><th>客戶</th><th>問題</th><th>Agent</th><th>情境</th><th>風險</th><th>結果</th><th></th></tr>${items.map(l => `<tr class="c" data-fp="${ONK}" data-onclick="A.convo(${l.id})"><td>${l.id}</td><td class="mut">${l.at.slice(5, 16)}</td><td>${l.channel === 'staff' ? '行員助理' : '客戶 App'}${l.simulated ? ' <span class="tag m">模擬</span>' : ''}</td><td>${esc(l.customer)}</td><td>${esc(l.text)}</td><td>${esc(l.agents || '—')}</td><td class="mut sm">${esc(skillNames(l.skills) || '未命中')}</td><td>${riskTag(l.risk)}</td><td>${l.ok ? '<span class="tag ok">已回答</span>' : l.handoff ? '<span class="tag g">轉真人</span>' : '<span class="tag bad">有缺口</span>'}</td><td>${l.review_status ? stTag(l.review_status) : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="mut">尚無對話</td></tr>'}</table></div>`;
   },
 };
@@ -1919,6 +1924,7 @@ const A = {
       <div class="g"><b>② 單一文字安裝檔（可以用 Email 寄）</b><div class="mut sm" style="margin-bottom:6px">Email 會擋含 .bat 的壓縮檔。這個 .py 是純文字，裡面帶著同一份內容；在公司電腦執行 <span class="mono">python 檔名.py</span> 就會解出資料夾。</div><a class="b l" style="display:inline-block;text-decoration:none;border-radius:5px;padding:7px 14px;font-weight:900;border:1px solid var(--line);color:var(--navy)" href="/download/installer">下載安裝檔（.py）</a></div>
       <div class="g"><b>③ 從 GitHub</b><div class="mut sm">在公司電腦登入 GitHub，到私有 repo 按 Code → Download ZIP，內容相同。</div></div>
       <div class="note b">需要 Python 3.7 以上，不用裝套件、不用連外網。公司電腦版預設不會把任何內容送到公司外面。啟動後按右上角「模型」填公司 LiteLLM 的網址與金鑰。</div>`); },
+  async backupNow() { await guard(async () => { const r = await api('POST', '/api/backup/now', {}); toast(r.wrote ? '✓ 已備份' : (r.last_error || '沒有新資料，不用再備份'), r.last_error ? 'w' : ''); await renderBack(); }); },
   async voiceBrowser(on) { await guard(async () => { await api('PUT', '/api/llm', {voice: {browser: on}}); S.boot = await api('GET', '/api/bootstrap'); toast(on ? '已允許瀏覽器語音辨識（聲音會送到瀏覽器廠商的雲端）' : '已關閉瀏覽器語音辨識', on ? 'w' : ''); await A.llmQuick(); }); },
   async llmFree(on) { await guard(async () => { const L = await api('PUT', '/api/llm', {free: {enabled: on}}); S.boot.llm = L.active; llmChip(); toast(on ? '已開啟免費線上模型' : '已關閉免費線上模型', on ? '' : 'w'); await A.llmQuick(); }); },
   async llmModels(quiet) { const r = await api('POST', '/api/llm/models', {base_url: $('lq_url').value, api_key: $('lq_key').value}), cur = $('lq_model').value;

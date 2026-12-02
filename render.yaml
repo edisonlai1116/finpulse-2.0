@@ -21,3 +21,9 @@ services:
         sync: false
       - key: FP_LLM_MODEL
         sync: false
+      # 保留同仁的測試對話（選填，強烈建議）：Render 免費方案換版或閒置休眠就會清空資料。
+      # FP_BACKUP_REPO＝另一個私有 repo（owner/name），FP_BACKUP_TOKEN＝只能讀寫那個 repo 內容的 fine-grained 金鑰。
+      - key: FP_BACKUP_REPO
+        sync: false
+      - key: FP_BACKUP_TOKEN
+        sync: false

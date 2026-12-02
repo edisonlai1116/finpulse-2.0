@@ -23,7 +23,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, voice, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -863,13 +863,40 @@ def events(req):
 
 @route("GET", "/api/conversations")
 def conversations(req):
-    where = "WHERE review_status!=''" if req.query.get("review") else ""
+    conds = (["review_status!=''"] if req.query.get("review") else []) + (["simulated=0"] if req.query.get("real") else [])
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
     rows = STORE.q(f"SELECT id,session_id,at,channel,customer_id,text,agents,skills,ok,risk,handoff,latency_ms,tokens,review_reason,review_status,review_by,review_note,simulated FROM conversations {where} ORDER BY id DESC LIMIT ?",
                    (int(req.query.get("limit", 100)),))
     names = {c["id"]: c["name"] for c in STORE.snapshot()["mock_customers"].values()}
     for r in rows:
         r["customer"] = names.get(r["customer_id"], r["customer_id"])
     return {"items": rows}
+
+
+@route("GET", "/api/conversations/real.csv")
+def conversations_csv(req):
+    """同仁實際問過的問題（不含模擬與示範腳本）：問題、回答、有沒有答到、👍👎、轉真人，給 PM 拿去迭代。"""
+    import csv
+    import io
+    fb = {}
+    for e in STORE.q("SELECT conv_id, data FROM events WHERE type='feedback'"):
+        try:
+            fb[e["conv_id"]] = json.loads(e["data"] or "{}").get("value", "")
+        except ValueError:
+            pass
+    rows = STORE.q("SELECT id,at,channel,customer_id,text,reply,skills,ok,handoff,risk,review_status FROM conversations WHERE simulated=0 ORDER BY id")
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["編號", "時間", "通路", "客戶", "問題", "回答", "情境", "答到", "轉真人", "風險", "客戶評價", "審核"])
+    for r in rows:
+        try:
+            ans = " ".join(b.get("text", "") for b in json.loads(r["reply"] or "{}").get("blocks", []))
+        except (ValueError, AttributeError):
+            ans = ""
+        w.writerow([r["id"], r["at"], r["channel"], r["customer_id"], r["text"], ans.replace("**", ""), r["skills"], "是" if r["ok"] else "否",
+                    "是" if r["handoff"] else "", r["risk"], {"up": "👍", "down": "👎"}.get(fb.get(r["id"]), ""), r["review_status"]])
+    STORE.audit(req.user, "下載同仁測試紀錄", "對話與追蹤", f"{len(rows)} 則")
+    return Raw(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"finpulse_test_records_{now()[:10]}.csv")
 
 
 @route("GET", "/api/conversations/(\\d+)")
@@ -1344,6 +1371,22 @@ def _need_data(req, what):
 @route("GET", "/api/llm")
 def llm_get(req):
     return dict(llm.CONN.public(probe=bool(req.query.get("probe"))), can_enter_key=req.secret_ok)
+
+
+@route("GET", "/api/backup")
+def backup_status(req):
+    return backup.status(STORE)
+
+
+@route("POST", "/api/backup/now")
+def backup_now(req):
+    if req.user["role"] not in ("admin", "data", "pm", "manager"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能執行備份")
+    if not backup.config()["ok"]:
+        raise Http(400, "這個環境沒有設定測試紀錄備份（FP_BACKUP_REPO、FP_BACKUP_TOKEN）")
+    wrote = backup.save(STORE, reason="手動")
+    STORE.audit(req.user, "備份測試紀錄", backup.config()["repo"], "已寫入" if wrote else ("沒有新資料" if not backup.STATE["last_error"] else backup.STATE["last_error"]))
+    return dict(backup.status(STORE), wrote=wrote)
 
 
 VOICE_MAX_AUDIO = 3 * 1024 * 1024  # 一句話的錄音上限（約 1–2 分鐘的壓縮音訊）
@@ -2158,7 +2201,10 @@ def main():
         if not boot:
             print("找不到啟用中的系統管理員帳號。", flush=True)
         return
-    if a.simulate:
+    restored = backup.restore_on_start(STORE)  # 雲端示範站：硬碟是暫時的，先把同仁問過的對話從備份放回來
+    if restored:
+        print("已還原測試紀錄：" + "、".join(f"{k} {v} 筆" for k, v in restored.items() if v), flush=True)
+    if a.simulate and not STORE.q("SELECT 1 FROM conversations LIMIT 1"):  # 已經有對話（還原回來的或之前留下的）就不再灌模擬流量
         metrics.simulate(STORE, a.simulate, spread_hours=72)  # 啟動時的示範資料分散在過去三天，監控畫面不會全部擠在同一秒
         if AUTOLEARN:
             learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
@@ -2181,6 +2227,17 @@ def main():
     if a.open:
         import webbrowser
         threading.Timer(0.6, webbrowser.open, (url,)).start()
+    if backup.start(STORE):
+        print(f"測試紀錄每 {backup.config()['every']} 秒（有新資料時）備份到 {backup.config()['repo']}", flush=True)
+        import signal
+
+        def _bye(*_):  # 換版或閒置休眠時主機會送關機訊號：先把最後幾分鐘的紀錄寫出去
+            try:
+                backup.save(STORE, reason="關機前")
+            except Exception as e:  # noqa: BLE001
+                print(f"關機前備份失敗：{type(e).__name__}", flush=True)
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, _bye)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
