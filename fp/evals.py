@@ -130,7 +130,7 @@ def last_judge(store):
     return r
 
 
-def run(store, cfg=None, user=None, save=True, polish=False, progress=None):
+def run(store, cfg=None, user=None, save=True, polish=False, progress=None, label=None):
     """polish=True：實際呼叫目前連線的模型來跑題庫（用來評估一個模型能不能用），結果不覆蓋基準紀錄。
     progress(已跑, 總數)：每跑完一題回報一次（背景工作顯示進度用）。"""
     cfg = cfg or store.snapshot()
@@ -162,7 +162,7 @@ def run(store, cfg=None, user=None, save=True, polish=False, progress=None):
             store.audit(user, "用題庫評測模型", out["model"]["name"] or "未連上模型", f"{out['passed']}／{out['total']} 通過（規則模式 {out['rules_passed']}）；模型規劃 嘗試 {out['model']['plan']['tried']} 題、採用 {out['model']['plan']['used']} 題；改寫採用 {out['model']['accepted']}／{out['model']['blocks']} 段")
     if save:
         store.x("INSERT INTO evalruns(at,by,passed,total,rows) VALUES(?,?,?,?,?)",
-                (out["at"], (user or {}).get("name", "system"), out["passed"], out["total"], json.dumps(rows, ensure_ascii=False)))
+                (out["at"], label or (user or {}).get("name", "system"), out["passed"], out["total"], json.dumps(rows, ensure_ascii=False)))
         if user:
             store.audit(user, "執行評測", f"{out['passed']}／{out['total']} 通過")
     return out
@@ -202,7 +202,7 @@ def stale_mentions(cfg, before, after):
 def impact(store, change_id):
     """核准前影響評估：比較變更前後，哪些題目的通過與否或答案內容會變。"""
     ch = governance.get_change(store, change_id)
-    base = run(store, save=False)
+    base = run(store, label="影響評估（目前上線的設定）")  # 變更前就是目前上線的設定：結果記成一次評測，成效報告的題庫通過率才有資料（審查 U10）
     cand = run(store, cfg=governance.candidate_cfg(store, ch), save=False)
     changed = []
     for b, c in zip(base["rows"], cand["rows"]):

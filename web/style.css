@@ -302,6 +302,7 @@ body.fo #front .tr{display:none}body.fo #front{justify-content:center}
 .lvbig{text-align:center;position:relative}.lvbig small{display:block;font-size:11.5px;letter-spacing:.2em;color:var(--lm)}
 .lvbig b{display:block;font:900 40px Arial;line-height:1.1;color:#fff}.lvbig b.up{color:var(--lg)}.lvbig b.dn{color:var(--ly)}
 .lvbig>span{font-size:12px;color:var(--lm)}
+.lvbig .lvdemo{margin-left:6px;vertical-align:1px}
 .lvbig em{position:absolute;right:-74px;top:22px;font-style:normal;font-size:12px;font-weight:900;background:var(--lg);color:#062014;border-radius:10px;padding:2px 8px;opacity:0;transition:opacity .4s}.lvbig em.on{opacity:1}
 .lvgov{display:flex;justify-content:flex-end;align-items:center;gap:10px;text-align:right}.lvgov b{font-size:15px}.lvgov span{font-size:12px;color:var(--lm);line-height:1.5}
 .lvgov i{font-style:normal;font-weight:900;width:40px;height:40px;border-radius:50%;background:#1D3A66;border:2px solid #4A6491;display:grid;place-items:center}

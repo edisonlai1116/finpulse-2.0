@@ -730,15 +730,16 @@ def chat(req):
             pre = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=False, seen_offers=seen, log=False, session=sess)
             if pre["meta"]["risk"] != "高" and not pre["meta"]["handoff"] and not pre["reply"].get("open_act"):
                 ptxt = runtime.reply_text(pre)
-                job = _pending_start(req, lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt),
-                                     lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt, polish=False))
+                dm = bool(b.get("demo"))
+                job = _pending_start(req, lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt, demo=dm),
+                                     lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt, polish=False, demo=dm))
                 if job:
                     out = _front_view(req, dict(pre, conv_id=None, traceparent=None))
                     # 按鈕與推薦等真正的那一則回來再顯示（才有對話編號）；提到「按下方按鈕」的句子先不給，免得找不到按鈕
                     blocks = [b for b in out["reply"]["blocks"] if not re.search(r"按[^。]{0,8}按鈕|下方按鈕", b.get("text", ""))]
                     out["reply"] = dict(out["reply"], blocks=blocks or out["reply"]["blocks"], actions=[], proactive=None, insight=None)
                     return dict(out, pending=job, preview=True)
-    res = _chat_final(req, cid, text, chan, sid, seen, tp)
+    res = _chat_final(req, cid, text, chan, sid, seen, tp, demo=bool(b.get("demo")))
     if res.get("traceparent"):
         req.out_headers.append(("traceparent", res["traceparent"]))
     return _front_view(req, res)
@@ -756,9 +757,11 @@ def _session_lock(sid):
         return _SESSION_LOCKS.setdefault(sid or "", threading.Lock()) if sid else threading.Lock()
 
 
-def _chat_final(req, cid, text, chan, sid, seen, tp, preview=None, polish=True):
+def _chat_final(req, cid, text, chan, sid, seen, tp, preview=None, polish=True, demo=False):
     with _session_lock(sid):
         res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=polish, seen_offers=seen, traceparent=tp)
+    if demo and res.get("conv_id") and req.auth_mode == "demo":  # 示範腳本自動送出的問題：照常記知識缺口，但成效報告算成模擬、不算實際對話（審查 U10）
+        STORE.x("UPDATE conversations SET simulated=1 WHERE id=?", (res["conv_id"],))
     if preview and res.get("conv_id"):  # 客戶先看過的規則答案也留在執行軌跡裡，事後查得到他看過什麼
         row = STORE.q("SELECT spans FROM traces WHERE conv_id=?", (res["conv_id"],))
         if row:
@@ -2112,7 +2115,7 @@ def main():
             print("找不到啟用中的系統管理員帳號。", flush=True)
         return
     if a.simulate:
-        metrics.simulate(STORE, a.simulate)
+        metrics.simulate(STORE, a.simulate, spread_hours=72)  # 啟動時的示範資料分散在過去三天，監控畫面不會全部擠在同一秒
         if AUTOLEARN:
             learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
     population.index_async(STORE)  # 另開程序建立一百萬位模擬客戶的索引（第一次約半分鐘，之後主檔沿用），不擋住啟動

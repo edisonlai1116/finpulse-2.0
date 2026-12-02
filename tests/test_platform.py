@@ -342,6 +342,22 @@ class MetricsTest(unittest.TestCase):
         self.assertGreater(m["reco_shown"], 0)
         self.assertGreater(m["pending_reviews"], 0)
 
+    def test_demo_numbers_are_labelled(self):
+        # 審查 U10：啟動時的示範資料分散在過去幾天；影響評估跑過的題庫算進成效報告；示範腳本送出的問題算模擬
+        s = fresh()
+        self.addCleanup(s.close)
+        metrics.simulate(s, 30, spread_hours=72)
+        ats = [r["at"] for r in s.q("SELECT at FROM conversations ORDER BY id")]
+        self.assertEqual(ats, sorted(ats))
+        self.assertGreater(len(set(a[:13] for a in ats)), 10)  # 至少分在十幾個不同的小時
+        self.assertLess(ats[0], ats[-1])
+        ch = governance.submit(s, U(s, "u_pm"), "campaigns", "K1", dict(s.snapshot()["campaigns"]["K1"], cap=1000), note="測試")
+        self.assertFalse(s.q("SELECT 1 FROM evalruns"))
+        evals.impact(s, ch["id"])
+        row = s.q("SELECT by, passed, total FROM evalruns")
+        self.assertEqual(len(row), 1)
+        self.assertIn("影響評估", row[0]["by"])
+
 
 class ApiTest(unittest.TestCase):
     @classmethod
@@ -393,6 +409,14 @@ class ApiTest(unittest.TestCase):
         ids = {sp["spanId"] for sp in spans}
         self.assertTrue(all(sp["parentSpanId"] in ids for sp in spans[1:]))
         self.assertTrue(any(sp["name"].startswith("execute_tool ") for sp in spans))
+
+    def test_demo_script_questions_count_as_simulated(self):
+        code, r = self.call("POST", "/api/chat", {"customer": "C002", "text": "房貸利率現在多少", "demo": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(server.STORE.q("SELECT simulated FROM conversations WHERE id=?", (r["conv_id"],))[0]["simulated"], 1)
+        self.assertTrue(server.STORE.q("SELECT 1 FROM kb_gaps WHERE question='房貸利率現在多少'"))  # 知識缺口照記（示範第 2 段要用）
+        code, r = self.call("POST", "/api/chat", {"customer": "C002", "text": "這期帳單多少"})
+        self.assertEqual(server.STORE.q("SELECT simulated FROM conversations WHERE id=?", (r["conv_id"],))[0]["simulated"], 0)
 
     def test_static_files_and_path_traversal(self):
         for path, needle in (("/", "FinPulse"), ("/app.js", "/api/bootstrap"), ("/style.css", "--navy")):

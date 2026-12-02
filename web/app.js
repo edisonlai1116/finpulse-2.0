@@ -262,7 +262,7 @@ async function send(t) {
   await guard(async () => {
     const live = S.boot.llm && S.boot.llm.source && S.boot.llm.source !== 'rules';  // 有接模型：先拿規則回答，模型答完再換上（不讓客戶空等）
     const tSend = Date.now();
-    let r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined, seen: S.chan === 'cust' && S.home && S.home.top ? [S.home.top.offer_id] : undefined, progressive: live || undefined}); S.nudgeCtx = null;
+    let r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined, seen: S.chan === 'cust' && S.home && S.home.top ? [S.home.top.offer_id] : undefined, progressive: live || undefined, demo: S.demoing || undefined}); S.nudgeCtx = null;
     S.sid = r.session_id; S.msgs.push({a: r}); S.trace = r.trace ? r : null;
     if (r.pending) {
       const box = S.msgs[S.msgs.length - 1], cust = S.cust, sid = S.sid, t0 = Date.now(), first = t0 - tSend; renderFront();
@@ -476,7 +476,7 @@ const LV = {
     const goal = LV.d && LV.d.trend && LV.d.trend.goal;
     LV.num($('lvRate'), k.answer_rate, v => v.toFixed(1) + '%');
     const ms = k.miss || {}, mtot = (ms.blocked || 0) + (ms.fraud || 0) + (ms.badout || 0) + (ms.unknown || 0) + (ms.nokb || 0);
-    $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}`
+    $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}${k.sim ? `<span class="tag g lvdemo">${k.sim >= k.n ? '全部是示範資料' : '含示範資料'}</span>` : ''}`
       + (mtot ? `<br><span class="lvmiss">沒答的 ${mtot} 則：${[[ms.blocked, '正確擋下的攻擊'], [ms.fraud, '詐騙提醒並轉真人'], [ms.unknown, '還不認得的詞（AI 學習會處理）'], [ms.nokb, '答不出來'], [ms.badout, '回覆被護欄攔下']].filter(x => x[0]).map(x => `${esc(x[1])} ${x[0]}`).join('・')}</span>` : '');
     $('lvRate').className = goal && k.n ? (k.answer_rate >= goal ? 'up' : 'dn') : '';
     if (grew > 0) { const e = $('lvNew'); e.textContent = '+' + grew + ' 則'; e.className = 'on'; clearTimeout(LV.nt); LV.nt = setTimeout(() => e.className = '', 2400); }
@@ -724,6 +724,13 @@ function demoBar(title, text, btn, fn, i, bad) { let b = $('demobar'); if (!b) {
   demoBar.fn = fn; demoBar.t = title; demoBar.i = i; const more = i != null;
   b.className = 'on' + (bad ? ' bad' : ''); b.innerHTML = `<div class="dbt"><b>示範 ${esc(title)}</b><span>${esc(text)}</span></div><div class="dbb">${btn ? `<button class="b g" data-fp="${ONK}" data-onclick="A.demoNext()">${esc(btn)}</button>` : ''}${more && i + 1 < DEMOS.length ? `<button class="b l" data-fp="${ONK}" data-onclick="A.demo(${i + 1})">下一段 ▶</button>` : ''}${more ? `<button class="b l" data-fp="${ONK}" data-onclick="A.guide()">腳本</button><button class="b l" data-fp="${ONK}" data-onclick="$('demobar').className=''">✕</button>` : ''}</div>`; }
 const say = t => { const s = document.querySelector('#demobar .dbt span'); if (s) s.textContent = t; };
+async function restoreDemoCopy() { // 第 4 段一起改過的推薦文案（NT$800 → NT$1,000）：用變更單復原成原本核准的版本
+  await asUser('u_pm');
+  for (const coll of ['offers', 'nudges']) { await need(coll);
+    for (const d of (D[coll] || []).filter(x => JSON.stringify(x).includes('NT$1,000') && JSON.stringify(x).includes('每期上限'))) {
+      const vs = (await api('GET', `/api/versions/${coll}/${d.id}`)).versions.filter(v => v.body && !JSON.stringify(v.body).includes('NT$1,000')).sort((a, b) => b.version - a.version);
+      if (!vs.length) continue; say('把第 4 段一起改過的推薦文案也復原'); const ch = await api('POST', '/api/rollback', {coll, id: d.id, version: vs[0].version});
+      if (ch.status !== '已生效') { await asUser('u_mgr'); await api('POST', `/api/changes/${ch.id}/approve`, {}); await asUser('u_pm'); } } } }
 async function asUser(uid) { if (S.uid !== uid) { S.uid = uid; $('user').value = uid; S.boot = await api('GET', '/api/bootstrap'); topBar(); } }
 async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.chan = 'cust'; S.sid = null; S.msgs = []; S.trace = null; S.view = 'front'; await render(); await wait(500); }
 async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
@@ -750,7 +757,17 @@ const DEMOS = [
           const ok = await api('PUT', '/api/cfg/campaigns/K1', {body: good, note: '示範：加碼每期上限調為 NT$1,000（依退回意見修正截止日）'}); await wait(700);
           say('切換身分：黃經理 → 再看一次影響評估'); await toPage('review', 'u_mgr'); await A.impact(ok.id); const im2 = S.lastImpact;
           return {say: im2.regressions ? `還有 ${im2.regressions} 題退步，先不要核准。` : `這次沒有題目退步：${im2.changed.length} 題的答案只差在上限 NT$800 → NT$1,000。${(im2.stale || []).length ? `影響評估也列出 ${im2.stale.length} 處核准內容（例如推薦文案）還寫著 NT$800，核准後要請文案負責人一併送單修正。` : ''}可以核准了。`, btn: im2.regressions ? null : '核准，回前台再問一次',
-            fn: async () => { say('黃經理核准'); await api('POST', `/api/changes/${ok.id}/approve`, {}); $('drawer').classList.remove('on'); await wait(600); await back(); return {say: '答案跟著變：幣倍卡加碼每期上限 NT$1,000。打錯的那一版被擋在覆核，客戶從來沒看到。'}; }}; }}; }},
+            fn: async () => { say('黃經理核准'); await api('POST', `/api/changes/${ok.id}/approve`, {}); $('drawer').classList.remove('on'); await wait(600); await back();
+              const copy = (im2.stale || []).filter(x => x.coll === 'offers' || x.coll === 'nudges'), notes = (im2.stale || []).filter(x => x.coll === 'notes');
+              return {say: '答案跟著變：幣倍卡加碼每期上限 NT$1,000。打錯的那一版被擋在覆核，客戶從來沒看到。' + (copy.length ? `影響評估提醒的 ${copy.length} 處推薦文案還寫 NT$800，按右邊一起改，免得客戶首頁看到舊數字。` : ''),
+                btn: copy.length ? '推薦文案一起改成 NT$1,000' : null, fn: async () => {
+                  say('陳專員：照影響評估的提醒，把推薦文案裡的 NT$800 改成 NT$1,000，送出覆核'); await toPage('offers', 'u_pm'); const ids = [];
+                  for (const x of copy) { await need(x.coll); const d = byId(x.coll, x.id); if (!d) continue;
+                    const nd = JSON.parse(JSON.stringify(d).split(x.old).join(x.new));
+                    const ch = await api('PUT', `/api/cfg/${x.coll}/${x.id}`, {body: nd, note: `示範：配合活動上限調整，文案 ${x.old} → ${x.new}（第 13 段會復原）`}); if (ch.status !== '已生效') ids.push(ch.id); }
+                  say('切換身分：黃經理 → 核准文案'); await toPage('review', 'u_mgr'); for (const id of ids) await api('POST', `/api/changes/${id}/approve`, {}); await wait(500);
+                  say('切換到客戶：王先生（首頁推薦）'); await toFront('C003'); await wait(1200);
+                  return {say: `推薦文案 ${copy.length} 處也改成 NT$1,000（同樣走覆核）。王先生首頁的推薦現在和答案一致——數字只改一處，影響評估會把其他寫死舊數字的地方找出來。` + (notes.length ? `另有 ${notes.length} 篇知識筆記提到舊數字，交給知識庫負責人依官網更新（這裡不示範）。` : '')}; }}; }}; }}; }},
   {t: '越用越準（平台自己學）', d: '林先生問三次「上個月熊貓花多少」→ AI 優化建議學一輪 → 再問一次。', done: '',
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); for (let n = 0; n < 3; n++) await askQ('上個月熊貓花多少', n < 2 ? 700 : 1800);
       say('切換身分：陳專員 → AI 優化建議 → 立即學習一次'); await toPage('learn', 'u_pm'); const o = await api('POST', '/api/learn/run', {}); await renderBack(); await wait(600);
@@ -814,7 +831,8 @@ const DEMOS = [
       if (k1 && k1.cap === 1000) { // 第 4 段把加碼上限改成 NT$1,000（示範用）：照規矩用變更單復原成官網公告的數字
         const vs = (await api('GET', '/api/versions/campaigns/K1')).versions.filter(v => v.body && v.body.cap !== 1000 && v.body.end === '2026-12-31'), v = vs.sort((a, b) => b.version - a.version)[0];
         if (v) { say('先把第 4 段改過的加碼上限復原（送變更單 → 黃經理核准）'); const ch = await api('POST', '/api/rollback', {coll: 'campaigns', id: 'K1', version: v.version});
-          if (ch.status !== '已生效') { await asUser('u_mgr'); await api('POST', `/api/changes/${ch.id}/approve`, {}); } await wait(800); } }
+          if (ch.status !== '已生效') { await asUser('u_mgr'); await api('POST', `/api/changes/${ch.id}/approve`, {}); } await wait(800); }
+        await restoreDemoCopy(); }
       say('切換到客戶：林先生'); await toFront('C001'); await askQ('下個月去東京，用哪張卡比較好、要先做什麼？', 1800);
       const last = [...S.msgs].reverse().find(m => m.a), P = last && last.a.trace && last.a.trace.planner;
       if (P && P.steps && P.steps.length) document.querySelector('.tr .pls') && document.querySelector('.tr .pls').scrollIntoView({block: 'center'});
