@@ -196,12 +196,12 @@ PENDING_MAX_S = 1800  # 打字同意只承接這麼久以內提出的代辦（�
 def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True,
          typed_consent=True, traceparent=None):
     """一個對話回合。traceparent：呼叫端（App）帶來的 W3C 追蹤標頭，合法就讓這一則接在對方的追蹤底下。"""
-    with otel.recording():  # 這一則裡經過工具閘道與模型的呼叫都記下來，匯出監控時用
-        return _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent,
-                     otel.parse_traceparent(traceparent) if traceparent else None)
+    parent = otel.parse_traceparent(traceparent) if traceparent else None
+    with otel.recording(ctx=otel.new_context(parent)):  # 這一則的追蹤身分＋經過工具閘道與模型的呼叫，匯出監控時用
+        return _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent)
 
 
-def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent, parent):
+def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent):
     t0 = time.perf_counter()
     live_cfg = cfg is None
     cfg = cfg or store.snapshot()
@@ -651,9 +651,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         if reasons and review:  # review=False：分批上線的大量模擬來訪，不灌進人工審核清單
             store.x("UPDATE conversations SET review_reason=?, review_status='待審' WHERE id=?", ("、".join(reasons), conv_id))
         rec = otel.current()
-        stored = {"trace": trace, "spans": spans, "wall_ms": total_ms, "calls": list(rec.events) if rec else []}
-        if parent:
-            stored["traceparent"] = parent
+        stored = {"trace": trace, "spans": spans, "wall_ms": total_ms, "calls": list(rec.events) if rec else [], "otel": rec.ctx if rec else None}
         store.x("INSERT INTO traces VALUES(?,?)", (conv_id, json.dumps(stored, ensure_ascii=False)))
         store.x("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)", (session_id, cid, channel, json.dumps(session, ensure_ascii=False), now()))
         if trace.get("planner"):  # 模型規劃的結果：成效報告算觸發率、採用率、等待時間與 tokens（不另存全文）
@@ -680,7 +678,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             else:
                 store.x("INSERT INTO unmatched VALUES(?,?,?,?,?)", (w, safe_text, customer["name"], 1, now()))
     return {"conv_id": conv_id, "session_id": session_id, "reply": reply, "trace": trace, "spans": spans,
-            "traceparent": otel.traceparent_of(conv_id, parent) if conv_id else None,
+            "traceparent": otel.traceparent(otel.current().ctx) if conv_id and otel.current() and otel.current().ctx else None,
             "meta": {"skills": skills_run, "agents": agents_run, "risk": risk, "ok": ok, "handoff": handoff, "unknown": unknown, "made_by": made_by,
                      "tokens": usage["tokens"], "latency_ms": usage["latency_ms"], "cost": usage["cost"]}}
 

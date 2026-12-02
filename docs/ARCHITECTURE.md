@@ -435,12 +435,14 @@ PoC 階段挑這兩項先做，白牌與備份還原往後放：PoC 的結論要
 | `chat {模型}` | CLIENT | `gen_ai.provider.name`、`gen_ai.request.model`、`gen_ai.response.model`、輸入／輸出 tokens 分開 | **真的呼叫模型才有**；沒接模型就不會出現，也不寫 tokens |
 
 - 工具與模型呼叫依實際時間掛在所屬步驟底下（模型規劃時的查詢掛在 `planner.plan`）。
-- `gen_ai.provider.name` 用慣例的已知值：Azure OpenAI→`azure.ai.openai`、地端（Ollama）→`ollama`、Gemini→`gcp.gemini`、Bedrock→`aws.bedrock`；行內 LiteLLM 這類 OpenAI 相容閘道照 API 格式算 `openai`。
+- `gen_ai.provider.name` 用慣例的已知值：Azure OpenAI→`azure.ai.openai`、Ollama（預設埠 11434）→`ollama`、Gemini→`gcp.gemini`、Bedrock→`aws.bedrock`；行內 LiteLLM、vLLM 這類 OpenAI 相容服務照 API 格式算 `openai`。
 - 規則模式嚴格說是「應用程式決定流程」（慣例裡的 `invoke_workflow`），但 Foundry 外部 Agent 登錄只認 `invoke_agent`，所以兩種模式都用 `invoke_agent`，另用 `fp.mode`（rules／planner）區分。
-- **不輸出對話內容**：客戶原話、回覆、提示詞在慣例裡是選用（Opt-In），而且可能帶個資，一律不送。
+- **不輸出對話內容**：客戶原話、回覆、提示詞在慣例裡是選用（Opt-In），而且可能帶個資，一律不送；平台屬性裡可能帶原話的（語意層對不到的詞）只輸出筆數。
 
-**串接 App 的追蹤**：`/v1/chat`（與內部 `/api/chat`）收 W3C `traceparent` 標頭，合法就沿用 App 的 trace id、根節點掛在 App 的節點底下；回應標頭 `traceparent` 給平台這一則的節點。不合法照 W3C 規定忽略。
+**追蹤編號與時間**：每則對話的 trace id 隨機產生並存在執行軌跡裡（不同環境、重置資料庫後送進同一套監控也不會撞號）；起點在回合一開始就記下（奈秒），對得上 App 那一段的時間。
 
-**主動推送**：部署時設標準環境變數 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（或 `OTEL_EXPORTER_OTLP_ENDPOINT`，自動加 `/v1/traces`），每則對話以 OTLP/HTTP JSON 背景送出（佇列 1,000 筆、失敗重試一次、滿了丟掉並計數，不拖慢回覆）；需要的標頭放 `OTEL_EXPORTER_OTLP_HEADERS`（只在記憶體，畫面只顯示主機）。**預設關閉**。對話追蹤畫面與合規對照「可觀測、可回溯」列即時顯示推送狀態。
+**串接 App 的追蹤**：`/v1/chat`（與內部 `/api/chat`）收 W3C `traceparent` 標頭，合法就沿用 App 的 trace id、根節點掛在 App 的節點底下；回應標頭 `traceparent` 給平台這一則的節點。照 W3C 規定：只收小寫、版本 `ff` 無效、版本 `00` 要剛好 55 字、新版本只讀前 55 字；不合法就忽略、自己開新的追蹤。呼叫端標「不取樣」（flags 最低位元 0）就不主動推送。平台這一段的根節點是 INTERNAL；若行內監控要把它當成「請求」看，由前面的 API 閘道或反向代理產生 SERVER 節點（之後可在平台補）。
+
+**主動推送**：部署時設標準環境變數 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（或 `OTEL_EXPORTER_OTLP_ENDPOINT`，自動加 `/v1/traces`），以 OTLP/HTTP JSON（gzip）背景批次送出（比照 SDK 的 BatchSpanProcessor：最多每秒一批、一批 64 則；佇列 2,000 則、失敗重試一次、滿了丟掉並計數，不拖慢回覆）；需要的標頭放 `OTEL_EXPORTER_OTLP_HEADERS`（只在記憶體）；網址裡帶帳號密碼會轉成 Basic 認證標頭。畫面只顯示主機與埠。**預設關閉**。對話追蹤畫面與合規對照「可觀測、可回溯」列即時顯示推送狀態。
 
 **接法**：行內 OpenTelemetry Collector（`otlphttp` receiver）→ 轉送 Azure Monitor／Google Cloud Trace／AWS X-Ray（ADOT）／Datadog／Grafana Tempo。單則也可以在「對話與追蹤」→「完整追蹤」下載 OTLP/JSON 手動送。

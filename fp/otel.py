@@ -16,10 +16,12 @@ GenAI 慣例的名稱（`invoke_agent`、`execute_tool`、`chat`、`gen_ai.*` �
   預設關閉；背景佇列送，不拖慢回覆；佇列滿就丟並計數。標頭（例如金鑰）讀 `OTEL_EXPORTER_OTLP_HEADERS`，只放記憶體。
 """
 import hashlib
+import gzip
 import json
 import os
 import queue
 import re
+import secrets
 import threading
 import time
 import urllib.parse
@@ -53,8 +55,8 @@ class Recording:
     """包住一則對話：期間經過工具閘道與模型的呼叫都記下來（時間從這則開始算，毫秒）。
     可巢狀：離開時還原外層，並把這一層記到的事件也交給外層（例如「上場前檢查」包住好幾則對話，統計全部的模型呼叫）。"""
 
-    def __init__(self, limit=200):
-        self.limit = limit
+    def __init__(self, limit=200, ctx=None):
+        self.limit, self.ctx = limit, ctx
 
     def __enter__(self):
         self.prev = getattr(_local, "rec", None)
@@ -74,8 +76,8 @@ class Recording:
         return round((t - self.t0) * 1000, 2)
 
 
-def recording(limit=200):
-    return Recording(limit)
+def recording(limit=200, ctx=None):
+    return Recording(limit, ctx)
 
 
 def current():
@@ -99,7 +101,7 @@ def provider_name(source, kind, base_url=""):
     host = (urllib.parse.urlparse(base_url or "").hostname or "").lower()
     if kind == "azure_openai" or host.endswith(".openai.azure.com"):
         return "azure.ai.openai"
-    if source == "local" or host.endswith("ollama.com") or ":11434" in (base_url or ""):
+    if host.endswith("ollama.com") or ":11434" in (base_url or ""):  # Ollama 的預設埠；其他地端服務（vLLM、LM Studio）是 OpenAI 相容格式
         return "ollama"
     for suffix, name in ((".services.ai.azure.com", "azure.ai.inference"), ("generativelanguage.googleapis.com", "gcp.gemini"),
                          ("aiplatform.googleapis.com", "gcp.vertex_ai"), ("amazonaws.com", "aws.bedrock"), ("anthropic.com", "anthropic"),
@@ -111,26 +113,61 @@ def provider_name(source, kind, base_url=""):
 
 # ---------------------------------------------------------------- W3C traceparent
 
-_TP = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
+_TP = re.compile(r"^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 
 
 def parse_traceparent(value):
-    """合法就回 {"trace_id", "parent_id", "flags"}，不合法或全零回 None（照 W3C 規定忽略）。"""
-    m = _TP.match((value or "").strip().lower())
-    if not m or set(m.group(1)) == {"0"} or set(m.group(2)) == {"0"}:
+    """照 W3C Trace Context 解析：只收小寫十六進位；版本 ff 無效；版本 00 必須剛好 55 字；
+    更新的版本只讀前 55 字（後面要接「-」）。不合法或全零回 None（照規定忽略，自己開新的追蹤）。"""
+    v = (value or "").strip()
+    if len(v) > 512:
         return None
-    return {"trace_id": m.group(1), "parent_id": m.group(2), "flags": m.group(3)}
+    if len(v) > 55 and not v.startswith("00-") and v[55] == "-":
+        v = v[:55]
+    m = _TP.match(v)
+    if not m or m.group(1) == "ff" or set(m.group(2)) == {"0"} or set(m.group(3)) == {"0"}:
+        return None
+    return {"trace_id": m.group(2), "parent_id": m.group(3), "flags": m.group(4)}
 
 
-def ids(conv_id, parent=None):
-    """這則對話的 trace id 與根節點 span id（固定可重算：同一則對話每次匯出都一樣）。"""
-    trace_id = parent["trace_id"] if parent else hashlib.md5(f"fp-conv-{conv_id}".encode()).hexdigest()
-    return trace_id, hashlib.md5(f"{trace_id}-{conv_id}-root".encode()).hexdigest()[:16]
+def new_context(parent=None):
+    """這一則對話的追蹤身分：trace id 隨機產生（不同環境、重置資料庫後也不會撞號），呼叫端有帶就沿用對方的；
+    起點在回合一開始就記下（奈秒），對得上 App 那一段的時間。"""
+    return {"trace_id": parent["trace_id"] if parent else secrets.token_hex(16), "root_id": secrets.token_hex(8),
+            "parent_id": parent["parent_id"] if parent else None, "flags": parent["flags"] if parent else "01",
+            "start_ns": time.time_ns()}
 
 
-def traceparent_of(conv_id, parent=None):
-    trace_id, root = ids(conv_id, parent)
-    return f"00-{trace_id}-{root}-{(parent or {}).get('flags', '01')}"
+def context_of(c):
+    """從存下來的對話取追蹤身分；舊紀錄（0.26.14 以前）沒有就用對話編號推算，起點用紀錄時間。"""
+    ctx = c.get("otel")
+    if ctx:
+        return ctx
+    from datetime import datetime
+    parent = c.get("traceparent") or None
+    trace_id = parent["trace_id"] if parent else hashlib.md5(f"fp-conv-{c['id']}".encode()).hexdigest()
+    try:
+        t0 = int(datetime.fromisoformat(c["at"]).timestamp() * 1e9)
+    except (ValueError, TypeError, KeyError):
+        t0 = 0
+    return {"trace_id": trace_id, "root_id": hashlib.md5(f"{trace_id}-{c['id']}-root".encode()).hexdigest()[:16],
+            "parent_id": parent["parent_id"] if parent else None, "flags": (parent or {}).get("flags", "01"), "start_ns": t0}
+
+
+def traceparent(ctx):
+    return f"00-{ctx['trace_id']}-{ctx['root_id']}-{ctx.get('flags') or '01'}"
+
+
+def sampled(ctx):
+    """呼叫端標了「不取樣」（flags 最低位元是 0）就不主動推送，照對方的取樣決定。"""
+    try:
+        return bool(int(ctx.get("flags") or "01", 16) & 1)
+    except ValueError:
+        return True
+
+
+# 平台自己的屬性裡，可能帶客戶原話的只輸出筆數（例如語意層對不到的詞）
+_TEXTY = {"unknown"}
 
 
 # ---------------------------------------------------------------- 匯出
@@ -166,13 +203,8 @@ def _agent_of(cfg, names):
 
 def export(c, cfg, version=""):
     """c：/api/conversations/{id} 的內容（含 spans、calls、wall_ms、traceparent）。回 OTLP/JSON（ExportTraceServiceRequest）。"""
-    from datetime import datetime
-    try:
-        t0 = int(datetime.fromisoformat(c["at"]).timestamp() * 1e9)
-    except (ValueError, TypeError, KeyError):
-        t0 = 0
-    parent = c.get("traceparent") or None
-    trace_id, root_id = ids(c["id"], parent)
+    ctx = context_of(c)
+    t0, trace_id, root_id = int(ctx.get("start_ns") or 0), ctx["trace_id"], ctx["root_id"]
     sid = lambda n: hashlib.md5(f"{trace_id}-{c['id']}-{n}".encode()).hexdigest()[:16]
     ns = lambda ms: str(t0 + int(ms * 1e6))
     names = [x for x in str(c.get("agents") or "").split("、") if x]
@@ -200,15 +232,16 @@ def export(c, cfg, version=""):
     wall = float(c.get("wall_ms") or 0)
     root = {"traceId": trace_id, "spanId": root_id, "name": f"{INVOKE_AGENT} {agent.get('name')}", "kind": KIND_INTERNAL,
             "startTimeUnixNano": ns(0), "endTimeUnixNano": ns(wall), "attributes": _attrs(root_attrs), "status": {}}
-    if parent:
-        root["parentSpanId"] = parent["parent_id"]
+    if ctx.get("parent_id"):
+        root["parentSpanId"] = ctx["parent_id"]
     spans, stages, cur = [root], [], 0.0
     for i, sp in enumerate(c.get("spans", [])):
         start = sp["t"] if isinstance(sp.get("t"), (int, float)) else cur  # 舊紀錄沒有起點：依序排
         cur = start + sp["ms"]
         node = {"traceId": trace_id, "spanId": sid(i), "parentSpanId": root_id, "name": sp["name"], "kind": KIND_INTERNAL,
                 "startTimeUnixNano": ns(start), "endTimeUnixNano": ns(start + sp["ms"]),
-                "attributes": _attrs(dict({"fp.kind": sp["kind"]}, **{f"fp.{k}": v for k, v in (sp.get("attrs") or {}).items()})), "status": {}}
+                "attributes": _attrs(dict({"fp.kind": sp["kind"]}, **{(f"fp.{k}_count" if k in _TEXTY else f"fp.{k}"): (len(v) if k in _TEXTY and isinstance(v, (list, tuple)) else v)
+                                                                      for k, v in (sp.get("attrs") or {}).items()})), "status": {}}
         spans.append(node)
         stages.append((start, start + sp["ms"], node["spanId"]))
 
@@ -260,12 +293,25 @@ def _headers():
     return out
 
 
+def _split_userinfo(url):
+    """網址裡帶帳號密碼（http://帳號:密碼@主機）時，拿出來改成 Basic 認證標頭；網址本身不再帶密碼。"""
+    import base64
+    u = urllib.parse.urlparse(url)
+    if not u.username:
+        return url, {}
+    netloc = u.hostname + (f":{u.port}" if u.port else "")
+    cred = base64.b64encode(f"{urllib.parse.unquote(u.username)}:{urllib.parse.unquote(u.password or '')}".encode()).decode()
+    return urllib.parse.urlunparse(u._replace(netloc=netloc)), {"Authorization": "Basic " + cred}
+
+
 class Pusher:
-    """背景送出：回覆不等監控；送不出去最多重試一次，失敗計數，不影響服務。"""
+    """背景批次送出（比照 OpenTelemetry SDK 的 BatchSpanProcessor）：回覆不等監控；最多每秒送一批、一批最多 BATCH 則，
+    gzip 壓縮；送不出去重試一次，失敗計數，不影響服務。佇列滿了就丟並計數（監控不能拖垮對客服務）。"""
+    BATCH, WAIT_S, TIMEOUT_S = 64, 1.0, 5
 
     def __init__(self):
-        self.q = queue.Queue(maxsize=1000)
-        self.stats = {"sent": 0, "failed": 0, "dropped": 0, "last_error": "", "last_at": ""}
+        self.q = queue.Queue(maxsize=2000)
+        self.stats = {"sent": 0, "batches": 0, "failed": 0, "dropped": 0, "last_error": "", "last_at": ""}
         self.thread = None
         self.lock = threading.Lock()
 
@@ -274,8 +320,9 @@ class Pusher:
 
     def info(self):
         ep = _endpoint()
-        host = urllib.parse.urlparse(ep).netloc if ep else ""
-        return dict(self.stats, enabled=bool(ep), target=host, semconv=SEMCONV, headers=len(_headers()))  # 只給主機，不給完整網址與標頭內容
+        u = urllib.parse.urlparse(ep) if ep else None
+        host = (u.hostname or "") + (f":{u.port}" if u and u.port else "") if u else ""  # 只給主機與埠：網址裡的帳號密碼、路徑都不顯示
+        return dict(self.stats, enabled=bool(ep), target=host, semconv=SEMCONV, headers=len(_headers()))
 
     def push(self, payload):
         if not self.configured():
@@ -291,26 +338,40 @@ class Pusher:
             self.stats["dropped"] += 1
             return False
 
-    def _send(self, payload):
-        req = urllib.request.Request(_endpoint(), data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST",
-                                     headers=dict({"Content-Type": "application/json"}, **_headers()))
-        with urllib.request.urlopen(req, timeout=5) as r:
+    def _send(self, payloads):
+        merged = {"resourceSpans": [rs for p in payloads for rs in p.get("resourceSpans", [])]}
+        body = gzip.compress(json.dumps(merged, ensure_ascii=False).encode("utf-8"))
+        url, auth = _split_userinfo(_endpoint())
+        hdr = dict({"Content-Type": "application/json", "Content-Encoding": "gzip"}, **auth)
+        hdr.update(_headers())
+        req = urllib.request.Request(url, data=body, method="POST", headers=hdr)
+        with urllib.request.urlopen(req, timeout=self.TIMEOUT_S) as r:
             r.read()
 
     def _run(self):
         from .store import now
         while True:
-            payload = self.q.get()
+            batch = [self.q.get()]
+            end = time.time() + self.WAIT_S
+            while len(batch) < self.BATCH:  # 湊一批：最多等 1 秒或湊滿
+                left = end - time.time()
+                if left <= 0:
+                    break
+                try:
+                    batch.append(self.q.get(timeout=left))
+                except queue.Empty:
+                    break
             for attempt in (0, 1):
                 try:
-                    self._send(payload)
-                    self.stats["sent"] += 1
+                    self._send(batch)
+                    self.stats["sent"] += len(batch)
+                    self.stats["batches"] += 1
                     self.stats["last_at"] = now()
                     break
-                except Exception as e:  # 監控端掛掉不能拖垮服務：記下原因（不含標頭）就好
+                except Exception as e:  # 監控端掛掉不能拖垮服務：記下原因（不含標頭與網址）就好
                     if attempt:
-                        self.stats["failed"] += 1
-                        self.stats["last_error"] = type(e).__name__ + ": " + str(getattr(e, "reason", e))[:120]
+                        self.stats["failed"] += len(batch)
+                        self.stats["last_error"] = type(e).__name__ + (f"（HTTP {e.code}）" if hasattr(e, "code") else "")
                     else:
                         time.sleep(0.5)
 

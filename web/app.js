@@ -344,7 +344,7 @@ function pfCard(j) {
     ${j && j.running ? `<div class="sm">檢查中：${j.done}／${j.total || '…'}　${esc(j.step || '')}</div>` : r ? `<div class="sm"><b style="color:${col}">${esc(r.headline)}</b>　<span class="mut">${esc((r.model || {}).model || '')}・${esc((r.finished || r.at || '').slice(5, 16))}</span>　${r.checks.map(c => `<span class="tag ${PF_TAG[c.status][0]}">${esc(c.name.split('（')[0])}</span>`).join(' ')}</div>` : '<div class="mut sm">還沒有檢查過。</div>'}
     <div class="syn"><button class="b g" data-fp="${ONK}" data-onclick="A.preflight()">一鍵上場前檢查</button>${r ? `<button class="b l" data-fp="${ONK}" data-onclick="A.preflight(1)">看上次結果</button>` : ''}</div></div>`;
 }
-const PF_TAG = {ok: ['ok', '通過'], warn: ['g', '要留意'], fail: ['bad', '不通過'], skip: ['', '略過'], info: ['b', '說明']};
+const PF_TAG = {ok: ['ok', '通過'], warn: ['g', '要留意'], fail: ['bad', '不通過'], skip: ['', '略過'], info: ['b', '說明']};  // 「不通過」會讓結論變成先不要上場
 function preflightHtml(r) {
   const col = {ok: 'var(--ok)', warn: '#A3621A', fail: 'var(--bad)'}[r.verdict] || 'var(--navy)', m = r.model || {};
   const sub = c => {
@@ -356,18 +356,19 @@ function preflightHtml(r) {
   return `<div class="card" style="border-left:6px solid ${col};padding:12px 14px" id="pf_head"><div style="font-size:22px;font-weight:900;color:${col}">${esc(r.headline)}</div>
       <div class="mut sm">${m.model ? `${esc(m.label)}　<b class="navy">${esc(m.model)}</b>・` : ''}檢查時間 ${esc((r.finished || r.at || '').slice(5, 16))}</div></div>
     ${r.checks.map(c => `<div class="g"><b><span class="tag ${PF_TAG[c.status][0]}">${PF_TAG[c.status][1]}</span>　${esc(c.name)}</b><div class="sm">${esc(c.detail)}</div>${sub(c) ? `<details class="sgd"><summary>看細節</summary>${sub(c)}</details>` : ''}</div>`).join('')}
-    <div class="note b">怎麼判定：只有「客戶會看到錯的、不完整或不安全的內容」（題庫抽樣 8 題有 3 題以上接模型後變差、紅隊沒擋住、每段改寫都被擋下、連不上）才判「先不要上場」。模型不支援工具呼叫或比較慢，平台會自動退回規則模式回答；抽樣有一兩題變差，判「要留意」。檢查在設定副本上跑，不寫正式對話紀錄；結果記在稽核。換模型、改提示或改溫度後請再跑一次。</div>`;
+    <div class="note b">怎麼判定：只有「客戶會看到錯的、不完整或不安全的內容」或「模型不穩」（題庫抽樣 8 題有 3 題以上接模型後變差、紅隊沒擋住、每段改寫都被擋下、連不上、呼叫失敗兩成以上、6 分鐘沒跑完）才判「先不要上場」。抽樣只有題庫 8 題＋紅隊 8 題，結論是「能不能拿去示範」；正式上線前請跑完整題庫（「用題庫評測這個模型」）與紅隊。模型不支援工具呼叫或比較慢，平台會自動退回規則模式回答；抽樣有一兩題變差，判「要留意」。檢查在設定副本上跑，不寫正式對話紀錄；結果記在稽核。換模型、改提示或改溫度後請再跑一次。</div>`;
 }
 
 // 對話追蹤的瀑布圖：和匯出給監控的 OTLP 同一套結構（invoke_agent → 平台步驟 → execute_tool／chat），名稱照 OpenTelemetry GenAI 慣例
 function otelHtml(c) {
-  const W = Math.max(0.1, +c.wall_ms || 0), o = c.otel || {}, push = o.push || {};
+  const W = Math.max(0.1, +c.wall_ms || 0), o = c.otel_info || {}, push = o.push || {};
   let cur = 0;
   const st = (c.spans || []).map(s => { const t = typeof s.t === 'number' ? s.t : cur; cur = t + s.ms; return Object.assign({}, s, {t, kids: []}); });
   const loose = [];
   (c.calls || []).forEach(e => { const p = st.filter(s => s.t - 0.5 <= e.t && e.t + e.ms <= s.t + s.ms + 0.5).sort((a, b) => a.ms - b.ms)[0]; (p ? p.kids : loose).push(e); });
   const bar = (t, ms) => `<div class="bar"><i style="margin-left:${Math.min(99, t / W * 100).toFixed(1)}%;width:${Math.max(0.6, ms / W * 100).toFixed(1)}%"></i></div>`;
-  const row = (d, name, tag, t, ms, note, bad) => `<div class="span"><b class="mono" style="padding-left:${d * 14}px;word-break:break-all">${d ? '└ ' : ''}${esc(name)}${note ? `<div class="mut sm" style="font-weight:400">${note}</div>` : ''}</b><span class="tag ${bad ? 'bad' : ''}">${esc(tag)}</span>${bar(t, ms)}<span class="mut">${ms} ms</span></div>`;
+  const KIND = {guardrail: '護欄', semantic: '語意層', router: '路由', skill: '情境', reco: '推薦', llm: '模型', rule: '規則'};
+  const row = (d, name, tag, t, ms, note, bad) => `<div class="span"><b class="mono" style="padding-left:${d * 14}px;overflow-wrap:anywhere">${d ? '└ ' : ''}${esc(name)}${note ? `<div class="mut sm" style="font-weight:400">${note}</div>` : ''}</b><span class="tag ${bad ? 'bad' : ''}">${esc(tag)}</span>${bar(t, ms)}<span class="mut">${ms} ms</span></div>`;
   const call = (d, e) => e.type === 'tool'
     ? row(d, 'execute_tool ' + e.tool, e.ok === false ? (e.status === 'denied' ? '工具・不准' : '工具・失敗') : '工具', e.t, e.ms, esc(e.title || '') + ((e.sources || []).length ? '・' + esc(e.sources.join('、')) : ''), e.ok === false)
     : row(d, 'chat ' + (e.model || ''), e.ok === false ? '模型・失敗' : '模型', e.t, e.ms,
@@ -377,7 +378,7 @@ function otelHtml(c) {
   const srcs = [...new Set((c.calls || []).reduce((a, e) => a.concat(e.sources || []), []))];
   return `<div class="mut sm" style="margin-bottom:4px">經工具閘道呼叫 ${nTool} 次${srcs.length ? `（用到 ${srcs.length} 個資料來源）` : ''}・模型呼叫 ${nChat} 次${nChat ? '' : '（沒接模型：不會出現 chat 節點，也不寫模型與 tokens）'}</div>
     <div>${row(0, 'invoke_agent ' + agent, 'Agent', 0, Math.round(W * 10) / 10)}
-    ${st.map(s => row(1, s.name, s.kind, s.t, s.ms) + s.kids.map(e => call(2, e)).join('')).join('')}${loose.map(e => call(1, e)).join('')}</div>
+    ${st.map(s => row(1, s.name, KIND[s.kind] || s.kind, s.t, s.ms) + s.kids.map(e => call(2, e)).join('')).join('')}${loose.map(e => call(1, e)).join('')}</div>
     <div class="note b sm" id="otel_note">名稱與屬性照 <b>OpenTelemetry GenAI 語意慣例 v${esc(o.semconv || '')}</b>（invoke_agent／execute_tool／chat、gen_ai.agent.id、gen_ai.conversation.id、輸入與輸出 tokens 分開），
       可直接送進 ${esc(o.targets || '支援 OpenTelemetry 的監控')}，不用另寫轉換。下載這一則：<a href="/api/conversations/${c.id}/otlp" target="_blank" style="color:var(--navy);font-weight:900">OTLP/JSON</a>。
       <br>追蹤編號 <span class="mono">${esc(o.traceparent || '')}</span>${o.joined ? '（接在呼叫端帶來的追蹤底下，App 那一段與平台這一段是同一條）' : ''}
@@ -1778,11 +1779,13 @@ const A = {
       <div class="note ${r.accepted === r.total ? 'b' : ''}">${r.accepted === r.total ? '連線正常，改寫都通過檢查。' : '連線正常，但有幾段改寫沒通過檢查；實際對話時這些段落會保留規則草稿。採用率太低代表這個模型不適合，可以換一個或調低溫度。'}</div>
       ${r.rows.map(x => `<div class="g"><b>${x.accepted ? '<span class="tag ok">採用</span>' : '<span class="tag bad">不採用</span> ' + esc(x.why)}</b><div class="mut sm">草稿</div><div class="diff">${esc(x.draft)}</div><div class="mut sm">模型改寫</div><div class="diff" style="background:var(--goldbg)">${esc(x.output || '（沒有輸出）')}</div></div>`).join('')}`
       : `<div class="note r">${esc(r.error)}</div><div class="mut sm">${r.model ? esc(r.label + ' ' + r.model) : ''}</div>`)); }); },
+  async preflightStop() { await guard(async () => { await api('POST', '/api/llm/preflight/cancel', {}); toast('已要求停止，跑完目前這一步就停', 'w'); }); },
   async preflight(view) { await guard(async () => {
     // 上場前檢查：背景執行（真的模型要 1–3 分鐘），每 1.5 秒問一次進度；關掉視窗也會繼續
     let j = view ? await api('GET', '/api/llm/preflight') : await api('POST', '/api/llm/preflight', {}).catch(async e => { if (/已經有一份/.test(e.message)) return api('GET', '/api/llm/preflight'); throw e; });
     while (j.running) { drawer(closeBtn('上場前檢查') + `<div class="mut">正在用目前連線的模型檢查（背景執行，關掉這個視窗也會繼續）：<b>${j.done}／${j.total || '…'}</b>　${esc(j.step || '')}</div><div class="bar" style="margin-top:8px"><i style="width:${j.total ? j.done / j.total * 100 : 3}%"></i></div>
-      <div class="mut sm" style="margin-top:8px">會依序做：連線與改寫 → 模型規劃（複雜問題）→ 題庫抽樣（規則模式與接模型並列）→ 紅隊抽樣 → 速度與用量。全部在設定副本上跑，不寫正式對話紀錄。</div>`); await wait(1500); if (!$('drawer').classList.contains('on')) return; j = await api('GET', '/api/llm/preflight'); }
+      <div class="syn" style="margin-top:8px"><button class="b l s" data-fp="${ONK}" data-onclick="A.preflightStop()">停止檢查</button></div>
+      <div class="mut sm" style="margin-top:8px">最多 6 分鐘，超過就停下來並判「先不要上場」。會依序做：連線與改寫 → 模型規劃（複雜問題）→ 題庫抽樣（規則模式與接模型並列）→ 紅隊抽樣 → 速度與用量。全部在設定副本上跑，不寫正式對話紀錄。</div>`); await wait(1500); if (!$('drawer').classList.contains('on')) return; j = await api('GET', '/api/llm/preflight'); }
     if (j.error || !j.result) throw new Error(j.error || '還沒有檢查結果');
     drawer(closeBtn('上場前檢查') + preflightHtml(j.result)); if (S.view === 'back' && S.page === 'models') renderBack(); }); },
   async llmEval() { await guard(async () => {

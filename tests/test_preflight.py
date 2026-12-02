@@ -49,7 +49,8 @@ class PreflightTest(unittest.TestCase):
         others = [x["status"] for x in rep["checks"] if x["id"] != "eval"]
         self.assertNotIn("fail", others, json.dumps(rep["checks"], ensure_ascii=False)[:800])
         self.assertEqual(rep["verdict"], "fail" if len(reg) >= 3 else ("warn" if reg or "warn" in others else "ok"))
-        self.assertEqual(rep["headline"], {"ok": "可以上場", "warn": "可以上場，但有幾點要留意", "fail": "先不要上場"}[rep["verdict"]])
+        self.assertEqual(rep["headline"], preflight.HEADLINE[rep["verdict"]])
+        self.assertIn("正式上線前", preflight.HEADLINE["ok"])                                 # 抽樣小：結論講能不能示範
         self.assertEqual(c["planner"]["status"], "ok")
         self.assertEqual([x["tool"] for x in c["planner"]["steps"]], ["compare_overseas", "list_campaigns", "check_limit"])
         self.assertEqual(len(c["eval"]["rows"]), preflight.N_EVAL)
@@ -76,6 +77,37 @@ class PreflightTest(unittest.TestCase):
         c = self.by(rep)
         self.assertIn(c["planner"]["status"], ("warn", "ok"))
         self.assertNotEqual(c["redteam"]["status"], "fail")
+
+    def test_model_dies_midway_is_not_ok(self):
+        srv, _ = fake_llm.make(mode="good")
+        llm.CONN.update({"mode": "local", "local": {"base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1"}, "timeout": 3})
+        killed = []
+
+        def prog(d, t, w):
+            if d == 1 and not killed:  # 連線檢查過了之後模型就斷線
+                srv.shutdown()
+                srv.server_close()
+                killed.append(1)
+        rep = preflight.run(self.s, llm.CONN, progress=prog)
+        c = self.by(rep)
+        self.assertEqual(c["stable"]["status"], "fail", json.dumps(rep["checks"], ensure_ascii=False)[:600])
+        self.assertEqual(rep["verdict"], "fail")
+        self.assertFalse(any(x["used_model"] for x in c["eval"]["rows"]))               # 失敗退回規則草稿，不算模型有參與
+
+    def test_cancel_and_time_limit(self):
+        self.model("good")
+        rep = preflight.run(self.s, llm.CONN, cancel=lambda: True)
+        self.assertEqual(rep["headline"], "檢查已停止，結論不完整")
+        self.assertEqual(self.by(rep)["stopped"]["status"], "skip")
+        rep = preflight.run(self.s, llm.CONN, budget_s=0)
+        self.assertEqual(rep["verdict"], "fail")
+        self.assertIn("超過", self.by(rep)["stopped"]["detail"])
+
+    def test_breaker_is_isolated(self):
+        planner.BREAKER.update(fails=2, until=0.0)
+        self.model("good")
+        preflight.run(self.s, llm.CONN)
+        self.assertEqual(planner.BREAKER["fails"], 2)                                         # 檢查不動正式流量的斷路器
 
 
 if __name__ == "__main__":

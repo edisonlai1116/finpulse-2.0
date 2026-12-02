@@ -77,14 +77,14 @@ class OtelTest(unittest.TestCase):
         r = runtime.turn(self.s, "C001", TOKYO, polish=True)
         spans = self.export(r)
         a = attrs(spans[0])
-        self.assertEqual(a["gen_ai.provider.name"], "ollama")
+        self.assertEqual(a["gen_ai.provider.name"], "openai")   # 假模型不在 Ollama 預設埠：照 OpenAI 相容格式算
         self.assertEqual(a["fp.mode"], "planner")
         chats = [sp for sp in spans if sp["name"].startswith("chat ")]
         self.assertEqual(len(chats), 2)                                   # 查資料一輪、回答一輪
         for sp in chats:
             t = attrs(sp)
             self.assertEqual(sp["kind"], otel.KIND_CLIENT)
-            self.assertEqual((t["gen_ai.operation.name"], t["gen_ai.provider.name"]), ("chat", "ollama"))
+            self.assertEqual((t["gen_ai.operation.name"], t["gen_ai.provider.name"]), ("chat", "openai"))
             self.assertEqual((t["gen_ai.usage.input_tokens"], t["gen_ai.usage.output_tokens"]), ("120", "30"))
             self.assertEqual(t["gen_ai.request.model"], sp["name"].split(" ", 1)[1])
         self.assertEqual((a["gen_ai.usage.input_tokens"], a["gen_ai.usage.output_tokens"]), ("240", "60"))
@@ -111,14 +111,33 @@ class OtelTest(unittest.TestCase):
         self.assertTrue(all(sp["traceId"] == "4bf92f3577b34da6a3ce929d0e0e4736" for sp in spans))
         self.assertEqual(spans[0]["parentSpanId"], "00f067aa0ba902b7")
         self.assertEqual(r["traceparent"], f"00-4bf92f3577b34da6a3ce929d0e0e4736-{spans[0]['spanId']}-01")
-        for bad in ("garbage", "00-" + "0" * 32 + "-00f067aa0ba902b7-01", "00-4bf92f3577b34da6a3ce929d0e0e4736-xyz-01"):
+        for bad in ("garbage", "00-" + "0" * 32 + "-00f067aa0ba902b7-01", "00-4bf92f3577b34da6a3ce929d0e0e4736-xyz-01",
+                    tp.upper(), "ff" + tp[2:], tp + "-extra", "x" * 20000):          # 大寫、版本 ff、版本 00 卻多帶欄位、超長：照 W3C 忽略
             self.assertIsNone(otel.parse_traceparent(bad))
+        self.assertEqual(otel.parse_traceparent("01" + tp[2:] + "-future")["parent_id"], "00f067aa0ba902b7")  # 新版本只讀前 55 字
+        self.assertFalse(otel.sampled(otel.parse_traceparent(tp[:-2] + "00")))     # 呼叫端標不取樣
         r2 = runtime.turn(self.s, "C001", "這期卡費多少？", traceparent="garbage")  # 不合法就照自己的 trace id，不報錯
         self.assertNotEqual(self.export(r2)[0]["traceId"], "4bf92f3577b34da6a3ce929d0e0e4736")
+
+    def test_trace_ids_are_random_and_start_time_is_precise(self):
+        import time
+        t0 = time.time_ns()
+        a = self.export(runtime.turn(self.s, "C001", "這期卡費多少？"))
+        b = self.export(runtime.turn(self.s, "C001", "這期卡費多少？"))
+        self.assertNotEqual(a[0]["traceId"], b[0]["traceId"])                          # 不同環境、重置資料庫後也不會撞號
+        self.assertLess(abs(int(a[0]["startTimeUnixNano"]) - t0), 2 * 10 ** 9)         # 起點是回合開始（奈秒），不是寫紀錄的秒數
+        self.assertNotEqual(int(a[0]["startTimeUnixNano"]) % 10 ** 9, 0)
+
+    def test_customer_words_are_not_exported(self):
+        r = runtime.turn(self.s, "C001", "我是王小明住在幸福路卡片不見了")
+        dump = json.dumps(self.export(r), ensure_ascii=False)
+        self.assertNotIn("王小明", dump)
+        self.assertNotIn("fp.unknown\"", dump)
 
     def test_provider_names(self):
         self.assertEqual(otel.provider_name("cloud", "azure_openai", "https://x.openai.azure.com"), "azure.ai.openai")
         self.assertEqual(otel.provider_name("local", "openai_compat", "http://127.0.0.1:11434/v1"), "ollama")
+        self.assertEqual(otel.provider_name("local", "openai_compat", "http://10.1.2.3:8000/v1"), "openai")   # vLLM 等 OpenAI 相容服務
         self.assertEqual(otel.provider_name("cloud", "openai_compat", "https://generativelanguage.googleapis.com/v1beta/openai"), "gcp.gemini")
         self.assertEqual(otel.provider_name("cloud", "openai_compat", "https://litellm.bank.local/v1"), "openai")
 
@@ -127,7 +146,9 @@ class OtelTest(unittest.TestCase):
 
         class H(BaseHTTPRequestHandler):
             def do_POST(self):
-                got.append((self.path, self.headers.get("Authorization"), json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                import gzip
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                got.append((self.path, self.headers.get("Authorization"), json.loads(gzip.decompress(raw) if self.headers.get("Content-Encoding") == "gzip" else raw)))
                 self.send_response(200)
                 self.end_headers()
 
@@ -137,22 +158,25 @@ class OtelTest(unittest.TestCase):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.shutdown)
-        env = {"OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{srv.server_address[1]}", "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20abc"}
+        env = {"OTEL_EXPORTER_OTLP_ENDPOINT": f"http://svc:Pa55word@127.0.0.1:{srv.server_address[1]}", "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20abc"}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in old.items()])
         p = otel.Pusher()
-        self.assertTrue(p.push({"resourceSpans": []}))
+        self.assertTrue(p.push({"resourceSpans": [{"a": 1}]}))
+        self.assertTrue(p.push({"resourceSpans": [{"b": 2}]}))
         import time
-        for _ in range(50):
-            if got:
+        for _ in range(100):
+            if sum(len(g[2]["resourceSpans"]) for g in got) >= 2:
                 break
             time.sleep(0.05)
         self.assertEqual(got[0][0], "/v1/traces")
         self.assertEqual(got[0][1], "Bearer abc")
+        self.assertEqual(sum(len(g[2]["resourceSpans"]) for g in got), 2)              # 批次送：兩則可能併成一個請求
         info = p.info()
         self.assertTrue(info["enabled"])
         self.assertNotIn("abc", json.dumps(info))                         # 畫面只看得到主機，看不到標頭內容
+        self.assertNotIn("Pa55word", json.dumps(info))                    # 網址裡的帳號密碼也不顯示
         os.environ.pop("OTEL_EXPORTER_OTLP_ENDPOINT")
         self.assertFalse(otel.Pusher().push({"x": 1}))                    # 沒設就不推
 

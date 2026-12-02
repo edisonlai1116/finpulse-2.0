@@ -752,8 +752,9 @@ def conversation(req, cid):
     for e in c.get("calls") or []:
         if e.get("type") == "tool":
             e["title"] = (tl.get(e.get("tool")) or {}).get("title", "")
-    c["otel"] = {"semconv": otel.SEMCONV, "targets": otel.TARGETS, "traceparent": otel.traceparent_of(c["id"], c.get("traceparent")),
-                 "joined": bool(c.get("traceparent")), "push": otel.PUSHER.info()}
+    ctx = otel.context_of(c)
+    c["otel_info"] = {"semconv": otel.SEMCONV, "targets": otel.TARGETS, "traceparent": otel.traceparent(ctx),
+                      "joined": bool(ctx.get("parent_id")), "push": otel.PUSHER.info()}
     return c
 
 
@@ -772,7 +773,8 @@ def _otlp_push(conv_id):
             if rows and t:
                 c = dict(rows[0])
                 c.update(json.loads(t[0]["spans"]))
-                otel.PUSHER.push(otel.export(c, STORE.snapshot(), __version__))
+                if otel.sampled(otel.context_of(c)):  # 呼叫端標「不取樣」就照對方的決定不推
+                    otel.PUSHER.push(otel.export(c, STORE.snapshot(), __version__))
         except Exception as e:  # 監控推送出錯不能影響對話
             print("OTLP 推送準備失敗：", type(e).__name__)
 
@@ -1257,13 +1259,13 @@ def llm_test(req):
 
 # ---------------------------------------------------------------- 上場前檢查（填好模型後一鍵確認能不能上場）
 
-PREFLIGHT = {"running": False, "done": 0, "total": 0, "step": "", "result": None, "error": "", "started": "", "by": ""}
+PREFLIGHT = {"running": False, "done": 0, "total": 0, "step": "", "result": None, "error": "", "started": "", "by": "", "cancel": False}
 _PREFLIGHT_LOCK = threading.Lock()
 
 
 def _preflight_job(user):
     try:
-        r = preflight.run(STORE, llm.CONN, progress=lambda d, t, w: PREFLIGHT.update(done=d, total=t, step=w))
+        r = preflight.run(STORE, llm.CONN, progress=lambda d, t, w: PREFLIGHT.update(done=d, total=t, step=w), cancel=lambda: PREFLIGHT["cancel"])
         PREFLIGHT.update(result=r, error="")
         STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), None, "preflight", json.dumps(r, ensure_ascii=False)))
         STORE.audit(user, "上場前檢查", (r.get("model") or {}).get("model", "") or "（未連線）", r["headline"])
@@ -1289,13 +1291,23 @@ def llm_preflight(req):
     with _PREFLIGHT_LOCK:
         if PREFLIGHT["running"]:
             raise Http(409, f"已經有一份上場前檢查在跑（{PREFLIGHT['by']}，{PREFLIGHT['done']}／{PREFLIGHT['total']}），請等它跑完")
-        PREFLIGHT.update(running=True, done=0, total=0, step="準備中", result=None, error="", started=now(), by=req.user["name"])
+        PREFLIGHT.update(running=True, done=0, total=0, step="準備中", result=None, error="", started=now(), by=req.user["name"], cancel=False)
     threading.Thread(target=_preflight_job, args=(req.user,), daemon=True).start()
     return _preflight_state()
 
 
 @route("GET", "/api/llm/preflight")
 def llm_preflight_state(req):
+    _llm_admin(req)  # 結果含模型名稱與抽樣回答：和模型連線同樣只給系統管理員或數據團隊
+    return _preflight_state()
+
+
+@route("POST", "/api/llm/preflight/cancel")
+def llm_preflight_cancel(req):
+    _llm_admin(req)
+    if PREFLIGHT["running"]:
+        PREFLIGHT["cancel"] = True
+        STORE.audit(req.user, "停止上場前檢查", PREFLIGHT["by"], f"已完成 {PREFLIGHT['done']}／{PREFLIGHT['total']}")
     return _preflight_state()
 
 

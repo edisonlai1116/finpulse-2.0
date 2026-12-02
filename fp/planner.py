@@ -20,6 +20,7 @@ budget_s 整題時間上限。
 import datetime
 import json
 import re
+import threading
 import time
 
 from . import guards, llm, semantic, tools
@@ -77,18 +78,39 @@ def wanted(cfg, plan, text, missed=False):
     return ""
 
 
+_ISO = threading.local()
+
+
+class isolated:
+    """這個執行緒裡改用自己的斷路器（上場前檢查用）：檢查不會重置、也不會觸發正式流量的「連續失敗就暫停」。"""
+
+    def __enter__(self):
+        self.prev = getattr(_ISO, "br", None)
+        _ISO.br = {"fails": 0, "until": 0.0}
+        return self
+
+    def __exit__(self, *exc):
+        _ISO.br = self.prev
+        return False
+
+
+def _br():
+    return getattr(_ISO, "br", None) or BREAKER
+
+
 def breaker_open():
-    return time.time() < BREAKER["until"]
+    return time.time() < _br()["until"]
 
 
 def note_result(ok):
     """記錄模型規劃這次成功或失敗（模型層面）；連續失敗 3 次就暫停 60 秒。"""
+    br = _br()
     if ok:
-        BREAKER.update(fails=0, until=0.0)
+        br.update(fails=0, until=0.0)
     else:
-        BREAKER["fails"] += 1
-        if BREAKER["fails"] >= 3:
-            BREAKER.update(fails=0, until=time.time() + 60)
+        br["fails"] += 1
+        if br["fails"] >= 3:
+            br.update(fails=0, until=time.time() + 60)
 
 
 def specs(cfg, agent, channel):
