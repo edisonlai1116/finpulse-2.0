@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT,
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, customer_id TEXT, channel TEXT, state TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS unmatched(term TEXT PRIMARY KEY, sample TEXT, customer TEXT, count INTEGER, at TEXT);
 DROP TABLE IF EXISTS population;  -- 舊版把一萬位模擬客戶的索引放在這裡；現在在獨立的索引檔（見 fp/population.py）
+CREATE TABLE IF NOT EXISTS conv_refs(ref TEXT PRIMARY KEY, conv_id INTEGER UNIQUE);
 CREATE TABLE IF NOT EXISTS kb_gaps(question TEXT PRIMARY KEY, customer TEXT, channel TEXT, nearest TEXT, count INTEGER, at TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS kb_vectors(note_id TEXT, heading TEXT, hash TEXT, model TEXT, dim INTEGER, vec BLOB, at TEXT, PRIMARY KEY(note_id, heading));
 CREATE TABLE IF NOT EXISTS judgeruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, model TEXT, summary TEXT, rows TEXT);
@@ -87,13 +88,23 @@ class Store:
             self.db.commit()
             return cur.lastrowid
 
+    def bump(self, insert_sql, insert_args, update_sql, update_args):
+        """「沒有就新增、有就累加」一次做完（審查 U2）：先 INSERT OR IGNORE，沒新增到才 UPDATE。
+        不用「先查再新增」——兩個請求同時問同一題時會撞唯一鍵。也不用 ON CONFLICT（舊版 SQLite 不支援）。"""
+        with self.lock:
+            cur = self.db.execute(insert_sql.replace("INSERT INTO", "INSERT OR IGNORE INTO", 1), insert_args)
+            if cur.rowcount == 0:
+                self.db.execute(update_sql, update_args)
+            self.db.commit()
+            return cur.rowcount == 1
+
     def is_empty(self):
         return not self.q("SELECT 1 FROM docs LIMIT 1")
 
     def reset(self, config, wipe=True):
         """載入初始設定。wipe=True 會清掉所有營運資料（對話、變更、稽核）。"""
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv", "conv_refs"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

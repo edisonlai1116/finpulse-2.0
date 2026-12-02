@@ -97,8 +97,35 @@ def handoff_issue(store, cfg, conv_id, client):
     return code
 
 
+def conv_ref(store, conv_id):
+    """對外的對話代號（審查 U4）：隨機、猜不到；內部仍用流水號。同一則對話固定同一個代號。"""
+    with store.lock:
+        r = store.db.execute("SELECT ref FROM conv_refs WHERE conv_id=?", (int(conv_id),)).fetchone()
+        if r:
+            return r["ref"]
+        ref = "cv_" + secrets.token_urlsafe(16)
+        store.db.execute("INSERT INTO conv_refs(ref,conv_id) VALUES(?,?)", (ref, int(conv_id)))
+        store.db.commit()
+        return ref
+
+
+def resolve_conv(store, ref):
+    """conversation_ref（cv_…）或舊的數字編號 → 內部對話編號；認不得回 None。數字編號照收（/v1 只加不改），但一律再驗擁有者與客戶。"""
+    ref = str(ref or "").strip()
+    if ref.isdigit():
+        return int(ref)
+    if ref.startswith("cv_") and len(ref) <= 64:
+        r = store.q("SELECT conv_id FROM conv_refs WHERE ref=?", (ref,))
+        return r[0]["conv_id"] if r else None
+    return None
+
+
 def _own(store, conv_id, client):
     return bool(store.q("SELECT 1 FROM events WHERE conv_id=? AND type='api' AND data=?", (int(conv_id), json.dumps({"client": client["id"]}, ensure_ascii=False))))
+
+
+def owns(store, conv_id, client):
+    return _own(store, conv_id, client)
 
 
 def _use_code(store, conv_id, client, code):
@@ -324,13 +351,29 @@ def public_reco(p):
     return {"title": p.get("offer", ""), "text": p.get("text", ""), "call_to_action": p.get("cta", ""), "reason": p.get("why", ""), "offer_id": p.get("offer_id", "")}
 
 
-def public_reply(res, channel, model_on=None):
+def action_items(names, cat):
+    """按鈕的結構化說明（審查 U3）：App 依 type 決定按下去做什麼。
+    act＝代客戶辦理，要先呼叫 /v1/act 取確認內容，客戶在 App 按同意後再送一次才執行；handoff＝轉真人；reply＝把按鈕文字當成客戶的下一句送回 /v1/chat。"""
+    out = []
+    for n in names or []:
+        if n in cat:
+            out.append({"id": n, "label": n, "type": "act", "needs_consent": True})
+        elif "轉接" in n or "專員" in n or "客服" in n:
+            out.append({"id": n, "label": n, "type": "handoff", "needs_consent": False})
+        else:
+            out.append({"id": n, "label": n, "type": "reply", "needs_consent": False})
+    return out
+
+
+def public_reply(res, channel, model_on=None, cat=None, ref=None):
     """把內部的回合結果轉成對外格式。內部的執行軌跡、成本、規則代號不外流。"""
     rp, meta = res["reply"], res["meta"]
-    out = {"conversation_id": res["conv_id"], "session_id": res["session_id"], "answered": bool(meta.get("ok")), "handoff": bool(meta.get("handoff")),
+    cat = cat or {}
+    out = {"conversation_id": res["conv_id"], "conversation_ref": ref or "", "session_id": res["session_id"], "answered": bool(meta.get("ok")), "handoff": bool(meta.get("handoff")),
            "risk": meta.get("risk", ""), "format": "markdown",
            "messages": [{"type": KINDS.get(b.get("kind"), "text"), "text": b.get("text", "")} for b in rp.get("blocks", []) if b.get("text")],
-           "actions": rp.get("actions", []), "sources": rp.get("sources", []), "agents": meta.get("agents", []),
+           "actions": rp.get("actions", []), "action_items": action_items(rp.get("actions", []), cat),
+           "sources": rp.get("sources", []), "agents": meta.get("agents", []),
            "generated_by": "model" if rp.get("made_by") == "model" else "rules",
            "marketing_paused": bool(rp.get("quiet")),
            # 開場揭露依「這個通路＋目前有沒有接模型」決定，整段對話固定；逐則由誰寫看 generated_by
@@ -345,17 +388,31 @@ def public_reply(res, channel, model_on=None):
     return out
 
 
-def handoff_context(store, cfg, conv_id, client, code=None):
+_READ_NOTED = {}
+
+
+def handoff_context(store, cfg, conv_id, client, code=None, customer=None, audit=True, check_customer=True):
     """轉真人時交給客服系統的內容：這段對話的來回、轉接原因、觸發的護欄。專員不用請客戶再說一次。
-    只有兩種人讀得到：建立這段對話的用戶端本身，或拿著一次性交接代碼、而且是指定收件的客服用戶端。"""
-    try:
-        conv_id = int(conv_id)
-    except (TypeError, ValueError):
+    只有兩種人讀得到：建立這段對話的用戶端本身（用權杖驗客戶的用戶端，還要帶同一位客戶的權杖：customer），
+    或拿著一次性交接代碼、而且是指定收件的客服用戶端。讀到逐字稿寫稽核（同一用戶端、同一段對話 10 分鐘記一次）。"""
+    conv_id = resolve_conv(store, conv_id)
+    if conv_id is None:
         raise ApiError(404, "not_found", "找不到這則對話")
     rows = store.q("SELECT * FROM conversations WHERE id=?", (conv_id,))
-    if not rows or not (_own(store, conv_id, client) or (code and _use_code(store, conv_id, client, code))):
-        raise ApiError(404, "not_found", "找不到這則對話（或交接代碼無效、已用過、已過期）")
+    by_code = bool(code) and bool(rows) and _use_code(store, conv_id, client, code)
+    owner = bool(rows) and not by_code and _own(store, conv_id, client) and (
+        client.get("identity", "trusted") != "token" or not check_customer or (customer is not None and customer == rows[0]["customer_id"]))  # 審查 U4：只有 App 金鑰讀不到別人的對話
+    if not (by_code or owner):
+        raise ApiError(404, "not_found", "找不到這則對話（或交接代碼無效、已用過、已過期，或不是這位客戶的對話）")
     c = rows[0]
+    if audit:
+        k = (client["id"], conv_id)
+        if time.time() - _READ_NOTED.get(k, 0) > 600:
+            if len(_READ_NOTED) > 5000:
+                _READ_NOTED.clear()
+            _READ_NOTED[k] = time.time()
+            store.audit({"name": f"API：{client.get('name', client['id'])}", "role_name": "對外 API"}, "讀取轉真人交接內容", f"對話 #{conv_id}",
+                        f"{'一次性交接代碼' if by_code else '客戶本人權杖' if client.get('identity') == 'token' else '建立對話的用戶端'}；客戶 {c['customer_id']}")
     turns = store.q("SELECT id,at,text,reply,risk,handoff,guards FROM conversations WHERE session_id=? ORDER BY id", (c["session_id"],))
 
     def said(reply):
@@ -393,8 +450,9 @@ def openapi(version, channels):
                                                         "headers": {"traceparent": {"schema": {"type": "string"}, "description": "W3C Trace Context：平台這一則的追蹤節點，可在行內監控用它找到同一條追蹤"}}},
                                                 "400": err, "401": err, "403": err, "404": err, "409": err, "429": err}}},
             "/v1/feedback": {"post": {"summary": "回報客戶對某則回覆的評價",
-                                      "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["conversation_id", "value"], "properties": {
-                                          "conversation_id": {"type": "integer"}, "value": {"type": "string", "enum": ["up", "down"]}}}}}},
+                                      "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["value"], "properties": {
+                                          "conversation_id": {"type": "integer"}, "conversation_ref": {"type": "string", "description": "可用來代替 conversation_id"},
+                                          "customer_token": {"type": "string", "description": "有帶就核對是同一位客戶"}, "value": {"type": "string", "enum": ["up", "down"]}}}}}},
                                       "responses": {"200": {"description": "已記錄"}, "401": err, "404": err}}},
             "/v1/recommendation": {"get": {"summary": "App 首頁要顯示的個人化推薦（已套用分批上線的分組；沒有合適或客戶未同意行銷時為 null）",
                                            "parameters": [{"name": "customer_id", "in": "query", "required": False, "schema": {"type": "string"}, "description": "identity=trusted 的用戶端才用"},
@@ -405,9 +463,16 @@ def openapi(version, channels):
                                     "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["offer_id", "type"], "properties": {
                                         "customer_id": {"type": "string"}, "customer_token": {"type": "string", "description": "identity=token 的用戶端必填"}, "offer_id": {"type": "string", "description": "推薦裡的 offer_id"}, "type": {"type": "string", "enum": ["impression", "click"]}}}}}},
                                     "responses": {"200": {"description": "已記錄（recorded＝記進幾項比較；沒有在試用中的推薦是 0）"}, "400": err, "401": err, "403": err}}},
-            "/v1/conversations/{id}/handoff": {"get": {"summary": "轉真人時取得交接內容（對話來回、轉接原因）。建立這段對話的用戶端可以直接讀；指定的客服用戶端要帶一次性交接代碼（30 分鐘內、只能用一次）",
-                                                       "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}},
-                                                                      {"name": "code", "in": "query", "required": False, "schema": {"type": "string"}, "description": "/v1/chat 回應裡的 handoff_code（也可放標頭 X-Handoff-Code）"}],
+            "/v1/act": {"post": {"summary": "代客戶辦理（暫停／恢復卡片、改電子帳單…）。兩段式：先取確認內容與一次性同意代碼，客戶在 App 按同意後再帶代碼送一次才執行",
+                                 "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActRequest"}}}},
+                                 "responses": {"200": {"description": "confirm 為 false：回確認內容與同意代碼；confirm 為 true：回辦理結果",
+                                                       "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActResponse"}}}},
+                                               "400": err, "401": err, "403": err, "404": err, "429": err}}},
+            "/v1/conversations/{id}/handoff": {"get": {"summary": "轉真人時取得交接內容（對話來回、轉接原因）。指定的客服用戶端帶一次性交接代碼（30 分鐘內、只能用一次）；"
+                                                                  "建立這段對話的用戶端自己讀時，identity=token 的用戶端要在標頭 X-Customer-Token 帶同一位客戶的權杖。每次讀取都寫稽核",
+                                                       "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}, "description": "conversation_ref（建議，猜不到）或舊的 conversation_id"},
+                                                                      {"name": "code", "in": "query", "required": False, "schema": {"type": "string"}, "description": "/v1/chat 回應裡的 handoff_code（也可放標頭 X-Handoff-Code）"},
+                                                                      {"name": "X-Customer-Token", "in": "header", "required": False, "schema": {"type": "string"}, "description": "identity=token 的用戶端不帶交接代碼時必填"}],
                                                        "responses": {"200": {"description": "交接內容"}, "401": err, "404": err}}},
         },
         "components": {
@@ -418,13 +483,28 @@ def openapi(version, channels):
                     "customer_id": {"type": "string", "description": "identity=trusted 的用戶端（例如客服系統）才用：呼叫端已驗證身分的客戶代號。和權杖一起帶時必須相同"}, "text": {"type": "string", "maxLength": 500},
                     "channel": {"type": "string", "enum": channels, "description": "不填就用這個用戶端的第一個可用通路"},
                     "session_id": {"type": "string", "description": "同一段對話請帶回上一次回應的 session_id，才能接續追問"}}},
+                "ActRequest": {"type": "object", "required": ["action"], "properties": {
+                    "customer_token": {"type": "string", "description": "identity=token 的用戶端必填"}, "customer_id": {"type": "string", "description": "identity=trusted 的用戶端才用"},
+                    "conversation_ref": {"type": "string", "description": "提出這個動作的那一則 /v1/chat 回應的 conversation_ref（或 conversation_id）"},
+                    "conversation_id": {"type": "integer"}, "action": {"type": "string", "description": "action_items 裡 type=act 的 id"},
+                    "confirm": {"type": "boolean", "description": "false（預設）＝取確認內容；true＝客戶已按同意，執行"},
+                    "consent_token": {"type": "string", "description": "confirm=true 時必填：第一次呼叫回的同意代碼（幾分鐘內有效、只能用一次）"}}},
+                "ActResponse": {"type": "object", "properties": {
+                    "action": {"type": "string"}, "confirm_text": {"type": "string", "description": "請原文顯示給客戶確認"}, "consent_token": {"type": "string"},
+                    "expires_in": {"type": "integer", "description": "同意代碼幾秒內有效"}, "done": {"type": "boolean"}, "message": {"type": "string", "description": "辦好後顯示給客戶的文字"},
+                    "undo": {"type": "string", "description": "之後怎麼改回來"}}},
+                "ActionItem": {"type": "object", "properties": {
+                    "id": {"type": "string"}, "label": {"type": "string", "description": "按鈕文字"},
+                    "type": {"type": "string", "enum": ["act", "handoff", "reply"], "description": "act＝代客戶辦理，按下去呼叫 /v1/act；handoff＝轉真人（用 handoff_code 交給客服系統）；reply＝把 label 當成客戶的下一句送回 /v1/chat"},
+                    "needs_consent": {"type": "boolean", "description": "true＝執行前一定要讓客戶看確認內容並按同意"}}},
                 "ChatResponse": {"type": "object", "properties": {
-                    "conversation_id": {"type": "integer"}, "session_id": {"type": "string"}, "answered": {"type": "boolean", "description": "false＝這題答不了，已給預設說明"},
+                    "conversation_id": {"type": "integer"}, "conversation_ref": {"type": "string", "description": "對外的對話代號（隨機、猜不到）；之後讀交接內容、代辦、回報評價請優先用它"}, "session_id": {"type": "string"}, "answered": {"type": "boolean", "description": "false＝這題答不了，已給預設說明"},
                     "handoff": {"type": "boolean", "description": "true＝請轉接真人；可再呼叫 /v1/conversations/{id}/handoff 取交接內容"},
                     "handoff_code": {"type": "string", "description": "轉真人時才有：一次性交接代碼，交給客服系統（設定裡的 handoff_to）讀交接內容用"}, "risk": {"type": "string", "enum": ["低", "中", "高"]},
                     "format": {"type": "string", "description": "messages 內文字的格式，目前固定 markdown（只會出現 **粗體**）"},
                     "messages": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["greeting", "text", "note", "offer"]}, "text": {"type": "string"}}}},
-                    "actions": {"type": "array", "items": {"type": "string"}, "description": "建議顯示的按鈕文字"}, "sources": {"type": "array", "items": {"type": "string"}},
+                    "actions": {"type": "array", "items": {"type": "string"}, "description": "建議顯示的按鈕文字"},
+                    "action_items": {"type": "array", "items": {"$ref": "#/components/schemas/ActionItem"}, "description": "和 actions 一一對應，多了按下去要做什麼"}, "sources": {"type": "array", "items": {"type": "string"}},
                     "agents": {"type": "array", "items": {"type": "string"}}, "disclosure": {"type": "string", "description": "這個通路的 AI 揭露文字，對話開場請顯示；依平台目前有沒有接模型而定（沒接模型時說明依核准規則自動產生），同一段對話固定"},
                     "marketing_paused": {"type": "boolean", "description": "true＝這段對話處理過盜刷、遺失、客訴或繳款困難等事，之後都不推薦；App 請一併收起首頁的推薦版位"},
                     "generated_by": {"type": "string", "enum": ["model", "rules"], "description": "這一則的文字由誰寫：model＝AI 模型撰寫或潤飾；rules＝依核准規則與系統資料組成（未使用模型）。App 可據此標示"},

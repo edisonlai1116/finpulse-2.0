@@ -256,8 +256,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         prev_kb["age"] = prev_kb.get("age", 0) + 1
     # 上一則提出了代辦（暫停卡片、改電子帳單…），客戶打字回「好，先暫停」「對」：當成要辦，直接帶出確認畫面（仍要按「同意」才執行）
     pend = session.pop("pending_act", None)
-    if pend and (not typed_consent or time.time() - pend.get("ts", 0) > PENDING_MAX_S or _act_done(bank, cid, pend)):
-        pend = None  # 對外 API 沒有確認卡可帶；提出太久了；或已經按按鈕辦好了（「好的謝謝」不能再跳出確認）
+    if pend and (time.time() - pend.get("ts", 0) > PENDING_MAX_S or _act_done(bank, cid, pend)):
+        pend = None  # 提出太久了；或已經按按鈕辦好了（「好的謝謝」不能再跳出確認）
     yes = pend if pend and not (blk or fr) and not wants_human(cfg, safe_text) and tools.says_yes(
         safe_text, pend.get("tool", ""), other_card=tools.named_or_all(cfg, bank, cid, safe_text) not in (None, pend.get("card"))) else None
     courtesy = None if blk or fr or yes else smalltalk(cfg, safe_text)
@@ -296,12 +296,14 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         sk = cfg["skills"].get(yes.get("skill")) or {}
         skills_run, agents_run, risk = ([sk["id"]] if sk else []), ([yes["agent"]] if yes.get("agent") else []), sk.get("risk", "低")
         what = yes["action"] + (f"（{yes['label']}）" if yes.get("label") else "")
-        out["blocks"].append({"kind": "p", "text": f"好的，請確認下方要辦理的內容：{what}。按「同意，幫我辦」才會送出；不想辦理可以按「先不要」。",
-                              "agent": yes.get("agent") or "Host", "skill": sk.get("name", "")})
+        # 對外 API（App）沒有平台的確認卡：請客戶按 App 畫面上的按鈕，由 App 呼叫 /v1/act 取確認內容與同意代碼（審查 U3）
+        said_yes = (f"好的，請確認下方要辦理的內容：{what}。按「同意，幫我辦」才會送出；不想辦理可以按「先不要」。" if typed_consent
+                    else f"好的，請按畫面上的「{yes['action']}」，確認要辦理的內容（{what}）後才會送出。")
+        out["blocks"].append({"kind": "p", "text": said_yes, "agent": yes.get("agent") or "Host", "skill": sk.get("name", "")})
         out["actions"] = [yes["action"], "轉接專員"] if sk.get("risk") == "高" else [yes["action"]]
         ctx.action_card = yes.get("card")
         out["guards"].append(f"客戶回「{safe_text[:12]}」→ 承接上一則提出的「{yes['action']}」，顯示確認內容（按同意才辦理）")
-        plan = {"plan": [], "unavailable": [], "resumed": {"skill": yes.get("skill"), "slot": "yes"}, "agents_online": [], "confirm": yes["action"]}
+        plan = {"plan": [], "unavailable": [], "resumed": {"skill": yes.get("skill"), "slot": "yes"}, "agents_online": [], "confirm": yes["action"] if typed_consent else ""}
     else:
         # 3 路由
         ts = time.perf_counter()
@@ -626,10 +628,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     card_acts = [a for a in actions if (cat.get(a) or {}).get("tool") in ("freeze_card", "unfreeze_card")]
     if ctx.action_card and card_acts:
         reply["action_card"] = ctx.action_card  # 代辦時照這張卡辦（確認文字與執行都讀這裡，不再自己猜）
-    if yes:
+    if yes and typed_consent:
         reply["open_act"] = yes["action"]  # 畫面直接打開確認卡（客戶仍要按「同意」）
     offer = next((a for a in actions if a in cat), None)
-    if offer and not yes and not blocked:  # 記住這一則提出的代辦：下一句回「好」就帶出確認
+    if offer and (not yes or not typed_consent) and not blocked:  # 記住這一則提出的代辦：下一句回「好」就帶出確認（App 則再提醒按按鈕）
         owner_of = next(((a, s) for a, s in plan["plan"] if any(offer in str(i.get("action", "")) for i in s.get("reply", []))), None)
         tool_of = (cat.get(offer) or {}).get("tool", "")
         card = ctx.action_card if tool_of in ("freeze_card", "unfreeze_card") else None
@@ -667,16 +669,11 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             ab_rollout.tag_conv(store, cfg, cid, conv_id)
         if kb_gap is not None and not simulated:
             near = f"《{kb_gap['title']}》〈{kb_gap['heading']}〉" if kb_gap else ""
-            if store.q("SELECT 1 FROM kb_gaps WHERE question=?", (safe_text,)):
-                store.x("UPDATE kb_gaps SET count=count+1, at=?, status=CASE WHEN status='已建草稿' THEN status ELSE '待處理' END WHERE question=?", (now(), safe_text))  # 已有人接手補內容的不重開
-            else:
-                store.x("INSERT INTO kb_gaps VALUES(?,?,?,?,?,?,?)", (safe_text, customer["name"], channel, near, 1, now(), "待處理"))
+            store.bump("INSERT INTO kb_gaps VALUES(?,?,?,?,?,?,?)", (safe_text, customer["name"], channel, near, 1, now(), "待處理"),
+                       "UPDATE kb_gaps SET count=count+1, at=?, status=CASE WHEN status='已建草稿' THEN status ELSE '待處理' END WHERE question=?", (now(), safe_text))  # 已有人接手補內容的不重開
         for w in unknown:
-            row = store.q("SELECT count FROM unmatched WHERE term=?", (w,))
-            if row:
-                store.x("UPDATE unmatched SET count=count+1, at=? WHERE term=?", (now(), w))
-            else:
-                store.x("INSERT INTO unmatched VALUES(?,?,?,?,?)", (w, safe_text, customer["name"], 1, now()))
+            store.bump("INSERT INTO unmatched VALUES(?,?,?,?,?)", (w, safe_text, customer["name"], 1, now()),
+                       "UPDATE unmatched SET count=count+1, at=? WHERE term=?", (now(), w))
     return {"conv_id": conv_id, "session_id": session_id, "reply": reply, "trace": trace, "spans": spans,
             "traceparent": otel.traceparent(otel.current().ctx) if conv_id and otel.current() and otel.current().ctx else None,
             "meta": {"skills": skills_run, "agents": agents_run, "risk": risk, "ok": ok, "handoff": handoff, "unknown": unknown, "made_by": made_by,

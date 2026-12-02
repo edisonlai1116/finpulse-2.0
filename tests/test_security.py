@@ -596,6 +596,67 @@ class ApiGatewayTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read()), e.headers
 
+    def test_app_can_act_with_consent(self):
+        # 審查 U3＋主線 6：App 接 /v1 時，盜刷止血流程走得下去——按鈕有結構、/v1/act 兩段式同意、打字「好」會指到按鈕
+        apigw._hits.clear()
+        key = self.call("POST", "/api/apiclients/app_backend/key", {}, user="u_data")[1]["key"]
+        T = lambda c: identity.sign(c)
+        cfg = self.s.snapshot()
+        self.s.put("mock_customers", "C003", dict(cfg["mock_customers"]["C003"], frozen=[]), "測試")
+        code, r, _ = self.call("POST", "/v1/chat", {"customer_token": T("C003"), "text": "這筆不是我刷的"}, key=key)
+        self.assertEqual(code, 200)
+        items = {i["id"]: i for i in r["action_items"]}
+        self.assertEqual([i["id"] for i in r["action_items"]], r["actions"])  # 和舊的 actions 一一對應
+        act = next(i for i in r["action_items"] if i["type"] == "act")
+        self.assertTrue(act["needs_consent"])
+        self.assertTrue(any(i["type"] == "handoff" for i in items.values()))
+        # 打字「好」：不再回「有需要再跟我說」，而是請客戶按畫面上的按鈕，並再給一次按鈕
+        code, y, _ = self.call("POST", "/v1/chat", {"customer_token": T("C003"), "text": "好", "session_id": r["session_id"]}, key=key)
+        said = " ".join(m["text"] for m in y["messages"])
+        self.assertIn(act["id"], said)
+        self.assertIn(act["id"], y["actions"])
+        base = {"customer_token": T("C003"), "conversation_ref": r["conversation_ref"], "action": act["id"]}
+        # 沒有同意代碼不辦；別的客戶、別人的對話、沒提過的動作都不行
+        self.assertEqual(self.call("POST", "/v1/act", dict(base, confirm=True), key=key)[1]["error"]["code"], "action_failed")
+        self.assertEqual(self.call("POST", "/v1/act", dict(base, customer_token=T("C001")), key=key)[0], 404)
+        self.assertEqual(self.call("POST", "/v1/act", dict(base, action="幫我改成電子帳單"), key=key)[1]["error"]["code"], "action_failed")
+        self.assertEqual(self.call("POST", "/v1/act", dict(base, action="亂寫"), key=key)[1]["error"]["code"], "unknown_action")
+        code, ask, _ = self.call("POST", "/v1/act", base, key=key)
+        self.assertEqual(code, 200, ask)
+        self.assertIn("暫停", ask["confirm_text"])
+        self.assertTrue(ask["consent_token"] and ask["expires_in"] > 0)
+        self.assertNotIn("C003", self.s.snapshot()["mock_customers"]["C003"].get("frozen") or [])
+        code, done, _ = self.call("POST", "/v1/act", dict(base, confirm=True, consent_token=ask["consent_token"]), key=key)
+        self.assertEqual((code, done["done"]), (200, True), done)
+        self.assertTrue(self.s.snapshot()["mock_customers"]["C003"].get("frozen"))
+        self.assertEqual(self.call("POST", "/v1/act", dict(base, confirm=True, consent_token=ask["consent_token"]), key=key)[0], 400)  # 只能用一次
+        row = self.s.q("SELECT channel, by FROM consents ORDER BY id DESC LIMIT 1")[0]
+        self.assertEqual((row["channel"], row["by"]), ("cust", "api:app_backend:C003"))
+        self.assertIn("/v1/act", self.call("GET", "/v1/openapi.json")[1]["paths"])
+        self.s.put("mock_customers", "C003", dict(cfg["mock_customers"]["C003"]), "測試復原")
+
+    def test_source_download_needs_admin_and_is_off_in_prod(self):
+        # 審查 U1：正式登入時沒登入、非系統管理員都不能下載整包原始碼；FP_ENV=prod 整個關掉；稽核同來源不洗版
+        def get(user=None):
+            h = {"X-Forwarded-User": user} if user else {}
+            req = urllib.request.Request(self.base + "/download/installer", headers=h)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    r.read()
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        before = len(self.s.q("SELECT 1 FROM audit WHERE action='下載公司電腦版'"))
+        self.assertEqual(get(), 401)
+        self.assertEqual(get("u_pm"), 403)
+        self.assertEqual(get("u_admin"), 200)
+        self.assertEqual(get("u_admin"), 200)
+        rows = self.s.q("SELECT who FROM audit WHERE action='下載公司電腦版'")
+        self.assertEqual(len(rows) - before, 1)  # 同一來源 10 分鐘內只記一筆
+        os.environ["FP_ENV"] = "prod"
+        self.addCleanup(os.environ.pop, "FP_ENV", None)
+        self.assertEqual(get("u_admin"), 404)
+
     def test_external_api_end_to_end(self):
         apigw._hits.clear()
         self.assertEqual(self.call("GET", "/v1/health")[1]["api"], "v1")
@@ -651,8 +712,16 @@ class ApiGatewayTest(unittest.TestCase):
         # 轉真人：回覆帶一次性交接代碼；客服系統要拿代碼才讀得到，而且只能讀一次；沒有代碼讀不到
         code, h, _ = self.call("POST", "/v1/chat", {"customer_token": T("C003"), "text": "這筆不是我刷的"}, key=key)
         self.assertTrue(h["handoff"] and h["handoff_code"].startswith("ho_"))
-        code, ctx, _ = self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=key)  # 建立對話的 App 後端自己讀得到
+        # 審查 U4：App 金鑰自己讀要帶同一位客戶的權杖；只有金鑰、帶別人的權杖都讀不到；可用猜不到的 conversation_ref；讀取寫稽核
+        self.assertTrue(h["conversation_ref"].startswith("cv_") and len(h["conversation_ref"]) > 20)
+        self.assertEqual(self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=key)[0], 401)
+        self.assertEqual(self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=key, hdr={"X-Customer-Token": T("C001")})[0], 404)
+        self.assertEqual(self.call("GET", f"/v1/conversations/cv_guess/handoff", key=key, hdr={"X-Customer-Token": T("C003")})[0], 404)
+        n_audit = len(self.s.q("SELECT 1 FROM audit WHERE action='讀取轉真人交接內容'"))
+        code, ctx, _ = self.call("GET", f"/v1/conversations/{h['conversation_ref']}/handoff", key=key, hdr={"X-Customer-Token": T("C003")})  # 建立對話的 App 後端＋本人權杖
         self.assertEqual((code, ctx["customer_id"], ctx["transcript"][0]["customer"]), (200, "C003", "這筆不是我刷的"))
+        self.assertEqual(len(self.s.q("SELECT 1 FROM audit WHERE action='讀取轉真人交接內容'")), n_audit + 1)
+        self.assertEqual(self.call("GET", f"/v1/conversations/{h['conversation_id']}/handoff", key=key, hdr={"X-Customer-Token": T("C003")})[0], 200)  # 舊的數字編號照收
         desk = self.call("POST", "/api/apiclients/cc_desk/key", {}, user="u_admin")[1]["key"]
         hp = f"/v1/conversations/{h['conversation_id']}/handoff"
         self.assertEqual(self.call("GET", hp, key=desk)[0], 404)
@@ -660,7 +729,7 @@ class ApiGatewayTest(unittest.TestCase):
         self.assertEqual(self.call("GET", hp + "?code=" + h["handoff_code"], key=desk)[1]["customer_id"], "C003")
         self.assertEqual(self.call("GET", hp + "?code=" + h["handoff_code"], key=desk)[0], 404)  # 只能用一次
         web = runtime.turn(self.s, "C001", "這筆不是我刷的", channel="cust")["conv_id"]  # 網頁前台的對話：App 後端讀不到
-        self.assertEqual(self.call("GET", f"/v1/conversations/{web}/handoff", key=key)[0], 404)
+        self.assertEqual(self.call("GET", f"/v1/conversations/{web}/handoff", key=key, hdr={"X-Customer-Token": T("C001")})[0], 404)
         code, r, _ = self.call("POST", "/v1/chat", {"customer_id": "C002", "text": "有沒有適合網購的卡？"}, key=desk)
         self.assertIn("segment", r["customer_insight"])  # 行員通路才有客戶重點
         # 評價：按不滿意會進回覆審核

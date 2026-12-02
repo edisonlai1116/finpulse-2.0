@@ -134,7 +134,7 @@ def bootstrap(req):
     front = req.user.get("front_only")
     return {"user": req.user, "users": [req.user] if front and req.auth_mode != "demo" else [governance.user_of(STORE, u) for u in cfg["users"]], "policies": [] if front else list(cfg["policies"].values()),
             "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers, "write_actions": list(actions.catalog(cfg)),
-            "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"],
+            "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"], "prod": prod_env(),
             "auth": {"mode": req.auth_mode, "mode_name": accounts.MODES[req.auth_mode], "pinned": bool(accounts.pinned()), "must_change": req.must_change}}
 
 
@@ -357,7 +357,8 @@ def _v1(h, method, path):
             if AUTOLEARN:
                 learn.maybe_run_async(STORE)
             rollout.maybe_guard(STORE)
-            out = apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules")
+            out = apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules",
+                                     cat=actions.catalog(cfg), ref=apigw.conv_ref(STORE, res["conv_id"]))
             if out["handoff"]:
                 code = apigw.handoff_issue(STORE, cfg, res["conv_id"], client)
                 if code:
@@ -381,12 +382,20 @@ def _v1(h, method, path):
         if method == "POST" and path == "/v1/feedback":
             if b.get("value") not in ("up", "down"):
                 raise apigw.ApiError(400, "bad_request", "value 必須是 up 或 down")
-            ctx = apigw.handoff_context(STORE, cfg, b.get("conversation_id") or 0, client)  # 順便確認這則對話屬於這個用戶端的通路
+            tok = b.get("customer_token") or h.headers.get("X-Customer-Token")  # 有帶客戶權杖就核對是同一位（舊版 App 沒帶照收：/v1 只加不改）
+            ctx = apigw.handoff_context(STORE, cfg, b.get("conversation_ref") or b.get("conversation_id") or 0, client, audit=False,  # 順便確認這則對話屬於這個用戶端的通路
+                                        customer=apigw.customer_of(client, b, h.headers) if tok else None, check_customer=bool(tok))
             events(type("R", (), {"body": {"conv_id": ctx["conversation_id"], "type": "feedback", "data": {"value": b["value"], "client": client["id"]}}})())
             return 200, {"ok": True}, apigw.key_headers(cfg, client)
-        m = re.match(r"^/v1/conversations/(\d+)/handoff$", path)
+        if method == "POST" and path == "/v1/act":
+            return 200, _v1_act(h, cfg, client, b), apigw.key_headers(cfg, client)
+        m = re.match(r"^/v1/conversations/([A-Za-z0-9_\-]{1,64})/handoff$", path)
         if method == "GET" and m:
-            return 200, apigw.handoff_context(STORE, cfg, m.group(1), client, code=h.query.get("code") or h.headers.get("X-Handoff-Code")), apigw.key_headers(cfg, client)
+            code = h.query.get("code") or h.headers.get("X-Handoff-Code")
+            who = None
+            if not code and client.get("identity") == "token":  # 審查 U4：App 金鑰自己讀，要帶同一位客戶的權杖（只收標頭，不收網址參數，免得進存取紀錄）
+                who = apigw.customer_of(client, {}, h.headers)
+            return 200, apigw.handoff_context(STORE, cfg, m.group(1), client, code=code, customer=who), apigw.key_headers(cfg, client)
         raise apigw.ApiError(404, "not_found", "沒有這個 API")
     except apigw.ApiError as e:
         if e.status not in (401, 429):
@@ -397,6 +406,35 @@ def _v1(h, method, path):
         traceback.print_exc()
         apigw.failed(STORE, client)
         return 500, {"error": {"code": "internal_error", "message": "伺服器內部錯誤"}}, []
+
+
+def _v1_act(h, cfg, client, b):
+    """App 代客戶辦理（審查 U3、主線 6）：和網頁的 /api/act 同一套同意代碼流程。
+    第一次（confirm 不帶或 false）回確認文字與一次性同意代碼；App 用自己的畫面讓客戶看確認文字、按同意，
+    再帶 confirm=true＋consent_token 送一次才執行。代碼綁客戶、動作、通路、對話與這個用戶端，只能用一次。"""
+    cid = apigw.customer_of(client, b, h.headers)
+    if not cid:
+        raise apigw.ApiError(400, "bad_request", "需要 customer_token（或 identity=trusted 用戶端的 customer_id）")
+    ok, wait = ratelimit.check(cfg, "act", f"v1:{client['id']}:{cid}")
+    if not ok:
+        raise apigw.ApiError(429, "rate_limited", f"這位客戶的代辦太頻繁，請 {wait} 秒後再試", wait)
+    name = str(b.get("action") or "")
+    if name not in actions.catalog(cfg):
+        raise apigw.ApiError(400, "unknown_action", "沒有這個代辦動作；請用 /v1/chat 回應 action_items 裡 type=act 的 id")
+    conv = apigw.resolve_conv(STORE, b.get("conversation_ref") or b.get("conversation_id"))
+    row = STORE.q("SELECT customer_id, channel FROM conversations WHERE id=?", (conv,)) if conv else []
+    if not row or not apigw.owns(STORE, conv, client) or row[0]["customer_id"] != cid or row[0]["channel"] not in client.get("channels", []):
+        raise apigw.ApiError(404, "not_found", "找不到這則對話（或不是這位客戶在這個用戶端的對話）")
+    who = {"id": f"api:{client['id']}:{cid}", "name": f"{client.get('name', client['id'])}（客戶本人在 App 同意）", "role_name": "對外 API"}
+    try:
+        if not b.get("confirm"):
+            r = actions.ask(STORE, cfg, who, cid, name, channel=row[0]["channel"], conv_id=conv)
+            return {"action": name, "confirm_text": r["confirm"], "consent_token": r["token"], "expires_in": r["ttl_s"],
+                    "next": "客戶在 App 按同意後，帶 confirm=true 與 consent_token 再呼叫一次；客戶按「先不要」就不用再呼叫"}
+        r = actions.perform(STORE, cfg, who, cid, name, channel=row[0]["channel"], conv_id=conv, token=str(b.get("consent_token") or ""))
+        return {"action": name, "done": True, "message": r["done"], "undo": r.get("undo", "")}
+    except actions.ActionError as e:
+        raise apigw.ApiError(400, "action_failed", str(e))
 
 
 @route("GET", "/api/apiclients")
@@ -447,7 +485,8 @@ def apiclients_try(req, cid):
     res = runtime.turn(STORE, "C001", text, channel=chan, polish=True, simulated=True)  # 試打不算進成效數字
     who = {"customer_token": "<App 登入系統簽發的客戶身分權杖>"} if c.get("identity") == "token" else {"customer_id": "C001"}
     return {"request": {"method": "POST", "path": "/v1/chat", "body": dict(who, text=text)}, "status": 200,
-            "body": apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules")}
+            "body": apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules", cat=actions.catalog(cfg),
+                                      ref=apigw.conv_ref(STORE, res["conv_id"]) if res.get("conv_id") else "")}
 
 
 @route("POST", "/api/customer-token")
@@ -1628,6 +1667,25 @@ def json_depth_ok(raw, limit=JSON_MAX_DEPTH):
 _SSO_SEEN = {}
 
 
+_QUIET_SEEN = {}
+
+
+def _quiet_once(key, seconds):
+    """同一件事在 seconds 秒內只回一次 True（用來避免同一來源一直洗稽核）。"""
+    t = time.time()
+    if t - _QUIET_SEEN.get(key, 0) < seconds:
+        return False
+    if len(_QUIET_SEEN) > 5000:
+        _QUIET_SEEN.clear()
+    _QUIET_SEEN[key] = t
+    return True
+
+
+def prod_env():
+    """部署成正式環境（FP_ENV=prod）：關掉只為示範或開發方便的入口，例如下載整包原始碼。"""
+    return os.environ.get("FP_ENV", "").strip().lower() in ("prod", "production")
+
+
 def _sso_denied(val, why):
     """單一登入被拒寫稽核（同一個標頭值 10 分鐘內只記一次，避免每個請求都洗稽核）。"""
     t = time.time()
@@ -1841,6 +1899,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send(302, b"", headers=[("Location", "/login")])
         return True
 
+    def _download(self, path):
+        """公司電腦版（整包原始碼）下載（審查 U1）：
+        正式環境（FP_ENV=prod）整個關掉；帳號密碼／單一登入時只給已登入的系統管理員；
+        示範模式沿用整站存取密碼（雲端示範站）。同一來源 10 分鐘內同一個檔只記一筆稽核。"""
+        from urllib.parse import quote
+        if prod_env():
+            return self._send(404, {"error": "正式環境不提供下載原始碼；請向資訊處取得版本庫內容"})
+        who = {"name": self._client(), "role_name": ""}
+        if accounts.mode(STORE) != "demo":
+            self._identify("GET", path)
+            if self.user is None or self.must_change:
+                return self._send(401, {"error": "請先登入系統管理員帳號再下載", "auth": self.auth_mode})
+            if not self.user.get("admin"):
+                return self._send(403, {"error": f"下載整包原始碼需要系統管理員，{self.user['role_name']}沒有這個權限"})
+            who = self.user
+        zipped = path.endswith("package")
+        name = package.zip_name() if zipped else package.installer_name()
+        data = package.zip_bytes(ROOT) if zipped else package.installer_text(ROOT).encode("utf-8")
+        if _quiet_once(("download", self._client(), name), 600):
+            STORE.audit(who, "下載公司電腦版", name, f"{len(data) // 1024} KB，來源 {self._client()}")
+        return self._send(200, data, "application/zip" if zipped else "text/x-python; charset=utf-8",
+                          [("Content-Disposition", f"attachment; filename=\"FinPulse_v{__version__}.{'zip' if zipped else 'py'}\"; filename*=UTF-8''{quote(name)}")])
+
     def _static(self, path):
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
@@ -1872,14 +1953,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(code, out, headers=headers)
         if self._gate(method, u.path):
             return
-        if method == "GET" and u.path in ("/download/package", "/download/installer"):  # 公司電腦版：通過存取密碼後才能下載
-            from urllib.parse import quote
-            zipped = u.path.endswith("package")
-            name = package.zip_name() if zipped else package.installer_name()
-            data = package.zip_bytes(ROOT) if zipped else package.installer_text(ROOT).encode("utf-8")
-            STORE.audit({"name": self._client(), "role_name": ""}, "下載公司電腦版", name, f"{len(data) // 1024} KB")
-            return self._send(200, data, "application/zip" if zipped else "text/x-python; charset=utf-8",
-                              [("Content-Disposition", f"attachment; filename=\"FinPulse_v{__version__}.{'zip' if zipped else 'py'}\"; filename*=UTF-8''{quote(name)}")])
+        if method == "GET" and u.path in ("/download/package", "/download/installer"):
+            return self._download(u.path)
         if not u.path.startswith("/api/"):
             return self._static(u.path) if method == "GET" else self._send(405, {"error": "不支援的方法"})
         self.query = {k: v[0] for k, v in parse_qs(u.query).items()}

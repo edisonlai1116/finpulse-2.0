@@ -70,6 +70,39 @@ class EngineTest(unittest.TestCase):
         self.assertIsNone(d["reply"]["proactive"])
         self.assertFalse(say(self.s, "C001", "這期卡費多少？", session={}, channel="cust")["reply"]["quiet"])  # 新的對話不受影響
 
+    def test_same_unanswered_question_at_once_does_not_fail(self):
+        # 審查 U2：多人同時問同一題未答題，原本「先查再新增」撞唯一鍵回 500
+        errs, q = [], "信用卡磁條壞掉可以自己修嗎"
+
+        def ask():
+            try:
+                runtime.turn(self.s, "C001", q, log=True, session={})
+            except Exception as e:  # noqa: BLE001
+                errs.append(repr(e))
+        ts = [threading.Thread(target=ask) for _ in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(errs, [])
+        self.assertEqual(self.s.q("SELECT count FROM kb_gaps WHERE question=?", (q,))[0]["count"], 8)
+        # 共用的「沒有就新增、有就累加」：大量執行緒同時打同一個鍵也不會撞
+        errs2 = []
+
+        def bump():
+            try:
+                for _ in range(30):
+                    self.s.bump("INSERT INTO unmatched VALUES(?,?,?,?,?)", ("同時詞", "x", "林先生", 1, "t"), "UPDATE unmatched SET count=count+1 WHERE term=?", ("同時詞",))
+            except Exception as e:  # noqa: BLE001
+                errs2.append(repr(e))
+        ts = [threading.Thread(target=bump) for _ in range(10)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(errs2, [])
+        self.assertEqual(self.s.q("SELECT count FROM unmatched WHERE term='同時詞'")[0]["count"], 300)
+
     def test_tokyo_then_budget(self):
         sess = {}
         r = say(self.s, "C001", "下週去東京，刷哪張卡最划算？額度夠嗎？", session=sess)

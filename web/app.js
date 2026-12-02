@@ -1473,7 +1473,8 @@ const P = {
           : canKey ? `<div class="syn">${u.has_key ? `<button class="b" data-fp="${ONK}" data-onclick="A.apiKey('${doc.id}','rotate',true)">輪替金鑰（舊的再用 ${ac.key_policy.overlap_days} 天）</button><button class="b l" data-fp="${ONK}" data-onclick="A.apiKey('${doc.id}','key',true)">重新產生（舊的立刻失效）</button>` : `<button class="b" data-fp="${ONK}" data-onclick="A.apiKey('${doc.id}','key',false)">產生金鑰</button>`}<button class="b bad" data-fp="${ONK}" data-onclick="A.apiKey('${doc.id}','revoke',true)"${(u.keys || []).length ? '' : ' disabled'}>撤銷全部金鑰</button></div><div class="mut sm">定期換金鑰用「輪替」；懷疑金鑰外洩用「重新產生」。</div>` : '<div class="note b">產生與撤銷金鑰需要系統管理員或數據團隊。</div>'}</div>`; }});
     const ep = [['POST', '/v1/chat', '送出一則客戶訊息，取得回覆、是否轉真人、建議按鈕、來源'], ['POST', '/v1/feedback', '回報客戶按了滿意或不滿意；不滿意的會進回覆審核'],
       ['GET', '/v1/recommendation', 'App 首頁要顯示的個人化推薦（已套用分批上線的分組）'], ['POST', '/v1/events', '回報推薦被看到或被點擊（比較新舊兩版用）'],
-      ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因）；客服系統要帶一次性交接代碼'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
+      ['POST', '/v1/act', '代客戶辦理（暫停卡片、改電子帳單…）：先取確認內容與同意代碼，客戶在 App 按同意後再送一次才執行'],
+      ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因）；客服系統要帶一次性交接代碼，App 自己讀要帶同一位客戶的權杖'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
     const due = ac.items.filter(x => x.has_key && x.key_state && x.key_state !== '有效'), dead = ac.items.filter(x => !x.has_key && (x.keys || []).length);
     const keyNote = due.length || dead.length ? `<div class="note${dead.length ? ' r' : ''}" id="keynote">${due.map(x => `「${esc((byId('api_clients', x.id) || {}).name || x.id)}」金鑰${esc(x.key_state)}${x.key_days_left !== null ? `（剩 ${x.key_days_left} 天）` : ''}`).concat(dead.map(x => `「${esc((byId('api_clients', x.id) || {}).name || x.id)}」金鑰已失效，對方系統呼叫會被拒絕`)).join('；')}。請按用戶端名稱進去「輪替金鑰」。</div>` : '';
     return head('對外 API', '讓行內的 App 後端、客服系統用程式呼叫 Agent。每個系統一把金鑰、限定通路、有流量上限；和管理畫面的登入分開', `<span class="mut sm">變更風險 ${riskTag('高')}</span><a class="b l" href="/v1/openapi.json" target="_blank" rel="noopener">OpenAPI 規格</a><button class="b g" data-fp="${ONK}" data-onclick="A.sel('api_clients','__new')">＋ 新增用戶端</button>`)
@@ -1759,7 +1760,9 @@ const A = {
       <div class="g"><b>④ 都沒有：規則草稿</b><div class="mut sm">平台照樣回答，內容由情境、知識庫與規則組成，只是語氣沒有經過模型潤飾。</div></div>
       <div class="note b">金鑰只放在伺服器記憶體，不進設定庫、稽核紀錄與匯出檔，也不會顯示回畫面。進階設定（Azure OpenAI、逾時、地端網址）在「管理平台 → 模型」。</div>`);
     if (c.base_url && c.has_key && $('lq_mtyped')) A.llmModels(true).catch(() => {}); }); },
-  pkg() { drawer(closeBtn('下載公司電腦版') + `<div class="g"><b>為什麼要下載</b>公司的模型（LiteLLM）只在公司網路內連得到，這個網站連不到。把同一套系統放到公司電腦上跑，就能接公司的模型。內容與這個網站目前的版本（v${esc(S.boot.version || '')}）相同，全部是模擬資料。</div>
+  pkg() { const why = S.boot.prod ? '這是正式環境，不提供下載整包原始碼；請向資訊處取得版本庫內容。' : (!demoMode() && !S.boot.user.admin) ? `下載整包原始碼需要系統管理員；${esc(S.boot.user.role_name)}沒有這個權限。` : '';
+    if (why) return drawer(closeBtn('下載公司電腦版') + `<div class="note b">${why}</div>`);
+    drawer(closeBtn('下載公司電腦版') + `<div class="g"><b>為什麼要下載</b>公司的模型（LiteLLM）只在公司網路內連得到，這個網站連不到。把同一套系統放到公司電腦上跑，就能接公司的模型。內容與這個網站目前的版本（v${esc(S.boot.version || '')}）相同，全部是模擬資料。</div>
       <div class="g"><b>① 壓縮檔</b><div class="mut sm" style="margin-bottom:6px">在公司電腦開這個網站登入後直接下載，解開雙擊 start.bat。</div><a class="b g" style="display:inline-block;text-decoration:none;border-radius:5px;padding:7px 14px;font-weight:900;background:var(--gold);color:#fff" href="/download/package">下載 zip</a></div>
       <div class="g"><b>② 單一文字安裝檔（可以用 Email 寄）</b><div class="mut sm" style="margin-bottom:6px">Email 會擋含 .bat 的壓縮檔。這個 .py 是純文字，裡面帶著同一份內容；在公司電腦執行 <span class="mono">python 檔名.py</span> 就會解出資料夾。</div><a class="b l" style="display:inline-block;text-decoration:none;border-radius:5px;padding:7px 14px;font-weight:900;border:1px solid var(--line);color:var(--navy)" href="/download/installer">下載安裝檔（.py）</a></div>
       <div class="g"><b>③ 從 GitHub</b><div class="mut sm">在公司電腦登入 GitHub，到私有 repo 按 Code → Download ZIP，內容相同。</div></div>
