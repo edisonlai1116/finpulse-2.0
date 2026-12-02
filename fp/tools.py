@@ -240,7 +240,10 @@ def list_campaigns(ctx):
             t = _tier_status(ctx, pid, log=pid not in ctx.tier_noted)
             if t["add"] and t["marks"]:  # 有等級加碼而且要做任務的卡：完成的也列（「任務要做什麼」要能回「已完成」）
                 tiers.append({"card": pid, "tier": t["tier"], "add": t["add"], "done": t["done"], "progress": "　".join(t["marks"]), "action": t["action"] if t["action"] not in {i["write_action"] for i in items} else ""})
-    return {"items": items, "n": len(items) + len(tiers), "tiers": tiers, "any_unregistered": any(not i["registered"] for i in items)}
+    others = [{"name": k["name"], "card": k["card"], "rate": k["rate"], "end_md": expr.fmt_md(k["end"])}  # 客戶沒有的卡正在進行的活動（手上的卡都沒有活動時才講）
+              for k in sorted(ctx.cfg["campaigns"].values(), key=lambda k: k["end"])
+              if k["status"] == "已發布" and k["end"] >= ctx.today and k["card"] not in held and k["card"] in ctx.cfg["products"]][:3]
+    return {"items": items, "n": len(items) + len(tiers), "tiers": tiers, "any_unregistered": any(not i["registered"] for i in items), "others": others}
 
 
 def _named_held(ctx):

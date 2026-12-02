@@ -394,7 +394,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         funcs = {}
         env = {"g": g, "p": cfg["settings"]["business"]["params"], "c": {"name": customer["name"], "tone": customer.get("tone")},
                "x": {"text": safe_text, "skills": skills_run, "region": U["region"], "amount": U["amount"], "channel": channel,
-                     "unknown": "、".join(U["unknown"]), "resumed": bool(plan["resumed"])}}
+                     "unknown": "、".join(U["unknown"]), "resumed": bool(plan["resumed"]), "quiet": bool(session.get("quiet"))}}  # quiet：這段對話處理過高風險，不帶其他卡的活動
         for agent, skill in plan["plan"]:
             ts = time.perf_counter()
             if RISK_ORDER[skill["risk"]] > RISK_ORDER[risk]:
@@ -459,9 +459,13 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         if quiet_why and not session.get("quiet"):
             session["quiet"] = quiet_why
         if was_quiet and "reco" in skills_run:  # 剛處理過盜刷、客訴、繳款困難：客戶主動問推薦也先不推卡
-            out["blocks"] = [b for b in out["blocks"] if b.get("skill") != cfg["skills"]["reco"]["name"]] + [
-                {"kind": "p", "text": cfg["settings"]["host"].get("quiet_reco_reply") or "這段對話先不推薦商品。", "agent": "Host", "skill": ""}]
-            out["actions"] = [a for a in out["actions"] if a == "轉接客服"] or ["轉接客服"]
+            host = cfg["settings"]["host"]
+            asked = "APPLY" in U["ids"] or any(w in text for w in ("辦卡", "辦一張", "申辦", "申請信用卡", "要辦", "想辦"))
+            # 客戶自己說要辦卡：不主動推哪一張，但要給入口（客訴後說要辦卡卻沒有入口，審查 V3）
+            msg = (host.get("quiet_apply_reply") or "可以的。這段對話我先不主動推薦特定的卡，您可以按「看全部信用卡」自己挑選；或告訴我想辦哪一張（例如「我要申請幣倍卡」），我直接給您官網申辦入口。") if asked \
+                else (host.get("quiet_reco_reply") or "這段對話先不推薦商品。")
+            out["blocks"] = [b for b in out["blocks"] if b.get("skill") != cfg["skills"]["reco"]["name"]] + [{"kind": "p", "text": msg, "agent": "Host", "skill": ""}]
+            out["actions"] = (["看全部信用卡"] if asked else []) + ([a for a in out["actions"] if a == "轉接客服"] or ["轉接客服"])
             out["guards"].append(f"這段對話處理過「{was_quiet}」→ 客戶問推薦也先不推，改由專員說明")
         if session.get("quiet") and cross and rec["list"]:
             trace["reco"]["excluded"].append({"offer": "全部推薦", "reason": f"這段對話處理過「{session['quiet']}」→ 這段對話不再推銷"})
