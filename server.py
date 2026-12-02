@@ -23,7 +23,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -339,32 +339,10 @@ def _v1(h, method, path):
             if chan not in cfg["channels"] or chan not in client.get("channels", []):
                 raise apigw.ApiError(403, "channel_not_allowed", f"這個用戶端不能使用通路 {chan}")
             cid = apigw.customer_of(client, b, h.headers)
-            ok, wait = ratelimit.check(cfg, "v1_customer", f"{client['id']}:{cid}")
-            if not ok:  # 一位客戶狂送不能把整個 App 用戶端的額度吃光：被擋的這則不算進用戶端次數
-                apigw.refund(STORE, client)
-                raise apigw.ApiError(429, "rate_limited", f"這位客戶的對話太頻繁，請 {wait} 秒後再試", wait)
-            sid = b.get("session_id")
-            if sid:  # 對話編號綁客戶與通路：拿別人的 session_id 接不上（審查 R4）
-                own = STORE.q("SELECT customer_id, channel FROM sessions WHERE id=?", (str(sid),))
-                if own and (own[0]["customer_id"], own[0]["channel"]) != (cid, chan):
-                    raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不屬於這位客戶或這個通路，請開新的對話")
-            try:
-                res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=True, typed_consent=False,  # App 端沒有確認卡：不走打字同意
-                                   traceparent=h.headers.get("traceparent"))  # App 帶 W3C 追蹤標頭來，平台這一段就接在同一條追蹤底下
-            except KeyError:
-                raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
-            STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "api", json.dumps({"client": client["id"]}, ensure_ascii=False)))
-            if AUTOLEARN:
-                learn.maybe_run_async(STORE)
-            rollout.maybe_guard(STORE)
-            out = apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules",
-                                     cat=actions.catalog(cfg), acfg=cfg['settings'].get('actions'), ref=apigw.conv_ref(STORE, res["conv_id"]))
-            if out["handoff"]:
-                code = apigw.handoff_issue(STORE, cfg, res["conv_id"], client)
-                if code:
-                    out["handoff_code"] = code
-            _otlp_push(res["conv_id"])
-            return 200, out, apigw.key_headers(cfg, client) + ([("traceparent", res["traceparent"])] if res.get("traceparent") else [])
+            out, extra = _api_chat(h, cfg, client, cid, chan, text, b.get("session_id"))
+            return 200, out, apigw.key_headers(cfg, client) + extra
+        if method == "POST" and path == "/v1/embed/sessions":  # 主線 6：App 用 WebView 開對話，先由 App 後端換一次性開啟票
+            return 200, _v1_embed(h, cfg, client, b), apigw.key_headers(cfg, client)
         if method == "GET" and path == "/v1/recommendation":  # App 首頁要顯示的推薦（已套用分批上線的分組）
             q = h.query
             try:
@@ -408,11 +386,41 @@ def _v1(h, method, path):
         return 500, {"error": {"code": "internal_error", "message": "伺服器內部錯誤"}}, []
 
 
-def _v1_act(h, cfg, client, b):
+def _api_chat(h, cfg, client, cid, chan, text, sid, simulated=False):
+    """/v1/chat 與 App 嵌入頁共用的對話流程：客戶與通路已由呼叫端驗過。回傳 (對外回應, 額外標頭)。
+    simulated：管理畫面「App 嵌入」預覽開的對話（比照不發金鑰試打），不算進成效數字。"""
+    ok, wait = ratelimit.check(cfg, "v1_customer", f"{client['id']}:{cid}")
+    if not ok:  # 一位客戶狂送不能把整個 App 用戶端的額度吃光：被擋的這則不算進用戶端次數
+        apigw.refund(STORE, client)
+        raise apigw.ApiError(429, "rate_limited", f"這位客戶的對話太頻繁，請 {wait} 秒後再試", wait)
+    if sid:  # 對話編號綁客戶與通路：拿別人的 session_id 接不上（審查 R4）
+        own = STORE.q("SELECT customer_id, channel FROM sessions WHERE id=?", (str(sid),))
+        if own and (own[0]["customer_id"], own[0]["channel"]) != (cid, chan):
+            raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不屬於這位客戶或這個通路，請開新的對話")
+    try:
+        res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=True, typed_consent=False,  # App 端沒有確認卡：不走打字同意
+                           traceparent=h.headers.get("traceparent"), simulated=simulated)  # App 帶 W3C 追蹤標頭來，平台這一段就接在同一條追蹤底下
+    except KeyError:
+        raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
+    STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "api", json.dumps({"client": client["id"]}, ensure_ascii=False)))
+    if AUTOLEARN:
+        learn.maybe_run_async(STORE)
+    rollout.maybe_guard(STORE)
+    out = apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules",
+                             cat=actions.catalog(cfg), acfg=cfg['settings'].get('actions'), ref=apigw.conv_ref(STORE, res["conv_id"]))
+    if out["handoff"]:
+        code = apigw.handoff_issue(STORE, cfg, res["conv_id"], client)
+        if code:
+            out["handoff_code"] = code
+    _otlp_push(res["conv_id"])
+    return out, ([("traceparent", res["traceparent"])] if res.get("traceparent") else [])
+
+
+def _v1_act(h, cfg, client, b, cid=None):
     """App 代客戶辦理（審查 U3、主線 6）：和網頁的 /api/act 同一套同意代碼流程。
     第一次（confirm 不帶或 false）回確認文字與一次性同意代碼；App 用自己的畫面讓客戶看確認文字、按同意，
     再帶 confirm=true＋consent_token 送一次才執行。代碼綁客戶、動作、通路、對話與這個用戶端，只能用一次。"""
-    cid = apigw.customer_of(client, b, h.headers)
+    cid = cid or apigw.customer_of(client, b, h.headers)
     if not cid:
         raise apigw.ApiError(400, "bad_request", "需要 customer_token（或 identity=trusted 用戶端的 customer_id）")
     ok, wait = ratelimit.check(cfg, "act", f"v1:{client['id']}:{cid}")
@@ -437,11 +445,109 @@ def _v1_act(h, cfg, client, b):
         raise apigw.ApiError(400, "action_failed", str(e))
 
 
+def _v1_embed(h, cfg, client, b):
+    """主線 6：App 後端換一次性開啟票，App 用 WebView 開 /embed#t=<票>。客戶以權杖為準（identity=token 的用戶端）。"""
+    cid = apigw.customer_of(client, b, h.headers)
+    if not cid:
+        raise apigw.ApiError(400, "bad_request", "需要 customer_token（或 identity=trusted 用戶端的 customer_id）")
+    chan = b.get("channel") or (client.get("channels") or [""])[0]
+    if chan not in cfg["channels"] or chan not in client.get("channels", []):
+        raise apigw.ApiError(403, "channel_not_allowed", f"這個用戶端不能使用通路 {chan}")
+    try:
+        MockBank(cfg).customer(cid)
+    except KeyError:
+        raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
+    t, ttl = embed.issue_ticket(STORE, cfg, client["id"], cid, chan)
+    return {"ticket": t, "expires_in": ttl, "launch_path": "/embed#t=" + t,
+            "next": f"{ttl} 秒內用 WebView 開 launch_path（接在平台網址後面）；票只能用一次，開過或過期請重新呼叫"}
+
+
+def _embed_api(h, method, path):
+    """App 嵌入頁（/embed）呼叫的 API。只認工作階段代碼（Authorization: Bearer es_…），不看 Cookie 與 X-User；
+    客戶、通路、用戶端都以開啟票為準，請求內容裡的客戶代號一律不收。回應格式與 /v1 相同。"""
+    cfg = STORE.snapshot()
+    b = h.body
+    try:
+        if method == "POST" and path == "/embed/api/start":
+            ok, wait = ratelimit.check(cfg, "embed_start", h._client())  # 擋拿亂碼一直試（票本身 24 位元組隨機，猜不到）
+            if not ok:
+                raise apigw.ApiError(429, "rate_limited", f"嘗試太頻繁，請 {wait} 秒後再試", wait)
+            tok, s = embed.start(STORE, cfg, b.get("ticket"))
+            client = apigw.clients(cfg).get(s["client_id"])
+            if not client or not client.get("enabled", True):
+                raise apigw.ApiError(403, "client_disabled", "這個 App 用戶端已停用")
+            ch = cfg["channels"][s["channel"]]
+            try:
+                title = MockBank(cfg).customer(s["customer_id"]).get("name", "")  # 只給稱呼（林先生），不給客戶代號與其他資料
+            except KeyError:
+                title = ""
+            model_on = llm.CONN.public()["active"].get("source", "rules") != "rules"
+            return 200, {"session_token": tok, "expires_in": s["expires_in"], "idle_timeout": s["idle_s"], "customer": {"title": title},
+                         "greeting": (ch.get("embed_greeting") or embed.GREETING).replace("{name}", title),
+                         "disclosure": ch.get("disclosure", "") if model_on else ch.get("disclosure_rules") or ch.get("disclosure", ""),
+                         "suggestions": (ch.get("suggestions") or embed.SUGGESTIONS)[:4], "demo": s["demo"]}, []
+        s = embed.session(STORE, cfg, h.headers.get("Authorization", ""))
+        client = apigw.clients(cfg).get(s["client_id"])
+        if not client or not client.get("enabled", True):
+            raise apigw.ApiError(403, "client_disabled", "這個 App 用戶端已停用")
+        apigw._bump(STORE, client["id"], "calls")  # 嵌入頁的呼叫也算進這個 App 用戶端的用量
+        if method == "POST" and path == "/embed/api/chat":
+            text = str(b.get("text") or "").strip()
+            if not text:
+                raise apigw.ApiError(400, "bad_request", "text 不可空白")
+            out, extra = _api_chat(h, cfg, client, s["customer_id"], s["channel"], text, s.get("session_id") or None, simulated=bool(s["demo"]))
+            embed.remember(STORE, s, out.get("session_id"))
+            return 200, out, extra
+        if method == "POST" and path == "/embed/api/act":
+            return 200, _v1_act(h, cfg, client, b, cid=s["customer_id"]), []
+        if method == "POST" and path == "/embed/api/feedback":
+            if b.get("value") not in ("up", "down"):
+                raise apigw.ApiError(400, "bad_request", "value 必須是 up 或 down")
+            ctx = apigw.handoff_context(STORE, cfg, b.get("conversation_ref") or 0, client, audit=False, customer=s["customer_id"])
+            events(type("R", (), {"body": {"conv_id": ctx["conversation_id"], "type": "feedback", "data": {"value": b["value"], "client": client["id"], "via": "embed"}}})())
+            return 200, {"ok": True}, []
+        if method == "POST" and path == "/embed/api/event":  # 推薦被看到／被點（分批上線比較兩組用，同 /v1/events）
+            kind, oid = {"impression": "shown", "click": "click"}.get(b.get("type")), str(b.get("offer_id") or "")
+            if not kind or oid not in cfg.get("offers", {}):
+                raise apigw.ApiError(400, "bad_request", "type 為 impression 或 click，offer_id 要是存在的推薦")
+            return 200, {"ok": True, "recorded": rollout.log(STORE, cfg, s["customer_id"], "offers", oid, kind, simulated=bool(s["demo"]))}, []
+        if method == "POST" and path == "/embed/api/end":
+            embed.end(STORE, s)
+            return 200, {"ok": True}, []
+        raise apigw.ApiError(404, "not_found", "沒有這個 API")
+    except embed.EmbedError as e:
+        return e.status, e.body(), []
+    except apigw.ApiError as e:
+        return e.status, e.body(), ([("Retry-After", str(e.retry_after))] if e.retry_after else [])
+    except Exception:
+        import traceback
+        import uuid
+        ref = uuid.uuid4().hex[:8]
+        sys.stderr.write(f"[錯誤代碼 {ref}] {method} {path}\n")
+        traceback.print_exc()
+        return 500, {"error": {"code": "internal_error", "message": f"伺服器內部錯誤（錯誤代碼 {ref}）"}}, []
+
+
+@route("POST", "/api/embed/demo")
+def embed_demo(req):
+    """管理畫面「App 嵌入」預覽：替示範客戶發一張開啟票（比照「不發金鑰試打」，只限示範客戶、對話標成模擬、不產生 API 金鑰）。
+    正式環境的票只能由 App 後端帶金鑰＋客戶權杖呼叫 /v1/embed/sessions 取得。"""
+    cfg = STORE.snapshot()
+    cid = str(req.body.get("customer_id") or "C001")
+    if cid not in cfg.get("mock_customers", {}):
+        raise Http(400, "預覽只能用示範客戶")
+    client = next((c for c in apigw.clients(cfg).values() if c.get("enabled", True) and "cust" in c.get("channels", []) and c.get("identity") == "token"), None)
+    if not client:
+        raise Http(400, "沒有啟用中的 App 用戶端（客戶 App 通路、客戶身分用權杖）")
+    t, ttl = embed.issue_ticket(STORE, cfg, client["id"], cid, "cust", demo=True)
+    return {"launch_path": "/embed#t=" + t, "expires_in": ttl, "client": client.get("name", client["id"]), "stats": embed.stats(STORE)}
+
+
 @route("GET", "/api/apiclients")
 def apiclients(req):
     cfg = STORE.snapshot()
     return {"items": apigw.status(STORE, cfg), "can_key": req.auth_mode == "demo" or req.user["role"] in ("admin", "data"),
-            "token_configured": identity.configured(), "key_policy": apigw.key_policy(cfg)}
+            "token_configured": identity.configured(), "key_policy": apigw.key_policy(cfg), "embed": embed.stats(STORE)}
 
 
 @route("POST", "/api/apiclients/([A-Za-z0-9_\\-]+)/(key|rotate|revoke)")
@@ -1889,11 +1995,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache)
         self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        frame = getattr(self, "frameable", False)
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if frame else "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         # 只載入本站的程式與樣式、不准被別的網站內嵌。程式不允許內嵌（審查 R10）：畫面按鈕走 app.js 的事件委派，
         # 設定裡就算藏了 <img onerror=…> 也不會執行；唯一例外是登入頁那一段固定程式，以雜湊列入白名單。
-        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Content-Security-Policy", CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") if frame else CSP)
         self.send_header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")  # 語音對話要用麥克風（只限本站）
         if self.headers.get("X-Forwarded-Proto", "") == "https":
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -2063,6 +2170,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         u = urlparse(self.path)
+        self.frameable = False
         if not self.headers.get("Content-Length") and not self.headers.get("Transfer-Encoding"):
             self._received()  # 沒有內容要讀：標頭讀完就算收齊
         if u.path.startswith("/v1/"):  # 對外 API：不經過整站存取密碼與登入，改驗 API 金鑰
@@ -2077,6 +2185,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(e.code, {"error": {"code": "too_large" if e.code == 413 else "bad_request", "message": e.msg}})
             code, out, headers = _v1(self, method, u.path)
             return self._send(code, out, headers=headers)
+        if u.path == "/embed" or u.path.startswith("/embed/"):  # App 嵌入頁（主線 6）：不經過整站存取密碼與登入，只認開啟票換來的工作階段代碼
+            if GATE.locked:
+                return self._send(503, {"error": {"code": "locked", "message": "這個環境尚未設定存取密碼，暫不開放"}})
+            if u.path.startswith("/embed/api/"):
+                if method != "POST":
+                    return self._send(405, {"error": {"code": "method_not_allowed", "message": "只接受 POST"}})
+                try:
+                    self.body = self._read_body(16 * 1024)
+                    if not isinstance(self.body, dict):
+                        raise BadBody(400, "請求內容不是合法的 JSON 物件")
+                except BadBody as e:
+                    return self._send(e.code, {"error": {"code": "too_large" if e.code == 413 else "bad_request", "message": e.msg}})
+                code, out, headers = _embed_api(self, method, u.path)
+                return self._send(code, out, headers=headers)
+            if method != "GET":
+                return self._send(405, {"error": "不支援的方法"})
+            self.frameable = True  # 管理畫面要用手機框預覽（同一個網站內嵌）；別的網站仍不能內嵌
+            return self._static("/embed/index.html" if u.path in ("/embed", "/embed/") else u.path)
         if self._gate(method, u.path):
             return
         if method == "GET" and u.path in ("/download/package", "/download/installer"):
@@ -2195,6 +2321,7 @@ def make_store(path, reset=False):
     population.attach(STORE)
     accounts.attach(STORE)
     apigw.attach(STORE)
+    embed.attach(STORE)
     migrate.attach(STORE)
     VAULT = None if path == ":memory:" else os.environ.get("FP_VAULT", seed.VAULT)
     llm.CONN = llm.Connection(None if path == ":memory:" else os.path.join(os.path.dirname(path), "llm_connection.json"))

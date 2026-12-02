@@ -477,6 +477,14 @@ def openapi(version, channels):
                                  "responses": {"200": {"description": "confirm 為 false：回確認內容與同意代碼；confirm 為 true：回辦理結果",
                                                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActResponse"}}}},
                                                "400": err, "401": err, "403": err, "404": err, "429": err}}},
+            "/v1/embed/sessions": {"post": {"summary": "App 用 WebView 開平台的對話畫面（不用自己做聊天畫面）：換一次性開啟票（60 秒內、只能用一次，綁這個用戶端、客戶與通路），"
+                                                      "App 用 WebView 開「平台網址＋launch_path」。票放在網址 # 後面，不會送到伺服器；嵌入頁拿票換工作階段代碼（只放記憶體、不用 Cookie，30 分鐘到期、閒置 10 分鐘結束）",
+                                           "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmbedRequest"}}}},
+                                           "description": "錯誤碼：customer_token_required／customer_token_invalid（401）、channel_not_allowed（403）、customer_not_found（404）、rate_limited（429）。"
+                                                          "嵌入頁會用 postMessage 告訴 App：ready、handoff（帶 conversation_ref 與 handoff_code）、open_feature、open_offer、open_url、action_done、session_ended、close"
+                                                          "（iOS：messageHandlers.finpulse；Android：FinPulseAndroid.postMessage）",
+                                           "responses": {"200": {"description": "開啟票", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmbedResponse"}}}},
+                                                         "400": err, "401": err, "403": err, "404": err, "429": err}}},
             "/v1/conversations/{id}/handoff": {"get": {"summary": "轉真人時取得交接內容（對話來回、轉接原因）。指定的客服用戶端帶一次性交接代碼（30 分鐘內、只能用一次）；"
                                                                   "建立這段對話的用戶端自己讀時，identity=token 的用戶端要在標頭 X-Customer-Token 帶同一位客戶的權杖。讀取寫稽核（同一用戶端同一段對話 10 分鐘記一筆）",
                                                        "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}, "description": "conversation_ref（建議，猜不到）或舊的 conversation_id"},
@@ -492,6 +500,12 @@ def openapi(version, channels):
                     "customer_id": {"type": "string", "description": "identity=trusted 的用戶端（例如客服系統）才用：呼叫端已驗證身分的客戶代號。和權杖一起帶時必須相同"}, "text": {"type": "string", "maxLength": 500},
                     "channel": {"type": "string", "enum": channels, "description": "不填就用這個用戶端的第一個可用通路"},
                     "session_id": {"type": "string", "description": "同一段對話請帶回上一次回應的 session_id，才能接續追問"}}},
+                "EmbedRequest": {"type": "object", "properties": {
+                    "customer_token": {"type": "string", "description": "identity=token 的用戶端必填，客戶以權杖為準"}, "customer_id": {"type": "string", "description": "identity=trusted 的用戶端才用"},
+                    "channel": {"type": "string", "enum": channels, "description": "不填就用這個用戶端的第一個可用通路"}}},
+                "EmbedResponse": {"type": "object", "required": ["ticket", "expires_in", "launch_path"], "properties": {
+                    "ticket": {"type": "string", "description": "一次性開啟票（et_ 開頭）"}, "expires_in": {"type": "integer", "description": "幾秒內要開啟"},
+                    "launch_path": {"type": "string", "description": "接在平台網址後面給 WebView 開，例如 /embed#t=et_…"}, "next": {"type": "string"}}},
                 "ActRequest": {"type": "object", "required": ["action"], "properties": {
                     "customer_token": {"type": "string", "description": "identity=token 的用戶端必填"}, "customer_id": {"type": "string", "description": "identity=trusted 的用戶端才用"},
                     "conversation_ref": {"type": "string", "description": "提出這個動作的那一則 /v1/chat 回應的 conversation_ref（或 conversation_id）"},

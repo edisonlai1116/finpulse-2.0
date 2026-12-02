@@ -121,6 +121,7 @@ def statefulness():
         {"what": "知識索引、健康檢查快取", "now": "各程序自己的記憶體快取，設定變了會自動重建", "prod": "同左（每台各自建，啟動時預熱）", "ready": "可水平擴充"},
         {"what": "模擬客戶母體索引", "now": "本機檔案", "prod": "換成行內客戶資料服務（唯讀 API），不放在平台", "ready": "PoC 專用"},
         {"what": "登入工作階段", "now": "資料庫，只存雜湊", "prod": "行內 SSO／OIDC，平台不存密碼", "ready": "已無狀態"},
+        {"what": "App 嵌入頁的開啟票與工作階段", "now": "資料庫（embed_tickets、embed_sessions），只存雜湊；頁面端代碼只在記憶體", "prod": "同左（任何一台都能接）；量大時可移到 Redis 並設到期", "ready": "已無狀態"},
         {"what": "使用者層限流計數", "now": "各程序自己的記憶體（fp/ratelimit.py，權杖桶）", "prod": "多台時改共用快取（Redis INCR＋EXPIRE），或交給 API 閘道；依來源 IP 的總量與連線數一律放前端閘道／WAF", "ready": "介面已集中"},
         {"what": "模型呼叫", "now": "直接呼叫設定的端點", "prod": "經行內 AI 閘道（LiteLLM 等），由閘道做限流、計費、稽核", "ready": "已可替換"},
     ]

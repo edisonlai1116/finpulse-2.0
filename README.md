@@ -175,7 +175,7 @@ Render 免費方案的硬碟是暫時的：換版、或閒置約 15 分鐘被休
 管理平台「對外 API」頁。行內的 App 後端、客服系統用程式呼叫 Agent，走 `/v1`，和管理畫面的 `/api` 分開：`/v1` 只認 API 金鑰（`Authorization: Bearer …`），不吃登入 Cookie，也不經過整站存取密碼。
 
 - **用戶端**（誰能呼叫）是設定：名稱、負責單位、可用通路、每分鐘上限、每日配額。新增或調整是高風險變更單。金鑰另外產生，只顯示一次，資料庫只存雜湊；可重新產生（舊的立刻失效）與撤銷。示範模式不發金鑰（任何人都能切換身分），改成「試打一次（不發金鑰）」：跑同一套 `/v1/chat` 流程、回同樣格式，不產生任何憑證。
-- **端點**：`POST /v1/chat`、`POST /v1/feedback`、`GET /v1/recommendation`（App 首頁推薦）、`POST /v1/events`（推薦被看到／被點擊，分批上線比較用）、`POST /v1/act`（代客戶辦理：兩段式同意）、`GET /v1/conversations/{id}/handoff`（轉真人時的交接內容）、`GET /v1/health`、`GET /v1/openapi.json`（OpenAPI 3 規格）。
+- **端點**：`POST /v1/chat`、`POST /v1/embed/sessions`（App 用 WebView 開對話畫面）、`POST /v1/feedback`、`GET /v1/recommendation`（App 首頁推薦）、`POST /v1/events`（推薦被看到／被點擊，分批上線比較用）、`POST /v1/act`（代客戶辦理：兩段式同意）、`GET /v1/conversations/{id}/handoff`（轉真人時的交接內容）、`GET /v1/health`、`GET /v1/openapi.json`（OpenAPI 3 規格）。
 - 回應只有回覆內容與必要欄位，不含執行軌跡、成本、內部規則代號。超過上限回 429 與 `Retry-After`。
 - App 顯示要看的兩個欄位：`generated_by`（`model`＝AI 模型寫的或潤飾過；`rules`＝依核准規則與資料組成，未使用模型），`disclosure` 會跟著切換，開場請照實顯示；`marketing_paused`（這段對話處理過盜刷、遺失、客訴、繳款困難等事，之後都不推薦，App 請一併收起首頁推薦版位）。
 - **客戶身分**（審查 R4）：金鑰只證明「是哪個系統」，「是哪位客戶」由 App 的登入系統簽章決定。用戶端設定 `identity: "token"`（App 後端預設）時，呼叫要帶 `customer_token`（JWT HS256：`sub`＝客戶代號、`aud`＝`finpulse`、最長 1 小時；也可放標頭 `X-Customer-Token`），平台驗簽章與到期、客戶以權杖為準；只帶 `customer_id`、竄改、過期、和 `customer_id` 不同都拒絕。簽章金鑰放環境變數 `FP_CUSTOMER_TOKEN_SECRET`（與 App 登入系統共用）；沒設定時平台用每次啟動隨機產生的示範金鑰，管理畫面可替模擬客戶代簽 10 分鐘的示範權杖讓 IT 用 curl 試；設定之後平台一律不代簽。正式環境建議換成非對稱簽章或接行內 OIDC（只要換 `fp/identity.py` 的 `verify()`）。`identity: "trusted"`（例如客服系統，專員身分由客服系統驗證）才沿用 `customer_id`。
@@ -183,6 +183,7 @@ Render 免費方案的硬碟是暫時的：換版、或閒置約 15 分鐘被休
 - **正式環境開關**：部署成正式環境時設 `FP_ENV=prod`。目前會關掉下載整包原始碼（`/download/*` 回 404）；示範模式、模型網址允許清單等其他檢查尚未綁在這個開關上（見 ROADMAP 主線 7）。
 - **按鈕與代辦**（審查 U3）：回應的 `action_items` 和 `actions` 一一對應，多了 `type`（`act`＝代客戶辦理、`handoff`＝轉真人、`reply`＝當成下一句送回）與 `needs_consent`。`act` 按下去呼叫 `POST /v1/act`：第一次回 `confirm_text` 與一次性 `consent_token`（綁客戶、動作、對話、這個用戶端，幾分鐘有效、只能用一次），App 用自己的畫面讓客戶看確認文字並按同意，再帶 `confirm: true` 與代碼送一次才執行；同意的文字、兩個時間與通路寫進同意紀錄與稽核。客戶在 App 打字回「好」時，回覆會請他按畫面上的按鈕（不會直接辦）。
 - **對話與交接綁人**：`session_id` 綁客戶與通路，拿別人的 `session_id` 接續回 409 `session_mismatch`。回應另帶 `conversation_ref`（隨機、猜不到），之後讀交接、代辦、評價都建議用它（舊的數字編號照收，但一律再驗身分）。交接內容只有「建立這段對話的用戶端」讀得到，`identity: "token"` 的用戶端還要在標頭 `X-Customer-Token` 帶同一位客戶的權杖（審查 U4），每次讀取寫稽核；轉真人時回應帶一次性 `handoff_code`（30 分鐘、只能用一次、只存雜湊），只有設定裡 `handoff_to` 指定的客服用戶端能用它讀交接內容（`GET /v1/conversations/{id}/handoff?code=…`）。
+- **放進永豐 App（WebView 嵌入，主線 6）**：App 不用自己做聊天畫面。① App 後端帶金鑰＋客戶權杖呼叫 `POST /v1/embed/sessions`，拿到一次性開啟票（60 秒內、只能用一次，只存雜湊）；② App 用 WebView 開 `平台網址/embed#t=<票>`（票在 `#` 後面，不會送到伺服器、不進存取紀錄，頁面一開就從網址拿掉）；③ 嵌入頁拿票換工作階段代碼（只放頁面記憶體、不用 Cookie，30 分鐘到期、閒置 10 分鐘結束，`settings/limits.embed` 可調），之後對話、代辦兩段式同意、回饋都走和 `/v1` 同一套流程與格式，客戶只看開啟票、請求裡的客戶代號一律不收。嵌入頁用 `postMessage` 告訴 App：`ready`、`handoff`（帶 `conversation_ref` 與 `handoff_code`）、`open_feature`、`open_offer`、`open_url`、`action_done`、`session_ended`、`close`（iOS：`messageHandlers.finpulse`；Android：`FinPulseAndroid.postMessage`）。`/embed` 只有本站能放進框裡（管理畫面預覽），其他網站不行；呼叫算進這個 App 用戶端的用量。管理平台「對外 API」頁上方可用手機框以示範客戶開啟（不發金鑰、對話標成模擬），旁邊列出 App 收到的訊息；示範腳本第 15 段。
 - 限流計數在單一主機的記憶體。壓測 `/v1`：`tools/loadtest.py --key … --token-secret <與伺服器相同>`，會像 App 登入系統一樣替每位客戶簽權杖。
 
 ```
@@ -286,7 +287,7 @@ python -m unittest discover -s tests        # 74 個測試，不需額外套件
 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 測試時關掉背景自動學習，結果才固定
 python tests/e2e.py http://127.0.0.1:8091          # 瀏覽器端到端（需 playwright 與 Chrome，僅開發用）
 python tests/e2e_mobile.py http://127.0.0.1:8091   # 手機尺寸逐頁檢查
-python tests/e2e_demo.py http://127.0.0.1:8091     # 示範腳本十四段逐段自動執行（要用全新的資料庫，啟動時加 --simulate 60）
+python tests/e2e_demo.py http://127.0.0.1:8091     # 示範腳本十五段逐段自動執行（要用全新的資料庫，啟動時加 --simulate 60）
 python tests/fake_llm.py 11434              # 假模型服務，用來試接線（不是語言模型）
 ```
 

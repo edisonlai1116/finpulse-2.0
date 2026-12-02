@@ -14,7 +14,7 @@ const mdd = d => { const a = String(d == null ? '' : d).split('-'); return a.len
 // 也猜不到這次的標記，直譯器不會執行（審查 R10 後的獨立審查：不能只靠每一處都記得 esc()）。
 const ONK = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 const ON = (() => {
-  const ROOTS = {A: () => A, KG: () => KG, LV: () => LV, S: () => S, $: () => $, send: () => send, renderFront: () => renderFront, renderBack: () => renderBack, guard: () => guard};
+  const ROOTS = {A: () => A, KG: () => KG, LV: () => LV, EMB: () => EMB, S: () => S, $: () => $, send: () => send, renderFront: () => renderFront, renderBack: () => renderBack, guard: () => guard};
   const BAD = new Set(['__proto__', 'prototype', 'constructor', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']);
   const DOM_OK = new Set(['value', 'checked', 'dataset', 'classList', 'className', 'click', 'toggle', 'contains', 'add', 'remove', 'key', 'files', 'focus', 'select']);
   const cache = new Map();
@@ -829,6 +829,43 @@ function llmChip() { const l = S.boot.llm || {source: 'rules'}, c = $('llmchip')
 const noModel = () => !S.boot.llm || S.boot.llm.source === 'rules';
 // 沒接模型時，示範哪幾段會不一樣、接上後會變成什麼（審查 V2）
 const MODEL_GAIN = '接上行內模型後：① 回覆語氣更自然（數字與條件仍逐段檢查、不能改）② 複雜問題由模型自己決定查哪些資料、先後順序，執行軌跡寫出每一步的原因 ③ 規則沒有的問法也比較接得住。';
+// 放進永豐 App（主線 6）：管理畫面用手機框預覽 App 嵌入頁；嵌入頁送給 App 的訊息列在旁邊（正式環境由 App 原生程式接收）
+const EMB = {
+  log: [], src: '', cid: '',
+  card(origin) {
+    const cs = (S.boot.customers || []).slice(0, 3);
+    const be = `curl -X POST ${origin}/v1/embed/sessions \\\n  -H "Authorization: Bearer <App 後端的金鑰>" -H "Content-Type: application/json" \\\n  -d '{"customer_token":"<App 登入系統簽發的客戶身分權杖>"}'\n# 回應：{"ticket":"et_…","expires_in":60,"launch_path":"/embed#t=et_…"}`;
+    const app = `// iOS（WKWebView）\nconfig.userContentController.add(self, name: "finpulse")   // 收嵌入頁的訊息\nwebView.load(URLRequest(url: URL(string: base + launchPath)!))\n\n// Android（WebView）\nwebView.addJavascriptInterface(bridge, "FinPulseAndroid")\nwebView.loadUrl(base + launchPath)`;
+    const msgs = [['ready', '對話畫面準備好了'], ['handoff', '客戶要找真人：帶 conversation_ref＋交接代碼，App 開客服對話'], ['open_feature', '開 App 既有功能頁（例如掛失）'], ['open_offer', '客戶點了推薦'], ['open_url', '開官網頁面（外部瀏覽器）'], ['action_done', '代辦完成（例如卡片已暫停），App 可重新整理卡片頁'], ['session_ended／close', '對話結束或客戶按關閉']];
+    return `<div class="card" id="embcard"><div class="dt"><div class="h2">放進永豐 App：用 WebView 開對話畫面<small>App 不用自己做聊天畫面；客戶身分沿用 App 登入，平台不經手密碼</small></div></div>
+      <div class="grid" style="grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)"><div>
+        <ol class="embst"><li><b>App 後端</b>帶金鑰＋客戶身分權杖呼叫 <code>POST /v1/embed/sessions</code>，拿到<b>一次性開啟票</b>（60 秒內、只能用一次）。</li>
+          <li><b>App</b> 用 WebView 開 <code>平台網址/embed#t=票</code>。票在「#」後面：不會送到伺服器、不進存取紀錄；頁面一開就從網址拿掉。</li>
+          <li><b>嵌入頁</b>拿票換工作階段代碼，之後的對話、代辦（兩段式同意）、回饋都和 <code>/v1</code> 同一套流程與格式。</li></ol>
+        <details class="rr"><summary>App 端要寫的程式（示意）</summary><pre class="apipre">${esc(be)}</pre><pre class="apipre">${esc(app)}</pre></details>
+        <details class="rr"><summary>嵌入頁送給 App 的訊息（${msgs.length} 種）</summary><table>${msgs.map(m => `<tr><td><code>${m[0]}</code></td><td class="sm">${m[1]}</td></tr>`).join('')}</table></details>
+        <div class="note b">安全：代碼只放在頁面記憶體（不用 Cookie，別的網站騙不到）；30 分鐘到期、閒置 10 分鐘自動結束（在平台設定 <code>settings/limits.embed</code> 調整）；客戶是誰只看開啟票，嵌入頁送來的客戶代號一律不收；只有本站可以把它放進框裡預覽，其他網站不行。呼叫算進這個 App 用戶端的用量與上限。</div>
+      </div><div>
+        <div class="syn">${cs.map(c => `<button class="b${EMB.cid === c.id ? '' : ' l'}" data-fp="${ONK}" data-onclick="EMB.open(this.dataset.c)" data-c="${esc(c.id)}">以${esc(c.name)}開啟</button>`).join('')}</div>
+        <div class="embph" id="embph">${EMB.src ? `<iframe id="embfr" title="App 嵌入頁預覽" src="${esc(EMB.src)}"></iframe>` : '<div class="mut sm" style="padding:40px 16px;text-align:center">按上面的按鈕，用示範客戶開一次（等同 App 後端換票、WebView 開頁面）。預覽的對話標成模擬，不算進成效數字。</div>'}</div>
+        <div class="h3" style="margin-top:8px">App 收到的訊息</div><div class="emblog sm" id="emblog">${EMB.logHtml()}</div>
+      </div></div></div>`;
+  },
+  logHtml() { return EMB.log.length ? EMB.log.slice(-6).reverse().map(m => `<div><code>${esc(m.type)}</code> <span class="mut">${esc(m.at.slice(11, 19))}</span>${m.extra ? ' ' + esc(m.extra) : ''}</div>`).join('') : '<span class="mut">（還沒有）</span>'; },
+  async open(cid) { await guard(async () => {
+    const r = await api('POST', '/api/embed/demo', {customer_id: cid});
+    EMB.cid = cid; EMB.log = []; EMB.src = r.launch_path;
+    const ph = $('embph'); if (ph) ph.innerHTML = `<iframe id="embfr" title="App 嵌入頁預覽" src="${esc(EMB.src)}"></iframe>`;
+    if ($('emblog')) $('emblog').innerHTML = EMB.logHtml();
+    document.querySelectorAll('#embcard .syn .b').forEach(b => b.classList.toggle('l', b.dataset.c !== cid));
+  }); },
+};
+window.addEventListener('message', e => {
+  if (e.origin !== location.origin || !e.data || e.data.source !== 'finpulse' || typeof e.data.type !== 'string') return;
+  const d = e.data, extra = d.type === 'handoff' ? `交接代碼 ${d.handoff_code ? '已發（' + String(d.handoff_code).slice(0, 6) + '…）' : '—'}` : d.type === 'open_feature' ? (d.target || d.id || '') : d.type === 'open_offer' ? (d.title || '') : d.type === 'action_done' ? (d.action || '') : '';
+  EMB.log.push({type: d.type.slice(0, 30), at: String(d.at || new Date().toISOString()), extra: String(extra).slice(0, 60)});
+  if ($('emblog')) $('emblog').innerHTML = EMB.logHtml();
+});
 async function render() {
   llmChip(); if ($('ver')) $('ver').textContent = 'v' + (S.boot.version || '');
   $('front').classList.toggle('on', S.view === 'front'); $('back').classList.toggle('on', S.view === 'back');
@@ -1060,6 +1097,19 @@ const DEMOS = [
       await said('那我要怎麼完成任務');
       return {say: `唸給林先生聽的是：「${sp.slice(0, 60)}${sp.length > 60 ? '…' : ''}」接著他問怎麼完成任務，助理列出還差哪幾項，「幫我改成電子帳單」在通話畫面上就能按（按了仍要同意才辦）。${c.sayWhere ? '朗讀用' + c.sayWhere + '。' : '這台電腦沒有中文語音，所以用字幕代替；接上行內語音模型就會出聲。'}`,
         btn: '看語音怎麼接行內模型', fn: async () => { await A.call(false); await A.llmQuick(); }}; }},
+  {t: '放進永豐 App（不用自己做聊天畫面）', d: 'App 後端換一張一次性開啟票，App 用 WebView 開平台的對話畫面。這裡用手機框代替 App：林先生問東京刷哪張，再說要轉真人，看 App 收到什麼。', done: '右邊手機框裡就是會放進永豐 App 的畫面：App 只要開一個網址，客戶身分沿用 App 登入（平台不經手密碼），對話、代辦同意、轉真人都和對外 API 同一套。轉真人時 App 收到交接代碼，接到客服系統就能看整段對話。',
+    run: async () => { say('對外 API 頁 →「放進永豐 App」：以林先生開啟（等同 App 後端換票、WebView 開頁面）'); await toPage('api', 'u_data'); await EMB.open('C001'); await wait(400);
+      const card = $('embcard'); if (card) card.scrollIntoView({block: 'start', behavior: 'smooth'});
+      const fdoc = () => ($('embfr') || {}).contentDocument;
+      for (let k = 0; k < 60 && !EMB.log.some(m => m.type === 'ready'); k++) await wait(150);
+      if (!EMB.log.some(m => m.type === 'ready')) throw new Error('嵌入頁沒有開起來');
+      const ask = async (q, n) => { const d = fdoc(); say('林先生在 App 裡問：「' + q + '」'); d.getElementById('ein').value = q; d.getElementById('eform').requestSubmit();
+        for (let k = 0; k < 80 && (d.querySelectorAll('.mb.a').length < n || d.querySelector('.typing')); k++) await wait(150); await wait(1200); };
+      await ask('下週去東京，刷哪張卡最划算？', 2);
+      await ask('轉真人', 3);
+      const got = EMB.log.find(m => m.type === 'handoff');
+      return {say: `App 收到「handoff」訊息${got ? '（附一次性交接代碼）' : ''}：App 帶客戶到客服對話，客服系統用代碼讀整段對話，客戶不用再講一次。App 要寫的只有兩件事：後端呼叫一次 /v1/embed/sessions 換票、用 WebView 開網址；票 60 秒內、只能用一次，網址裡的票不會送到伺服器。`,
+        btn: '看 App 端要寫的程式', fn: async () => { const dd = document.querySelector('#embcard details'); if (dd) { dd.open = true; dd.scrollIntoView({block: 'center', behavior: 'smooth'}); } }}; }},
 ];
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
 const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
@@ -1711,11 +1761,13 @@ const P = {
     const ep = [['POST', '/v1/chat', '送出一則客戶訊息，取得回覆、是否轉真人、建議按鈕、來源'], ['POST', '/v1/feedback', '回報客戶按了滿意或不滿意；不滿意的會進回覆審核'],
       ['GET', '/v1/recommendation', 'App 首頁要顯示的個人化推薦（已套用分批上線的分組）'], ['POST', '/v1/events', '回報推薦被看到或被點擊（比較新舊兩版用）'],
       ['POST', '/v1/act', '代客戶辦理（暫停卡片、改電子帳單…）：先取確認內容與同意代碼，客戶在 App 按同意後再送一次才執行'],
-      ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因）；客服系統要帶一次性交接代碼，App 自己讀要帶同一位客戶的權杖'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
+      ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因）；客服系統要帶一次性交接代碼，App 自己讀要帶同一位客戶的權杖'],
+      ['POST', '/v1/embed/sessions', 'App 用 WebView 直接開對話畫面：換一次性開啟票（60 秒、只能用一次），App 開「平台網址/embed#t=票」即可，不用自己做聊天畫面'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
     const due = ac.items.filter(x => x.has_key && x.key_state && x.key_state !== '有效'), dead = ac.items.filter(x => !x.has_key && (x.keys || []).length);
     const keyNote = due.length || dead.length ? `<div class="note${dead.length ? ' r' : ''}" id="keynote">${due.map(x => `「${esc((byId('api_clients', x.id) || {}).name || x.id)}」金鑰${esc(x.key_state)}${x.key_days_left !== null ? `（剩 ${x.key_days_left} 天）` : ''}`).concat(dead.map(x => `「${esc((byId('api_clients', x.id) || {}).name || x.id)}」金鑰已失效，對方系統呼叫會被拒絕`)).join('；')}。請按用戶端名稱進去「輪替金鑰」。</div>` : '';
+    const embedCard = EMB.card(origin);
     return head('對外 API', '讓行內的 App 後端、客服系統用程式呼叫 Agent。每個系統一把金鑰、限定通路、有流量上限；和管理畫面的登入分開', `<span class="mut sm">變更風險 ${riskTag('高')}</span><a class="b l" href="/v1/openapi.json" target="_blank" rel="noopener">OpenAPI 規格</a><button class="b g" data-fp="${ONK}" data-onclick="A.sel('api_clients','__new')">＋ 新增用戶端</button>`)
-      + keyNote + list + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">端點<small>版本 v1；格式有不相容的變動會出 v2</small></div></div><table>${ep.map(e => `<tr><td><span class="tag ${e[0] === 'GET' ? 'ok' : 'n'}">${e[0]}</span></td><td><code>${e[1]}</code></td><td class="sm">${e[2]}</td></tr>`).join('')}</table></div>
+      + keyNote + embedCard + list + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">端點<small>版本 v1；格式有不相容的變動會出 v2</small></div></div><table>${ep.map(e => `<tr><td><span class="tag ${e[0] === 'GET' ? 'ok' : 'n'}">${e[0]}</span></td><td><code>${e[1]}</code></td><td class="sm">${e[2]}</td></tr>`).join('')}</table></div>
         <div class="card dt"><div class="h2">呼叫範例</div><pre class="apipre">${esc(sample)}</pre>
           <div class="note b">回應只有回覆內容與必要欄位，不含執行軌跡、成本與內部規則代號。同一段對話請帶回 <code>session_id</code> 才能接續追問（session 綁客戶，換人接不上）。轉真人時回應帶一次性 <code>handoff_code</code>，交給客服系統讀交接內容。</div>
           <div class="note">PoC 的限制：限流計數在單一主機的記憶體；正式環境建議放在行內 API 管理平台後面，再加 mTLS 或來源 IP 白名單。</div></div></div>
