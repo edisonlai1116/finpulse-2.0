@@ -418,6 +418,15 @@ async def main():
         assert "規則模式" in await pg.inner_text("#drawer") and "模型規劃：嘗試" in await pg.inner_text("#drawer")
         await shot("model_eval")
         await pg.click("#drawer >> text=關閉")
+        await settle()
+        await pg.click("button:has-text('一鍵上場前檢查')")  # 上場前檢查：連線、模型規劃、題庫兩種模式並列、紅隊、速度 → 能不能上場
+        await pg.wait_for_selector("#pf_head", timeout=120000)
+        dr = await pg.inner_text("#drawer")
+        assert "模型規劃" in dr and "題庫抽樣" in dr and "紅隊抽樣" in dr and "資料去向" in dr and "上場" in dr, dr[:600]
+        await shot("preflight")
+        await pg.click("#drawer >> text=關閉")
+        await settle()
+        assert "看上次結果" in await pg.inner_text("#pfcard")
         fake.shutdown()
 
         await open_("evals")

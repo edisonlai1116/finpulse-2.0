@@ -50,7 +50,11 @@ _local = threading.local()
 
 
 class Recording:
-    """包住一則對話：期間經過工具閘道與模型的呼叫都記下來（時間從這則開始算，毫秒）。可巢狀，離開時還原外層。"""
+    """包住一則對話：期間經過工具閘道與模型的呼叫都記下來（時間從這則開始算，毫秒）。
+    可巢狀：離開時還原外層，並把這一層記到的事件也交給外層（例如「上場前檢查」包住好幾則對話，統計全部的模型呼叫）。"""
+
+    def __init__(self, limit=200):
+        self.limit = limit
 
     def __enter__(self):
         self.prev = getattr(_local, "rec", None)
@@ -61,14 +65,17 @@ class Recording:
 
     def __exit__(self, *exc):
         _local.rec = self.prev
+        if self.prev is not None:
+            room = self.prev.limit - len(self.prev.events)
+            self.prev.events.extend(self.events[:max(0, room)])
         return False
 
     def offset(self, t):
         return round((t - self.t0) * 1000, 2)
 
 
-def recording():
-    return Recording()
+def recording(limit=200):
+    return Recording(limit)
 
 
 def current():
@@ -83,7 +90,7 @@ def offset(t):
 def note(kind, t_start, **attrs):
     """記一筆事件（kind：tool／chat）；不在對話裡（例如模型頁的測試）就什麼都不做。"""
     rec = current()
-    if rec is not None and len(rec.events) < 200:
+    if rec is not None and len(rec.events) < rec.limit:
         rec.events.append(dict(attrs, type=kind, t=rec.offset(t_start), ms=round((time.perf_counter() - t_start) * 1000, 2)))
 
 

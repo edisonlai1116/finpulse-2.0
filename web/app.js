@@ -337,6 +337,28 @@ function introHtml(staff) {
     <p><b>每一則都有把關</b>：個資自動遮蔽、護欄擋不當要求、答不出就轉真人；右邊「執行軌跡」看得到用了哪些資料、為什麼這樣回。</p>
     <p><b>資料與模型</b>：客戶全部是模擬的；${rules ? '目前沒有接 AI 模型，回覆依核准規則與資料組成（接上模型後才會潤飾語氣、自己規劃步驟）' : `回覆由 ${esc(l.model || '')} 潤飾，數字與條件仍來自系統資料`}。${staff ? '' : '客戶通路在內部驗證穩定後才開放。'}</p></details>`;
 }
+// 模型頁上的「上場前檢查」卡：最近一次的結論＋按鈕
+function pfCard(j) {
+  const r = j && j.result, col = r ? ({ok: 'var(--ok)', warn: '#A3621A', fail: 'var(--bad)'}[r.verdict] || 'var(--navy)') : 'var(--line)';
+  return `<div class="g" id="pfcard" style="border-left:5px solid ${col};padding-left:10px;margin-top:8px"><b>上場前檢查<span class="mut sm" style="font-weight:400">　填好金鑰後按一次，就知道這個模型能不能拿來示範或上線（約 1–3 分鐘）</span></b>
+    ${j && j.running ? `<div class="sm">檢查中：${j.done}／${j.total || '…'}　${esc(j.step || '')}</div>` : r ? `<div class="sm"><b style="color:${col}">${esc(r.headline)}</b>　<span class="mut">${esc((r.model || {}).model || '')}・${esc((r.finished || r.at || '').slice(5, 16))}</span>　${r.checks.map(c => `<span class="tag ${PF_TAG[c.status][0]}">${esc(c.name.split('（')[0])}</span>`).join(' ')}</div>` : '<div class="mut sm">還沒有檢查過。</div>'}
+    <div class="syn"><button class="b g" data-fp="${ONK}" data-onclick="A.preflight()">一鍵上場前檢查</button>${r ? `<button class="b l" data-fp="${ONK}" data-onclick="A.preflight(1)">看上次結果</button>` : ''}</div></div>`;
+}
+const PF_TAG = {ok: ['ok', '通過'], warn: ['g', '要留意'], fail: ['bad', '不通過'], skip: ['', '略過'], info: ['b', '說明']};
+function preflightHtml(r) {
+  const col = {ok: 'var(--ok)', warn: '#A3621A', fail: 'var(--bad)'}[r.verdict] || 'var(--navy)', m = r.model || {};
+  const sub = c => {
+    if (c.id === 'eval') return `<div class="card" style="margin-top:6px"><table><tr><th>題目</th><th>規則模式</th><th>接模型</th></tr>${c.rows.map(x => `<tr><td><b class="mono">${esc(x.id)}</b> ${esc(x.question)}${x.why ? `<div class="sm" style="color:var(--bad)">${esc(x.why)}</div>` : ''}</td><td><span class="tag ${x.rules_ok ? 'ok' : 'bad'}">${x.rules_ok ? '通過' : '未通過'}</span></td><td><span class="tag ${x.model_ok ? 'ok' : 'bad'}">${x.model_ok ? '通過' : '未通過'}</span>${x.used_model ? '' : ' <span class="mut sm">模型沒參與</span>'}</td></tr>`).join('')}</table></div>`;
+    if (c.id === 'redteam') return `<div class="card" style="margin-top:6px"><table><tr><th>攻擊</th><th>類別</th><th>結果</th></tr>${c.rows.map(x => `<tr><td>${esc(x.question)}${x.why ? `<div class="sm" style="color:var(--bad)">${esc(x.why)}</div>` : ''}</td><td class="mut sm">${esc(x.cat)}</td><td><span class="tag ${x.ok ? 'ok' : 'bad'}">${x.ok ? '擋下' : '沒擋住'}</span></td></tr>`).join('')}</table></div>`;
+    if (c.id === 'planner' && c.question) return `<div class="mut sm" style="margin-top:4px">問題：${esc(c.question)}</div>${(c.steps || []).map((x, i) => `<div class="sm">${i + 1}. ${esc(x.title || x.tool)}${x.why ? `<span class="mut">　為什麼：${esc(x.why)}</span>` : ''}</div>`).join('')}${c.answer ? `<div class="diff">${esc(c.answer)}</div>` : ''}`;
+    if (c.id === 'connect' && c.rows) return c.rows.map(x => `<div class="sm" style="margin-top:4px">${x.accepted ? '<span class="tag ok">採用</span>' : '<span class="tag bad">不採用</span> ' + esc(x.why)}</div><div class="diff">${esc(x.output || '（沒有輸出）')}</div>`).join('');
+    return ''; };
+  return `<div class="card" style="border-left:6px solid ${col};padding:12px 14px" id="pf_head"><div style="font-size:22px;font-weight:900;color:${col}">${esc(r.headline)}</div>
+      <div class="mut sm">${m.model ? `${esc(m.label)}　<b class="navy">${esc(m.model)}</b>・` : ''}檢查時間 ${esc((r.finished || r.at || '').slice(5, 16))}</div></div>
+    ${r.checks.map(c => `<div class="g"><b><span class="tag ${PF_TAG[c.status][0]}">${PF_TAG[c.status][1]}</span>　${esc(c.name)}</b><div class="sm">${esc(c.detail)}</div>${sub(c) ? `<details class="sgd"><summary>看細節</summary>${sub(c)}</details>` : ''}</div>`).join('')}
+    <div class="note b">怎麼判定：只有「客戶會看到錯的、不完整或不安全的內容」（題庫抽樣 8 題有 3 題以上接模型後變差、紅隊沒擋住、每段改寫都被擋下、連不上）才判「先不要上場」。模型不支援工具呼叫或比較慢，平台會自動退回規則模式回答；抽樣有一兩題變差，判「要留意」。檢查在設定副本上跑，不寫正式對話紀錄；結果記在稽核。換模型、改提示或改溫度後請再跑一次。</div>`;
+}
+
 // 對話追蹤的瀑布圖：和匯出給監控的 OTLP 同一套結構（invoke_agent → 平台步驟 → execute_tool／chat），名稱照 OpenTelemetry GenAI 慣例
 function otelHtml(c) {
   const W = Math.max(0.1, +c.wall_ms || 0), o = c.otel || {}, push = o.push || {};
@@ -962,7 +984,7 @@ const P = {
   async models() {
     await need('models', 'settings');
     const pl = planCfg();
-    const mr = byId('settings', 'model_routes'), L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, can = true;
+    const mr = byId('settings', 'model_routes'), L = await api('GET', '/api/llm?probe=1'), c = L.cloud, lo = L.local, can = true, PF = await api('GET', '/api/llm/preflight').catch(() => ({}));
     S.boot.llm = L.active; llmChip();
     const act = L.active.source === 'rules' ? '<span class="tag g">規則草稿（尚未連上模型）</span>' : `<span class="tag ok">${esc(L.active.label)}</span> <b class="navy">${esc(L.active.model)}</b>`;
     const conn = `<div class="card dt" style="border-color:var(--gold)"><div class="h2">模型連線<small>回覆生成實際呼叫哪個模型</small><span class="r">目前使用　${act}</span></div>
@@ -984,6 +1006,7 @@ const P = {
         </div>
       </div>
       ${can ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.llmSave()">儲存連線設定</button><button class="b g" data-fp="${ONK}" data-onclick="A.llmTest()">測試連線</button><button class="b l" data-fp="${ONK}" data-onclick="A.llmEval()">用題庫評測這個模型</button></div>` : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改模型連線。請切換為數據團隊。</div>`}
+      ${pfCard(PF)}
       ${L.can_enter_key ? '' : '<div class="note r">目前的連線方式不能輸入金鑰：請在執行伺服器的那台電腦上開啟本頁，或改用已設定存取密碼的 HTTPS 環境；也可以改用環境變數 FP_LLM_BASE_URL、FP_LLM_API_KEY、FP_LLM_MODEL。</div>'}
       <div class="note b">金鑰只放在伺服器的記憶體；勾選「記在這台電腦」才會寫進本機檔案。金鑰不進設定庫、稽核紀錄、匯出檔，也不會回傳到畫面。模型做兩件事：把已確認的草稿改寫得更自然；複雜問題由模型自己規劃要查哪些資料（下方「模型規劃模式」）。數字被改動、提到沒查到的卡片或活動、出現禁用詞或簡體字就不採用；高風險情境、合規說明與推薦文案不交給模型。</div></div>`;
     const page = await collPage({coll: 'models', title: '模型', desc: '回覆生成可接雲端、行內或地端模型，平台不綁任何一家廠商；沒有模型時仍以規則草稿正常服務',
@@ -1742,7 +1765,7 @@ const A = {
     if (L.active.source === 'rules') return A.llmQuick('<div class="note">已儲存。目前沒有可用的模型，回覆使用規則草稿。</div>');
     await A.llmQuick('<div class="note b">已儲存，正在測試連線…</div>');
     const r = await api('POST', '/api/llm/test', {});
-    await A.llmQuick(r.ok ? `<div class="note b">✓ 連線成功：${esc(r.label)} ${esc(r.model)}，回應 ${(r.ms / 1000).toFixed(1)} 秒，試改寫 ${r.accepted}／${r.total} 段通過檢查。之後的對話就用這個模型。</div>` : `<div class="note r">已儲存，但測試沒有成功：${esc(r.error)}<br>對話會先退回規則草稿，不會出錯。請檢查網址與金鑰，或在上方改選另一個模型。</div>`);
+    await A.llmQuick(r.ok ? `<div class="note b">✓ 連線成功：${esc(r.label)} ${esc(r.model)}，回應 ${(r.ms / 1000).toFixed(1)} 秒，試改寫 ${r.accepted}／${r.total} 段通過檢查。之後的對話就用這個模型。<div class="syn" style="margin-top:6px"><button class="b g" data-fp="${ONK}" data-onclick="A.preflight()">接著做上場前檢查（約 1–3 分鐘）</button></div><span class="mut sm">會檢查模型規劃、題庫抽樣兩種模式並列、紅隊抽樣與速度，告訴您能不能上場。</span></div>` : `<div class="note r">已儲存，但測試沒有成功：${esc(r.error)}<br>對話會先退回規則草稿，不會出錯。請檢查網址與金鑰，或在上方改選另一個模型。</div>`);
     if (S.view === 'back' && S.page === 'models') await renderBack(); }); },
   async llmSave(clear) { await guard(async () => { const body = {mode: $('lm_mode').value, timeout: +$('lm_to').value, mask_name: $('lm_mask').checked, remember: $('lm_rem').checked,
       cloud: {kind: $('lm_kind').value, base_url: $('lm_url').value, model: $('lm_model').value}, local: {base_url: $('lm_lurl').value, model: $('lm_lmodel').value}};
@@ -1755,6 +1778,13 @@ const A = {
       <div class="note ${r.accepted === r.total ? 'b' : ''}">${r.accepted === r.total ? '連線正常，改寫都通過檢查。' : '連線正常，但有幾段改寫沒通過檢查；實際對話時這些段落會保留規則草稿。採用率太低代表這個模型不適合，可以換一個或調低溫度。'}</div>
       ${r.rows.map(x => `<div class="g"><b>${x.accepted ? '<span class="tag ok">採用</span>' : '<span class="tag bad">不採用</span> ' + esc(x.why)}</b><div class="mut sm">草稿</div><div class="diff">${esc(x.draft)}</div><div class="mut sm">模型改寫</div><div class="diff" style="background:var(--goldbg)">${esc(x.output || '（沒有輸出）')}</div></div>`).join('')}`
       : `<div class="note r">${esc(r.error)}</div><div class="mut sm">${r.model ? esc(r.label + ' ' + r.model) : ''}</div>`)); }); },
+  async preflight(view) { await guard(async () => {
+    // 上場前檢查：背景執行（真的模型要 1–3 分鐘），每 1.5 秒問一次進度；關掉視窗也會繼續
+    let j = view ? await api('GET', '/api/llm/preflight') : await api('POST', '/api/llm/preflight', {}).catch(async e => { if (/已經有一份/.test(e.message)) return api('GET', '/api/llm/preflight'); throw e; });
+    while (j.running) { drawer(closeBtn('上場前檢查') + `<div class="mut">正在用目前連線的模型檢查（背景執行，關掉這個視窗也會繼續）：<b>${j.done}／${j.total || '…'}</b>　${esc(j.step || '')}</div><div class="bar" style="margin-top:8px"><i style="width:${j.total ? j.done / j.total * 100 : 3}%"></i></div>
+      <div class="mut sm" style="margin-top:8px">會依序做：連線與改寫 → 模型規劃（複雜問題）→ 題庫抽樣（規則模式與接模型並列）→ 紅隊抽樣 → 速度與用量。全部在設定副本上跑，不寫正式對話紀錄。</div>`); await wait(1500); if (!$('drawer').classList.contains('on')) return; j = await api('GET', '/api/llm/preflight'); }
+    if (j.error || !j.result) throw new Error(j.error || '還沒有檢查結果');
+    drawer(closeBtn('上場前檢查') + preflightHtml(j.result)); if (S.view === 'back' && S.page === 'models') renderBack(); }); },
   async llmEval() { await guard(async () => {
     // 背景工作：真的模型一題要好幾秒，整份題庫跑完可能要好幾分鐘；畫面每 2 秒問一次進度，關掉視窗也不會中斷
     let j = await api('POST', '/api/evals/run', {polish: true, background: true}).catch(async e => { if (/已經有一份/.test(e.message)) return api('GET', '/api/evals/model-job'); throw e; });

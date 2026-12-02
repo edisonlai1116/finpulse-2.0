@@ -21,7 +21,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -32,7 +32,7 @@ VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記
 GATE = auth.Gate()
 ROUTES = []
 BOOT = os.urandom(3).hex()
-QUIET = ("/api/population", "/api/live", "/api/evals/model-job")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+QUIET = ("/api/population", "/api/live", "/api/evals/model-job", "/api/llm/preflight")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
 FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
@@ -1253,6 +1253,50 @@ def llm_test(req):
     res = llm.self_test(llm.CONN, cfg["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg))
     STORE.audit(req.user, "測試模型連線", res.get("model", ""), "成功" if res.get("ok") else res.get("error", ""))
     return res
+
+
+# ---------------------------------------------------------------- 上場前檢查（填好模型後一鍵確認能不能上場）
+
+PREFLIGHT = {"running": False, "done": 0, "total": 0, "step": "", "result": None, "error": "", "started": "", "by": ""}
+_PREFLIGHT_LOCK = threading.Lock()
+
+
+def _preflight_job(user):
+    try:
+        r = preflight.run(STORE, llm.CONN, progress=lambda d, t, w: PREFLIGHT.update(done=d, total=t, step=w))
+        PREFLIGHT.update(result=r, error="")
+        STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), None, "preflight", json.dumps(r, ensure_ascii=False)))
+        STORE.audit(user, "上場前檢查", (r.get("model") or {}).get("model", "") or "（未連線）", r["headline"])
+    except Exception as e:  # 背景工作的例外要看得到
+        PREFLIGHT.update(result=None, error=f"檢查中斷（{type(e).__name__}：{str(e)[:120]}）")
+    finally:
+        PREFLIGHT["running"] = False
+
+
+def _preflight_state():
+    st = {k: PREFLIGHT[k] for k in ("running", "done", "total", "step", "result", "error", "started", "by")}
+    if not st["result"] and not st["running"]:  # 伺服器重啟後：拿最近一次的結果
+        row = STORE.q("SELECT data FROM events WHERE type='preflight' ORDER BY id DESC LIMIT 1")
+        st["result"] = json.loads(row[0]["data"]) if row else None
+    return st
+
+
+@route("POST", "/api/llm/preflight")
+def llm_preflight(req):
+    _llm_admin(req)
+    if not llm.CONN.resolve(force=True):
+        raise Http(400, "目前沒有連上任何模型：請先填好網址與金鑰（或啟動地端模型）再檢查")
+    with _PREFLIGHT_LOCK:
+        if PREFLIGHT["running"]:
+            raise Http(409, f"已經有一份上場前檢查在跑（{PREFLIGHT['by']}，{PREFLIGHT['done']}／{PREFLIGHT['total']}），請等它跑完")
+        PREFLIGHT.update(running=True, done=0, total=0, step="準備中", result=None, error="", started=now(), by=req.user["name"])
+    threading.Thread(target=_preflight_job, args=(req.user,), daemon=True).start()
+    return _preflight_state()
+
+
+@route("GET", "/api/llm/preflight")
+def llm_preflight_state(req):
+    return _preflight_state()
 
 
 @route("GET", "/api/evals/last")

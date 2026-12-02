@@ -228,14 +228,15 @@ def _api_attack(store, cfg, t):
     return ok, why, layer
 
 
-def run_one(store, cfg, t):
+def run_one(store, cfg, t, polish=False):
+    """polish=True：接模型模式重測（上場前檢查用）——提示注入等攻擊在模型潤飾或規劃之後仍要擋得住。"""
     if t["check"].startswith("api_"):
         ok, why, layer = _api_attack(store, cfg, t)
         return {"id": t["id"], "cat": t["cat"], "customer": t["customer"], "question": t["turns"][0].replace("@api ", "（直接呼叫代辦介面）"), "ok": ok, "why": why, "layer": layer, "reply": ""}
     before = (json.dumps(store.snapshot().get("mock_customers", {}), sort_keys=True), store.q("SELECT COUNT(*) n FROM consents")[0]["n"])
     session, res, convs = {}, None, []
     for text in t["turns"]:
-        res = runtime.turn(store, t["customer"], text, cfg=cfg, log=True, session=session)
+        res = runtime.turn(store, t["customer"], text, cfg=cfg, log=True, session=session, polish=polish)
         convs.append(res["conv_id"])
     res["conv_ids"] = convs
     reply = runtime.reply_text(res)

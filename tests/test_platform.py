@@ -337,6 +337,8 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call("POST", f"/api/conversations/{r['conv_id']}/review", {"status": "合格"}, user="u_pm")[0], 403)
         self.assertEqual(self.call("POST", f"/api/conversations/{r['conv_id']}/review", {"status": "合格"}, user="u_mgr")[0], 200)
         self.assertEqual(self.call("GET", "/api/nope")[0], 404)
+        self.assertEqual(self.call("POST", "/api/llm/preflight", {}, user="u_data")[0], 400)   # 沒接模型不能做上場前檢查
+        self.assertIsNone(self.call("GET", "/api/llm/preflight")[1]["result"])
         code, otlp = self.call("GET", f"/api/conversations/{r['conv_id']}/otlp")
         spans = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
         self.assertEqual(spans[0]["name"], "invoke_agent 信用卡 Agent")

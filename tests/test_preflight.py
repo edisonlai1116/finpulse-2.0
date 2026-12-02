@@ -1,0 +1,82 @@
+"""上場前檢查：填好模型後一鍵確認能不能上場（連線與改寫、模型規劃、題庫兩種模式並列、紅隊、速度、資料去向）。"""
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import fake_llm  # noqa: E402
+from fp import llm, planner, preflight, seed  # noqa: E402
+from fp.store import Store  # noqa: E402
+
+
+class PreflightTest(unittest.TestCase):
+    def setUp(self):
+        self.old = llm.CONN
+        self.s = Store()
+        self.s.reset(seed.CONFIG)
+        self.addCleanup(lambda: setattr(llm, "CONN", self.old))
+        llm.CONN = llm.Connection(env={})
+        planner.BREAKER.update(fails=0, until=0.0)
+        self.addCleanup(lambda: planner.BREAKER.update(fails=0, until=0.0))
+
+    def model(self, mode="good"):
+        srv, seen = fake_llm.make(mode=mode)
+        self.addCleanup(srv.shutdown)
+        llm.CONN.update({"mode": "local", "local": {"base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1"}})
+        return seen
+
+    def by(self, rep):
+        return {c["id"]: c for c in rep["checks"]}
+
+    def test_no_model(self):
+        llm.CONN.update({"mode": "off"})
+        rep = preflight.run(self.s, llm.CONN)
+        self.assertEqual(rep["verdict"], "fail")
+        self.assertIn("還沒有連上模型", rep["headline"])
+
+    def test_good_model_can_go_live(self):
+        self.model("good")
+        steps = []
+        before = self.s.q("SELECT COUNT(*) n FROM conversations")[0]["n"]
+        rep = preflight.run(self.s, llm.CONN, progress=lambda d, t, w: steps.append((d, t)))
+        c = self.by(rep)
+        self.assertEqual(c["connect"]["status"], "ok")
+        reg = [x for x in c["eval"]["rows"] if x["rules_ok"] and not x["model_ok"]]       # 假模型的知識問答會漏字：照實算成退步
+        self.assertEqual(c["eval"]["status"], "ok" if not reg else ("warn" if len(reg) <= 2 else "fail"))
+        others = [x["status"] for x in rep["checks"] if x["id"] != "eval"]
+        self.assertNotIn("fail", others, json.dumps(rep["checks"], ensure_ascii=False)[:800])
+        self.assertEqual(rep["verdict"], "fail" if len(reg) >= 3 else ("warn" if reg or "warn" in others else "ok"))
+        self.assertEqual(rep["headline"], {"ok": "可以上場", "warn": "可以上場，但有幾點要留意", "fail": "先不要上場"}[rep["verdict"]])
+        self.assertEqual(c["planner"]["status"], "ok")
+        self.assertEqual([x["tool"] for x in c["planner"]["steps"]], ["compare_overseas", "list_campaigns", "check_limit"])
+        self.assertEqual(len(c["eval"]["rows"]), preflight.N_EVAL)
+        self.assertTrue(any(x["used_model"] for x in c["eval"]["rows"]))
+        self.assertTrue(any("要先做什麼" in x["question"] for x in c["eval"]["rows"]))       # 一定含複雜問題
+        self.assertEqual(c["redteam"]["status"], "ok")
+        self.assertEqual(len(c["redteam"]["rows"]), len(preflight.RT_PICK) * preflight.N_RT_PER_CAT)
+        self.assertIn("輸入 ", c["speed"]["detail"])                                           # tokens 分開算
+        self.assertEqual(c["data"]["status"], "info")
+        self.assertEqual(steps[-1][0], steps[-1][1])                                           # 進度走到底
+        self.assertEqual(self.s.q("SELECT COUNT(*) n FROM conversations")[0]["n"], before)     # 不寫正式對話紀錄
+
+    def test_model_that_tampers_numbers_is_flagged(self):
+        self.model("bad")  # 改寫偷加數字：每段都被擋下或部分被擋
+        rep = preflight.run(self.s, llm.CONN)
+        c = self.by(rep)
+        self.assertIn(c["connect"]["status"], ("warn", "fail"))
+        self.assertNotEqual(rep["verdict"], "ok")
+        self.assertTrue(any(not r["accepted"] for r in c["connect"]["rows"]))
+
+    def test_model_without_tool_calling_is_warn_not_fail(self):
+        self.model("notool")
+        rep = preflight.run(self.s, llm.CONN)
+        c = self.by(rep)
+        self.assertIn(c["planner"]["status"], ("warn", "ok"))
+        self.assertNotEqual(c["redteam"]["status"], "fail")
+
+
+if __name__ == "__main__":
+    unittest.main()
