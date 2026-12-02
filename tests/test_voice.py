@@ -26,6 +26,10 @@ class SpokenTest(unittest.TestCase):
         self.assertEqual(voice._int_zh(3091456), "三百零九萬一千四百五十六")
         t = voice.say_numbers("加碼每期上限 NT$1,000，日本消費 4.5%，活動到 12/31")
         self.assertEqual(t, "加碼每期上限一千元，日本消費百分之四點五，活動到十二月三十一日")
+        self.assertEqual(voice.say_numbers("往來資產 NT$10 萬以上"), "往來資產十萬元以上")  # 不是「十元萬」
+        sp = voice.spoken([{"text": "您的任務進度：✗ 帳戶自動扣繳幣倍卡帳款　✓ 往來資產 NT$10 萬以上。"}])
+        self.assertIn("還沒完成帳戶自動扣繳幣倍卡帳款，已完成往來資產十萬元以上", sp)  # 勾叉不唸成符號
+        self.assertNotRegex(sp, "[✓✗×]")
 
     def test_spoken_keeps_content_drops_sources(self):
         blocks = [{"kind": "greet", "text": "陳小姐您好，"},

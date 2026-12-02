@@ -71,6 +71,7 @@ def _num(m):
 
 def say_numbers(t):
     """金額、百分比、日期改成好唸的寫法。"""
+    t = re.sub(r"NT\$\s?([\d,]+(?:\.\d+)?)\s?([萬億])", lambda m: _num(re.match(r"[\d,.]+", m.group(1))) + m.group(2) + "元", t)  # NT$10 萬 → 十萬元（不是「十元萬」）
     t = re.sub(r"NT\$\s?([\d,]+(?:\.\d+)?)", lambda m: _num(re.match(r"[\d,.]+", m.group(1))) + "元", t)
     t = re.sub(r"([\d.]+)\s?%", lambda m: "百分之" + _num(re.match(r"[\d.]+", m.group(1))), t)
     t = re.sub(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])", lambda m: f"{_int_zh(m.group(1))}月{_int_zh(m.group(2))}日", t)
@@ -87,6 +88,9 @@ def _clean(text):
     lines = [re.sub(r"^\s*(?:[・•\-–]|\d+[.、)])\s*", "", ln).strip() for ln in t.split("\n")]
     t = "。".join(ln.rstrip("。；;，,") for ln in lines if ln)
     t = re.sub(r"[｜|]", "，", t)
+    t = re.sub(r"\s*[✓✔]\s*", "，已完成", t)  # 任務清單的勾叉不要唸成符號
+    t = re.sub(r"\s*[✗✕×]\s*", "，還沒完成", t)
+    t = re.sub(r"([：:])，", r"\1", t)
     t = re.sub(r"\s+", " ", t).strip()
     return t + ("。" if t and t[-1] not in "。？！?!" else "")
 

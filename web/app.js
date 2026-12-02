@@ -269,13 +269,58 @@ function zhVoice() {
   const allowCloud = ((S.boot && S.boot.voice) || {}).browser;
   return vs.find(x => x.localService && /Yating|Hanhan|HsiaoChen|HsiaoYu|Natural/i.test(x.name)) || vs.find(x => x.localService) || (allowCloud ? vs[0] : null) || null;
 }
-function voiceBar() {
-  if (!S.voiceOn) return '';
-  const c = voiceCaps(), st = VC.listening ? '<b class="rec">● 正在聽</b>說完停一下就會送出' : VC.speaking ? '<b>🔊 正在唸回答</b>直接按 🎤 可以打斷' : (c.stt ? '按 🎤 開始說' : '目前不收音，可以用打字問；回答會整理成口語版');
-  return `<div class="vbar"><span>${st}</span><button class="b l s" data-fp="${ONK}" data-onclick="A.voiceMode()">結束語音</button>
-    <div class="vwhere">聽：${esc(c.where || '未開啟（接上行內語音模型，或在「模型」頁允許瀏覽器語音辨識）')}｜唸：${esc(c.sayWhere || '這台電腦沒有中文語音，先顯示唸的內容')}｜錄音不存檔</div></div>`;
+/* 語音通話畫面：按「🎙 語音」像打電話給助理——助理先開口、中間的圓球顯示正在聽／想／說、字幕跟著聲音走，
+   回答裡的按鈕與確認卡照樣能按；完整的文字紀錄（來源、條件）留在對話裡，掛斷或按「打字」就看得到。 */
+const CALL = {t0: 0, tick: null, heard: '', say: '', idx: 0, silent: false};
+function callGreet() {
+  const ch = S.boot.channels.find(x => x.id === 'cust') || {}, nm = ((S.prof || {}).profile || {}).name || '';
+  return (ch.voice_greeting || '{name}您好，我是永豐銀行的語音服務助理，不是真人。想問刷卡回饋、帳單、額度，或要暫停卡片，直接跟我說就可以。').replace('{name}', nm);
 }
-function voicePaint() { const b = document.querySelector('.vbar'); if (b) b.outerHTML = voiceBar(); const m = $('micb'); if (m) m.classList.toggle('rec', VC.listening); }
+function callState() { return VC.listening ? 'listen' : VC.speaking ? 'speak' : S.busy ? 'think' : 'idle'; }
+function callLabel(st, c) {
+  return {listen: '正在聽您說…', think: '幫您查一下…', speak: CALL.silent ? '這台電腦沒有中文語音，先用字幕說' : '', idle: c.stt ? '按麥克風開始說' : '點下面的說法，或按「打字」'}[st];
+}
+function callCap() {
+  const said = CALL.say.slice(0, CALL.idx), rest = CALL.say.slice(CALL.idx);
+  return `${CALL.heard ? `<div class="vc-u">🎤 ${esc(CALL.heard)}</div>` : ''}${CALL.say ? `<div class="vc-a"><span class="said">${esc(said)}</span>${esc(rest)}</div>` : ''}`;
+}
+function callAct() {  // 最新一則的按鈕或確認卡；沒有的話給幾句「可以這樣說」
+  const mi = S.msgs.length - 1, m = S.msgs[mi] || {};
+  if (m.c && m.c.state === 'ask') return `<div class="vc-ok"><p>${esc(m.c.confirm)}</p><div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">先不要</button></div><small>按「同意」才會送出；同意的內容與時間會留下紀錄。</small></div>`;
+  if (m.c && m.c.state === 'done') return `<div class="vc-ok done"><p>✓ ${esc(m.c.done)}</p></div>`;
+  if (m.a && !S.busy && m.a.reply.actions.length) return `<div class="ac">${m.a.reply.actions.map(a => `<button class="cta" data-a="${esc(a)}" data-fp="${ONK}" data-onclick="A.cta(${m.a.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>`;
+  if (S.busy || VC.listening) return '';
+  const c = S.boot.customers.find(k => k.id === S.cust), ss = (c ? c.samples : ['這期卡費多少？', '額度還剩多少？']).filter(q => q.length <= 22).slice(0, 3);
+  return `<div class="vc-try"><small>可以這樣說</small>${ss.map(q => `<button data-q="${esc(q)}" data-fp="${ONK}" data-onclick="A.callSay(this.dataset.q)">「${esc(q)}」</button>`).join('')}</div>`;
+}
+function callHtml() {
+  const c = voiceCaps(), st = callState(), s = Math.floor((Date.now() - CALL.t0) / 1000);
+  return `<div class="vcall st-${st}" id="vcall">
+    <div class="vc-top"><div><b>永豐語音助理</b><span>不是真人・依核准規則與您的資料回覆</span></div><span class="vc-time" id="vctime">${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}</span></div>
+    <div class="vc-orb" id="vcorb"><i></i><i></i><i></i><b></b></div>
+    <div class="vc-lb" id="vclb">${esc(callLabel(st, c))}</div>
+    <div class="vc-cap" id="vccap">${callCap()}</div>
+    <div class="vc-act" id="vcact">${callAct()}</div>
+    <div class="vc-where">聽：${esc(c.where || '未開啟（接上行內語音模型，或在「模型」頁允許瀏覽器語音辨識）')}｜唸：${esc(c.sayWhere || '這台電腦沒有中文語音，用字幕顯示')}｜錄音不存檔</div>
+    <div class="vc-ctl"><button class="vc-k" title="改用打字（文字紀錄都在）" data-fp="${ONK}" data-onclick="A.callType()">⌨<small>打字</small></button>
+      <button class="vc-mic${VC.listening ? ' rec' : ''}" id="vcmic" title="${c.stt ? '按一下開始說；助理說話時按一下可以打斷' : '這台電腦沒有語音辨識'}" data-fp="${ONK}" data-onclick="A.mic()"${c.stt ? '' : ' disabled'}>🎤</button>
+      <button class="vc-end" title="掛斷" data-fp="${ONK}" data-onclick="A.call(false)">✕<small>掛斷</small></button></div></div>`;
+}
+function callPaint(capOnly) {  // 只換變動的部分，圓球動畫不重來
+  const v = $('vcall'); if (!v) return;
+  $('vccap').innerHTML = callCap(); const cp = $('vccap'); cp.scrollTop = cp.scrollHeight;
+  if (capOnly) return;
+  const st = callState(); v.className = 'vcall st-' + st;
+  $('vclb').textContent = callLabel(st, voiceCaps()); $('vcact').innerHTML = callAct();
+  const m = $('vcmic'); if (m) m.classList.toggle('rec', VC.listening);
+}
+function voicePaint() { callPaint(); const m = $('micb'); if (m) m.classList.toggle('rec', VC.listening); }
+async function silentCaption(text) {  // 沒有中文語音：字幕照說話的速度跑完（示範不會卡住）
+  CALL.silent = true; VC.speaking = true; callPaint();
+  const t0 = Date.now(), dur = Math.min(14000, Math.max(1800, text.length * 170));
+  while (VC.speaking && S.call && Date.now() - t0 < dur) { CALL.idx = Math.ceil(text.length * (Date.now() - t0) / dur); callPaint(true); await wait(120); }
+  const done = VC.speaking && S.call; CALL.idx = text.length; CALL.silent = false; VC.speaking = false; callPaint(); return done;
+}
 function stopSpeak() {
   VC.speaking = false;
   try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* 沒有語音也沒關係 */ }
@@ -291,36 +336,44 @@ function stopListen() {
 async function speakText(text) {
   const c = voiceCaps();
   stopSpeak();
+  if (S.call) { CALL.say = text || ''; CALL.idx = 0; }
+  if (S.call && text && (!c.tts || (c.tts === 'browser' && !zhVoice()))) return silentCaption(text);
   if (!text || !c.tts) return false;
   VC.speaking = true; voicePaint();
+  const t0 = Date.now(), follow = setInterval(() => { if (S.call && VC.speaking) { CALL.idx = Math.max(CALL.idx, Math.min(text.length - 1, Math.floor((Date.now() - t0) / 1000 * 4.6))); callPaint(true); } }, 150);  // 字幕跟著聲音（沒有逐字事件時用速度估）
   const cap = Math.max(4000, text.length * 320);  // 保險：唸太久或沒有結束事件也不會卡住
   try {
     if (c.tts === 'server') {
       const r = await fetch('/api/voice/tts', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-User': S.uid, 'X-FP-Request': '1'}, body: JSON.stringify({text})});
       if (!r.ok) throw new Error('語音合成失敗');
       const url = URL.createObjectURL(await r.blob()), au = new Audio(url); VC.audio = au;
+      au.ontimeupdate = () => { if (S.call && au.duration) { CALL.idx = Math.floor(text.length * au.currentTime / au.duration); callPaint(true); } };
       await new Promise(res => { au.onended = res; au.onerror = res; setTimeout(res, cap); au.play().catch(res); });
       URL.revokeObjectURL(url);
     } else {
       const v = zhVoice();
-      if (!v) { VC.speaking = false; voicePaint(); return false; }
+      if (!v) { clearInterval(follow); VC.speaking = false; voicePaint(); return false; }
       const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; u.rate = 1.05; u.pitch = 1.02;
-      await new Promise(res => { u.onend = res; u.onerror = res; setTimeout(res, cap); speechSynthesis.speak(u); });
+      u.onboundary = e => { if (S.call) { CALL.idx = Math.max(CALL.idx, e.charIndex + (e.charLength || 1)); callPaint(true); } };
+      const st = Date.now(); let bad = false;
+      await new Promise(res => { u.onend = res; u.onerror = () => { bad = true; res(); }; setTimeout(res, cap); speechSynthesis.speak(u); });
+      if (S.call && VC.speaking && (bad || Date.now() - st < text.length * 45)) { clearInterval(follow); return silentCaption(text); }  // 語音沒有真的唸出來（出錯或瞬間結束）：改用字幕照說話速度跑
     }
   } catch (e) { toast(e.message, 'w'); }
+  clearInterval(follow); if (S.call) CALL.idx = text.length;
   const done = VC.speaking; VC.speaking = false; voicePaint(); return done;
 }
 async function listen() {
   const c = voiceCaps();
   stopSpeak(); stopListen();
   if (!c.stt) return toast('這台電腦沒有可用的語音辨識，請用打字問', 'w');
-  VC.listening = true; voicePaint();
+  VC.listening = true; if (S.call) { CALL.heard = ''; } voicePaint();
   const q = $('q'); if (q) { q.value = ''; q.placeholder = '正在聽…'; }
   const heard = t => { stopListen(); voicePaint(); if (q) q.placeholder = '輸入問題，例如：下週去東京刷哪張卡？'; if (t && t.trim()) { VC.misses = 0; A.voiceHeard(t.trim()); } else if (++VC.misses >= 2) { toast('沒有聽到聲音，按 🎤 再說一次', 'w'); } };
   if (c.stt === 'browser') {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition, r = new SR(); VC.rec = r;
     r.lang = 'zh-TW'; r.interimResults = true; r.maxAlternatives = 1; let fin = '';
-    r.onresult = e => { let mid = ''; for (const x of e.results) { if (x.isFinal) fin = x[0].transcript; else mid += x[0].transcript; } if (q) q.value = fin || mid; };
+    r.onresult = e => { let mid = ''; for (const x of e.results) { if (x.isFinal) fin = x[0].transcript; else mid += x[0].transcript; } if (q) q.value = fin || mid; if (S.call) { CALL.heard = fin || mid; callPaint(true); } };
     r.onerror = e => { if (e.error === 'not-allowed') toast('瀏覽器沒有允許使用麥克風', 'w'); };
     r.onend = () => { if (VC.rec === r) heard(fin || (q && q.value) || ''); };
     try { r.start(); } catch (e) { heard(''); }
@@ -334,7 +387,7 @@ async function listen() {
   mr.onstop = async () => {
     const blob = new Blob(chunks, {type: mr.mimeType || 'audio/webm'}); stopListen(); voicePaint();
     if (blob.size < 2000) return heard('');
-    if (q) q.placeholder = '辨識中…';
+    if (q) q.placeholder = '辨識中…'; if (S.call) { CALL.heard = '（辨識中…）'; callPaint(true); }
     const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.readAsDataURL(blob); });
     const r = await api('POST', '/api/voice/stt', {audio: b64, mime: blob.type}).catch(e => { toast(e.message, 'w'); return {text: ''}; });
     heard(r.text);
@@ -361,8 +414,9 @@ async function loadFront() {
 async function send(t) {
   t = (t || $('q').value).trim();
   if (!t || S.busy) return;
-  const byVoice = !!S.voiceNext; S.voiceNext = false;
+  const byVoice = !!S.voiceNext || !!S.call; S.voiceNext = false;  // 語音通話中：點「可以這樣說」或打斷後打字，也當成用說的（唸完接著聽）
   if (S.voiceOn) { stopSpeak(); stopListen(); }
+  if (S.call) { CALL.heard = t; CALL.say = ''; CALL.idx = 0; }
   S.busy = true; S.msgs.push(byVoice ? {u: t, v: true} : {u: t}); renderFront();
   await guard(async () => {
     const live = S.boot.llm && S.boot.llm.source && S.boot.llm.source !== 'rules';  // 有接模型：先拿規則回答，模型答完再換上（不讓客戶空等）
@@ -431,6 +485,7 @@ function renderFront() {
   const cl = S.boot.customers.map(k => `<div class="card cu${k.id === S.cust ? ' on' : ''}" data-fp="${ONK}" data-onclick="A.cust('${k.id}')"><b>${esc(k.name)}<span class="mut sm">　${k.age} 歲</span></b><div class="syn">${[k.segment, ...k.personas].map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div></div>`).join('');
   const msgs = S.msgs.map((m, mi) => {
     if (m.u) return `<div class="m u">${m.v ? '<span class="vin" title="用說的">🎤</span>' : ''}${esc(m.u)}</div>`;
+    if (m.g) return `<div class="m a"><span class="lb vlb">🔊 語音助理</span><p>${esc(m.g)}</p></div>`;
     if (m.n) return `<div class="m a pr"><span class="lb">App 主動提醒</span><p>${esc(m.n.text)}</p></div>`;
     if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'ask' ? `<div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出（${Math.round((m.c.ttl_s || 300) / 60)} 分鐘內有效、只能用一次）；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
     const r = m.a, rp = r.reply;
@@ -465,8 +520,8 @@ function renderFront() {
       ${S.simRes ? `<div class="evres"><div class="sm"><b>${esc(S.simRes.event.name)}</b>${S.simRes.event.merchant ? '・' + esc(S.simRes.event.merchant) : ''}${S.simRes.event.amount ? ' ' + nt(S.simRes.event.amount) : ''}</div>${S.simRes.results.map(r => `<div class="kv2 sm"><span class="tag ${r.status === '已送出' ? 'ok' : r.status === '被擋下' ? 'bad' : ''}">${esc(r.status)}</span><span>${esc(r.name || '')}${r.reason ? `<span class="mut">　${esc(r.reason)}</span>` : ''}</span></div>${r.checks && r.checks.length ? `<div class="evck">${r.checks.map(c => `<span class="${c.ok ? 'ok' : 'x'}">${c.ok ? '✓' : '✕'} ${esc(c.check)}</span>`).join('')}</div>` : ''}`).join('')}</div>` : ''}</div>` : ''}
   </div>
   <div class="ph">
-    <div class="hd">${staff ? '行員助理' : '永豐 App'}<button class="who" title="切換客戶與示範工具" data-fp="${ONK}" data-onclick="$('whomenu').classList.toggle('on')">${esc(c.name)} ▾</button><span>示意</span>${staff ? '' : `<button class="bell" title="通知" data-fp="${ONK}" data-onclick="A.nudgeList()">🔔${unread.length ? `<i>${unread.length}</i>` : ''}</button>`}${!staff && (voiceCaps().stt || voiceCaps().tts) ? `<button class="vbtn${S.voiceOn ? ' on' : ''}" title="語音對話：用說的問，回答會唸出來" data-fp="${ONK}" data-onclick="A.voiceMode()">🎙 語音</button>` : ''}</div>
-    ${staff ? '' : voiceBar()}
+    <div class="hd">${staff ? '行員助理' : '永豐 App'}<button class="who" title="切換客戶與示範工具" data-fp="${ONK}" data-onclick="$('whomenu').classList.toggle('on')">${esc(c.name)} ▾</button><span>示意</span>${staff ? '' : `<button class="bell" title="通知" data-fp="${ONK}" data-onclick="A.nudgeList()">🔔${unread.length ? `<i>${unread.length}</i>` : ''}</button>`}${!staff && (voiceCaps().stt || voiceCaps().tts) ? `<button class="vbtn${S.voiceOn ? ' on' : ''}" title="語音對話：像打電話一樣用說的問，助理用說的回答" data-fp="${ONK}" data-onclick="A.call()">🎙 語音</button>` : ''}</div>
+    ${!staff && S.call ? callHtml() : ''}
     ${!staff && unread.length && !S.pushHidden ? `<div class="push" id="push"><div class="pt2"><b>永豐 App</b><span>主動提醒・${esc(unread[0].event.name || '')}</span><button data-fp="${ONK}" data-onclick="S.pushHidden=1;renderFront()" title="關閉">✕</button></div><p>${esc(unread[0].text)}</p><button class="cta" data-fp="${ONK}" data-onclick="A.nudgeOpen(${unread[0].id})">${esc(unread[0].cta || '看看怎麼辦')}</button></div>` : ''}
     ${p.cards.some(k => k.frozen) ? `<div class="frz">🔒 ${p.cards.filter(k => k.frozen).map(k => esc(k.name)).join('、')}已暫停交易，新的刷卡會被拒絕。${staff ? '' : '要恢復時跟我說「恢復這張卡」。'}</div>` : ''}
     ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}<span class="tag m">${esc(top.rule)}</span>${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">${quiet ? '先處理您的問題，這段對話不推薦商品' : `目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}`}</div></div>`}
@@ -988,15 +1043,19 @@ const DEMOS = [
         : P.used ? `模型自己查了 ${P.steps.filter(x => x.status === 'ok').length} 項資料（${P.steps.map(x => x.title).join('、')}），回答通過檢查後採用。看右邊執行軌跡的「模型規劃」。`
         : `模型規劃了，但${P.error ? '模型這次無法使用（' + P.error.slice(0, 30) + '）' : '回答沒通過檢查（' + (P.why_not || '') + '）'}，這一則用規則模式回答，服務不中斷。`,
         btn: '看模型規劃的設定', fn: async () => { await toPage('models', 'u_data'); const c = $('plcard'); if (c) c.scrollIntoView({block: 'center'}); }}; }},
-  {t: '用說的問（語音對話）', d: '林先生打開「🎙 語音」，用說的問「我下週要去東京，刷哪張卡比較好」。助理用口語把回答唸出來：數字、百分比、日期改成好唸的說法，來源與細節留在畫面上。', done: '畫面上的回答不變（有來源、可點的按鈕）；唸給客戶聽的是另一個整理過的口語版，App 透過對外 API 的 speech 欄位就能接自己的語音。聲音由誰處理寫在語音列上：接上行內語音模型後，聲音不出行內。',
-    run: async () => { say('切換到客戶：林先生，打開「🎙 語音」'); await toFront('C001'); S.voiceOn = true; renderFront(); await wait(900);
-      const c = voiceCaps();
+  {t: '用說的問（語音通話）', d: '林先生按「🎙 語音」，像打電話給助理：助理先開口，林先生用說的問東京刷哪張、再接著問怎麼完成任務。字幕跟著聲音走，回答裡的按鈕在通話畫面上就能按。', done: '整段都是真的對話：同一套 Agent、護欄與資料，只是換成用說的。唸的是整理過的口語版（數字、日期改成好唸），完整文字、來源與條件留在對話紀錄裡，掛斷就看得到。聲音由誰處理寫在通話畫面下方：接上行內語音模型後，聲音不出行內；App 透過對外 API 的 speech 欄位也能用自己的語音唸。',
+    run: async () => { say('切換到客戶：林先生，按「🎙 語音」——助理先開口打招呼'); await toFront('C001'); await A.call(true);
+      const c = voiceCaps(), said = async q => {  // 示範用一句準備好的話代替麥克風：字幕一個字一個字出來，跟真的在辨識一樣
+        VC.listening = true; CALL.heard = ''; callPaint();
+        for (let k = 1; k <= q.length && S.call; k++) { CALL.heard = q.slice(0, k); callPaint(true); await wait(85); }
+        VC.listening = false; callPaint(); await wait(300); await A.voiceHeard(q); };
       say(c.stt ? '現場可以直接按 🎤 說話；示範腳本用一句預先準備的話代替麥克風' : '這台電腦沒有可用的語音辨識（公司電腦版預設不把聲音送到外面）；示範腳本用一句預先準備的話代替麥克風');
-      await wait(1200); await A.voiceHeard('我下週要去東京，刷哪張卡比較好');
-      const last = [...S.msgs].reverse().find(m => m.a), sp = last ? last.a.reply.speech : '';
-      const el = document.querySelector('.spk'); if (el) el.scrollIntoView({block: 'center'});
-      return {say: `唸給林先生聽的是：「${sp.slice(0, 70)}${sp.length > 70 ? '…' : ''}」——和畫面上的回答同一份內容，只是改成好聽懂的說法。${c.sayWhere ? '朗讀用' + c.sayWhere + '。' : '這台電腦沒有中文語音，所以沒有出聲；接上行內語音模型就會唸。'}`,
-        btn: '看語音怎麼接行內模型', fn: async () => { S.voiceOn = false; stopSpeak(); await A.llmQuick(); }}; }},
+      await said('我下週要去東京，刷哪張卡比較好');
+      const first = [...S.msgs].reverse().find(m => m.a), sp = first ? first.a.reply.speech || '' : '';
+      say('林先生接著問：「那我要怎麼完成任務」——不用重講東京，助理接得上'); await wait(600);
+      await said('那我要怎麼完成任務');
+      return {say: `唸給林先生聽的是：「${sp.slice(0, 60)}${sp.length > 60 ? '…' : ''}」接著他問怎麼完成任務，助理列出還差哪幾項，「幫我改成電子帳單」在通話畫面上就能按（按了仍要同意才辦）。${c.sayWhere ? '朗讀用' + c.sayWhere + '。' : '這台電腦沒有中文語音，所以用字幕代替；接上行內語音模型就會出聲。'}`,
+        btn: '看語音怎麼接行內模型', fn: async () => { await A.call(false); await A.llmQuick(); }}; }},
 ];
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
 const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
@@ -1769,14 +1828,22 @@ function agentRead() {
   return o;
 }
 const A = {
-  voiceMode() {  // 開／關語音對話：開了之後回答都會唸出來；用說的問，唸完會接著聽
-    S.voiceOn = !S.voiceOn; stopSpeak(); stopListen(); renderFront();
-    if (S.voiceOn && voiceCaps().stt && !S.demoing) listen();
+  voiceMode() { return A.call(); },
+  mic() { if (VC.listening) { if (VC.rec) VC.rec.stop(); else if (VC.media && VC.media.state === 'recording') VC.media.stop(); return; } if (!S.voiceOn) { S.voiceOn = true; renderFront(); } listen(); },  // 助理說話時按：listen() 會先停掉朗讀（打斷）
+  async call(on = !S.call) {  // 語音通話：接起來助理先開口，唸完開始聽；掛斷後文字紀錄都留在對話裡
+    stopSpeak(); stopListen(); clearInterval(CALL.tick);
+    S.call = !!on; S.voiceOn = !!on;
+    if (!on) { renderFront(); return; }
+    Object.assign(CALL, {t0: Date.now(), heard: '', say: '', idx: 0});
+    CALL.tick = setInterval(() => { const e = $('vctime'); if (!S.call) return clearInterval(CALL.tick); if (e) { const s = Math.floor((Date.now() - CALL.t0) / 1000); e.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); } }, 1000);
+    const g = callGreet(); S.msgs.push({g}); renderFront();
+    if (await speakText(g) && S.call && voiceCaps().stt && !S.demoing) listen();
   },
-  mic() { if (VC.listening) { if (VC.rec) VC.rec.stop(); else if (VC.media && VC.media.state === 'recording') VC.media.stop(); return; } if (!S.voiceOn) { S.voiceOn = true; renderFront(); } listen(); },
+  callSay(q) { S.voiceNext = true; return send(q); },  // 點「可以這樣說」：當成客戶說了這句
+  callType() { A.call(false); const q = $('q'); if (q) q.focus(); },
   async voiceHeard(t) { S.voiceNext = true; await send(t); },
   navSys() { S.navSys = !sysOpen(); guard(renderBack); },
-  view(v) { if (v === 'back' && frontOnly()) { toast('試用帳號只能使用對話體驗', 'w'); v = 'front'; } S.view = v; setPath(); $('drawer').classList.remove('on'); guard(render); },
+  view(v) { if (v === 'back' && frontOnly()) { toast('試用帳號只能使用對話體驗', 'w'); v = 'front'; } if (S.call && v !== 'front') A.call(false); S.view = v; setPath(); $('drawer').classList.remove('on'); guard(render); },
   open(p) { if (frontOnly()) { toast('試用帳號只能使用對話體驗', 'w'); return; } S.page = p; S.view = 'back'; setPath(); $('drawer').classList.remove('on'); guard(render); },
   user(id) { S.uid = id; guard(async () => { S.boot = await api('GET', '/api/bootstrap'); topBar(); await render(); }); },
   async login() { const e = $('aw_e'); e.textContent = ''; try { await api('POST', '/api/auth/login', {user: $('aw_u').value, password: $('aw_p').value}); } catch (x) { e.textContent = x.message; $('aw_p').value = ''; return; }
@@ -1835,10 +1902,10 @@ const A = {
     const m = await api('POST', `/api/package/${id}/${act}`, {}); Object.keys(D).forEach(k => delete D[k]); S.boot = await api('GET', '/api/bootstrap');
     toast(act === 'approve' ? `✓ 搬遷單 #${id} 已套用` : act === 'reject' ? '已退回' : `已還原 ${m.reverted} 份${m.skipped.length ? '；' + m.skipped.length + ' 份之後又被改過，沒有動' : ''}`, act === 'approve' ? '' : 'w'); await renderBack(); }); },
   async auditVerify() { await guard(async () => { S.tab.audV = await api('GET', '/api/audit/verify'); S.tab.audV.at = new Date().toLocaleTimeString('zh-TW', {hour12: false}); toast(S.tab.audV.ok ? '✓ 稽核紀錄完整，沒有被改動' : '✗ 稽核紀錄不完整', S.tab.audV.ok ? '' : 'r'); await renderBack(); }); },
-  cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; if (/^S?\d{1,7}$/.test(id)) id = 'S' + id.replace('S', '').padStart(7, '0');  // 「42」「S42」都當成 S0000042
+  cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; if (S.call) A.call(false);  // 換客戶就掛斷（不把上一位的通話留給下一位） if (/^S?\d{1,7}$/.test(id)) id = 'S' + id.replace('S', '').padStart(7, '0');  // 「42」「S42」都當成 S0000042
     const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
     render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S0000001 到 S' + String(S.boot.population).padStart(7, '0') + '）', 'r'); await render(); }); },
-  chan(c) { S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
+  chan(c) { if (S.call) A.call(false); S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
   shell(on) { S.shell = !!on; appClass(); renderFront(); scrollTo(0, 0); $('front').scrollTop = 0; },
   // 「為什麼推、為什麼不推」：兩位客戶並排，用白話講這位客戶命中哪些條件、哪些被擋下；規則原文收進「詳細」（審查 T12、V4）
   async recoWhy(ids) { await guard(async () => { await need('rules');
@@ -1913,10 +1980,12 @@ const A = {
     toast(r.status === '已生效' ? '✓ 已加進題庫；到「評測題庫」執行評測就會檢查' : '✓ 已送出覆核，核准後加進題庫'); await A.kbDiag(d.question); }); },
   kbDiagCopy() { const d = S.tab.diag; if (!d) return; const t = `「${esc(d.question)}」答不出來，需要確認：\n` + d.asks.map((a, i) => `${i + 1}. ${a}`).join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('✓ 已複製'), () => toast('無法自動複製，請手動選取', 'w')); },
-  async actAsk(conv, a) { await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: a, channel: S.chan, conv_id: conv}); S.msgs.push({c: Object.assign(r, {conv, state: 'ask'})}); renderFront(); }); },
+  async actAsk(conv, a) { await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: a, channel: S.chan, conv_id: conv}); S.msgs.push({c: Object.assign(r, {conv, state: 'ask'})}); renderFront();
+    if (S.call) await speakText(r.confirm + ' 確定的話，請按畫面上的「同意，幫我辦」。'); }); },  // 語音通話：確認卡也唸出來，但一定要按「同意」才辦
   async actDo(mi, yes) { const m = S.msgs[mi]; if (!m || m.c.state !== 'ask') return;
-    if (!yes) { m.c.state = 'no'; renderFront(); return; }
-    await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token}); m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; await loadFront(); renderFront(); }); },
+    if (!yes) { m.c.state = 'no'; renderFront(); if (S.call && await speakText('好的，沒有幫您變更。') && voiceCaps().stt && !S.demoing) listen(); return; }
+    await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token}); m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; await loadFront(); renderFront();
+      if (S.call && await speakText(r.done) && voiceCaps().stt && !S.demoing) listen(); }); },
   async gbRun() { await guard(async () => { toast('比較中…', 'w'); const r = await api('POST', '/api/graph-bench/run', {}); toast('✓ ' + r.last.verdict.split('。')[0]); await renderBack(); $('gbcard') && $('gbcard').scrollIntoView({block: 'start'}); }); },
   async capHttp() { await guard(async () => { toast('HTTP 實測中，大約 30 秒…', 'w'); await api('POST', '/api/capacity/http', {}); toast('✓ HTTP 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
   async capRun() { await guard(async () => { toast('實測中，大約 15 秒…', 'w'); await api('POST', '/api/capacity/run', {}); toast('✓ 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
