@@ -33,6 +33,7 @@ class Ctx:
         self.region, self.category = U["region"], U["category"]
         self.amount, self.periods = U["amount"], U["periods"]
         self.travel_date = None
+        self.tier_noted = set()  # 這一回合已講過「等級加碼任務還沒完成」的卡
         self.month = biz["last_month"]
         t = U["time"]
         if t and str(t).startswith("+"):
@@ -88,14 +89,56 @@ def _nm(ctx, pid):
     return p.get("short") or p.get("name") or str(pid)
 
 
-def _tier_add(ctx, pid):
-    """依客戶等級的加碼（例如 DAWHO 卡依大戶等級加碼）。回傳 (加碼%, 等級, 每期上限)。"""
-    tb = ctx.cfg["products"][pid].get("tier_bonus")
+def _tier_status(ctx, pid, log=True):
+    """等級加碼與它的指定任務（商品欄位 tier_bonus、tier_task、tier_checks）。
+    DAWHO 卡的大戶／大戶Plus 加碼要「完成指定任務」才有（官網），任務逐項用受限語言檢查客戶資料；沒有 tier_checks 的商品視為不需任務。"""
+    p = ctx.cfg["products"][pid]
+    tb = p.get("tier_bonus")
     if not tb:
-        return 0, "", 0
-    tier = ctx.bank.customer(ctx.cid).get("tier", "大大")
+        return {"add": 0, "tier": "", "cap": 0, "done": True, "marks": [], "missing": [], "action": "", "task": ""}
+    c = ctx.bank.customer(ctx.cid)
+    tier = c.get("tier", "大大")
     t = tb.get(tier) or {}
-    return t.get("add", 0), tier, t.get("cap", 0)
+    out = {"add": t.get("add", 0), "tier": tier, "cap": t.get("cap", 0), "done": True, "marks": [], "missing": [], "action": "", "task": p.get("tier_task", "")}
+    if out["add"] and p.get("tier_checks"):
+        env = {"c": c, "f": {"aum": sum((c.get("assets") or {}).values()), "tier": tier}}
+        for ck in p["tier_checks"]:
+            ok = bool(expr.evaluate(ck["when"], env))
+            out["marks"].append(("✓ " if ok else "✗ ") + ck["name"])
+            if not ok:
+                out["missing"].append(ck["name"])
+                out["action"] = out["action"] or ck.get("action", "")
+        out["done"] = not out["missing"]
+        if log:
+            ctx.access("帳務 T24", f"{_nm(ctx, pid)}{tier}加碼任務", "；".join(out["marks"]))
+    return out
+
+
+def _tier_add(ctx, pid):
+    """依客戶等級的加碼（例如 DAWHO 卡依大戶等級加碼），指定任務沒完成就不算。回傳 (加碼%, 等級, 每期上限)。"""
+    s = _tier_status(ctx, pid)
+    return (s["add"], s["tier"], s["cap"]) if s["done"] else (0, "", 0)
+
+
+def _rate_rows(ctx, cards, field):
+    """持有卡的回饋率（含已達成的等級加碼），以及有等級加碼但指定任務還沒完成的卡（回覆要講「完成後才有」，不能算進回饋率）。"""
+    rows, pending = [], []
+    for k in cards:
+        p = ctx.cfg["products"][k["id"]]
+        base = p.get(field, p.get("domestic", 0))
+        s = _tier_status(ctx, k["id"], log=False)  # 任務逐項進度由 list_campaigns 記；這裡只把「還沒完成」寫進回饋率那一行
+        add = s["add"] if s["done"] else 0
+        rows.append({"id": k["id"], "rate": round(base + add, 2), "base": base, "tier": s["tier"] if add else "", "cap": s["cap"] if add else 0})
+        if s["add"] and not s["done"]:
+            ctx.tier_noted.add(k["id"])  # 這一回合已在回饋率那一行講過「還沒完成」：list_campaigns 不再重記一次
+            pending.append({"id": k["id"], "tier": s["tier"], "add": s["add"], "cap": s["cap"], "base": base, "rate_after": round(base + s["add"], 2),
+                            "task": s["task"] or "完成指定任務", "missing": "、".join(s["missing"]), "action": s["action"]})
+    rows.sort(key=lambda r: -r["rate"])
+    return rows, pending
+
+
+def _pending_note(ctx, pending):
+    return "".join(f"；{_nm(ctx, x['id'])}{x['tier']}加碼 +{x['add']}%（完成後 {x['rate_after']}%）尚未完成指定任務：還差{x['missing']}" for x in pending)
 
 
 def _region_name(ctx, code):
@@ -191,7 +234,13 @@ def list_campaigns(ctx):
     for i in items:
         if i["need_register"]:
             ctx.access("活動登錄系統", i["name"], f"已{i['todo']}" if i["registered"] else f"尚未{i['todo']}")
-    return {"items": items, "n": len(items), "any_unregistered": any(not i["registered"] for i in items)}
+    tiers = []  # 等級加碼的指定任務（DAWHO 大戶加碼）
+    for pid in sorted(held):
+        if pid in ctx.cfg["products"]:
+            t = _tier_status(ctx, pid, log=pid not in ctx.tier_noted)
+            if t["add"] and t["marks"]:  # 有等級加碼而且要做任務的卡：完成的也列（「任務要做什麼」要能回「已完成」）
+                tiers.append({"card": pid, "tier": t["tier"], "add": t["add"], "done": t["done"], "progress": "　".join(t["marks"]), "action": t["action"] if t["action"] not in {i["write_action"] for i in items} else ""})
+    return {"items": items, "n": len(items) + len(tiers), "tiers": tiers, "any_unregistered": any(not i["registered"] for i in items)}
 
 
 def _named_held(ctx):
@@ -471,19 +520,15 @@ def compare_overseas(ctx):
     region = ctx.region or "OV"
     cards = ctx.bank.cards(ctx.cid)
     ctx.access("發卡系統", "客戶持卡", "、".join(_nm(ctx, k["id"]) for k in cards))
-    rows = []
-    for k in cards:
-        base = ctx.cfg["products"][k["id"]]["overseas"]
-        add, tier, cap = _tier_add(ctx, k["id"])
-        rows.append({"id": k["id"], "rate": round(base + add, 2), "base": base, "tier": tier if add else "", "cap": cap})
-    rows.sort(key=lambda r: -r["rate"])
-    ctx.access("商品資料庫", "一般海外回饋", "、".join(f"{_nm(ctx, r['id'])} {r['rate']}%" + (f"（{r['tier']}等級，加碼每期上限 {expr.fmt_nt(r['cap'])}）" if r["tier"] else "") for r in rows))
+    rows, pending = _rate_rows(ctx, cards, "overseas")
+    ctx.access("商品資料庫", "一般海外回饋", "、".join(f"{_nm(ctx, r['id'])} {r['rate']}%" + (f"（{r['tier']}等級，加碼每期上限 {expr.fmt_nt(r['cap'])}）" if r["tier"] else "") for r in rows) + _pending_note(ctx, pending))
     held = {k["id"] for k in cards}
     camps = [k for k in ctx.cfg["campaigns"].values() if k["status"] == "已發布" and k.get("region") in (region, "OV") and k["card"] in held]
     live = next((k for k in camps if k["start"] <= d <= k["end"]), None)
     ended = next((k for k in camps if k["end"] < d), None)
     out = {"region_name": _region_name(ctx, region), "travel_md": expr.fmt_md(d), "n_cards": len(cards),
-           "best": rows[0], "second": rows[1] if len(rows) > 1 else None, "case": "none", "camp": None, "alt": None, "calc": ""}
+           "best": rows[0], "second": rows[1] if len(rows) > 1 else None, "case": "none", "camp": None, "alt": None, "calc": "",
+           "tier_pending": pending[0] if pending else None}
     if live:
         todo = live.get("todo") or "登錄"
         registered = (not live["need_register"]) or live["id"] in ctx.bank.registered(ctx.cid)
@@ -525,13 +570,7 @@ def compare_domestic(ctx):
     field = CATEGORY_RATE.get(cat, "domestic")
     cards = ctx.bank.cards(ctx.cid)
     ctx.access("發卡系統", "客戶持卡", "、".join(_nm(ctx, k["id"]) for k in cards))
-    rows = []
-    for k in cards:
-        p = ctx.cfg["products"][k["id"]]
-        base = p.get(field, p.get("domestic", 0))
-        add, tier, cap = _tier_add(ctx, k["id"])
-        rows.append({"id": k["id"], "rate": round(base + add, 2), "base": base, "tier": tier if add else "", "cap": cap})
-    rows.sort(key=lambda r: -r["rate"])
+    rows, pending = _rate_rows(ctx, cards, field)
     cat_name = cat + ("消費" if not cat.endswith("消費") else "")
     # 問題點名的通路（例如 LINE Pay）有進行中的加碼活動：一起列出，持有與沒持有分開講
     low, held = (ctx.text or "").lower().replace(" ", ""), {k["id"] for k in cards}
@@ -542,9 +581,10 @@ def compare_domestic(ctx):
             camps.append({"name": k["name"], "card": k["card"], "bonus": k.get("bonus", 0), "note": k.get("exclusions", "依官網公告"), "end": k["end"], "held": k["card"] in held})
     if camps:
         ctx.access("活動資料庫", "通路加碼活動", "、".join(f"{c['name']}（{_nm(ctx, c['card'])}）" for c in camps))
-    ctx.access("商品資料庫", f"{cat_name}一般回饋", "、".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows))
+    ctx.access("商品資料庫", f"{cat_name}一般回饋", "、".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows) + _pending_note(ctx, pending))
     ctx.session["best_card"] = rows[0]["id"]
     return {"cat_name": cat_name, "n_cards": len(rows), "best": rows[0], "second": rows[1] if len(rows) > 1 else None, "camps": camps,
+            "tier_pending": pending[0] if pending else None,
             "calc": f"{cat_name}：" + " ＞ ".join(f"{_nm(ctx, r['id'])} {r['rate']}%" for r in rows)}
 
 

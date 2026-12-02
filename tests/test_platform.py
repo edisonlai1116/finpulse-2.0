@@ -122,8 +122,10 @@ class EngineTest(unittest.TestCase):
         r = say(self.s, "C001", "下週去東京，刷哪張卡最划算？額度夠嗎？", session=sess)
         text = runtime.reply_text(r)
         self.assertEqual(r["meta"]["skills"], ["overseas", "limit"])
-        self.assertIn("現在刷DAWHO 卡較划算", text)   # 還沒完成任務：先依目前狀態下結論（審查 T15）
-        self.assertIn("出發前完成就改刷幣倍卡", text)
+        self.assertIn("幣倍卡較划算", text)            # 還沒完成任務：先依目前狀態下結論（審查 T15）
+        self.assertIn("要先完成指定任務", text)
+        self.assertIn("目前以 2% 計算", text)          # DAWHO 大戶加碼也要完成指定任務才算，不能直接講 4.5%（審查 U7）
+        self.assertNotIn("4.5% 較划算", text)
         self.assertIn("NT$32,000", text)
         self.assertIsNone(r["reply"]["proactive"])  # 回答已經講到同一件事（6%、到 12/31），推薦不再重複一次
         self.assertIn("幣倍卡精選通路加碼任務", [e["offer"] for e in r["trace"]["reco"]["excluded"]])
@@ -267,11 +269,11 @@ class GovernanceTest(unittest.TestCase):
     def test_change_needs_approval_and_changes_answer(self):
         ch = self._camp_change()
         self.assertEqual((ch["risk"], ch["status"]), ("中", "待覆核"))
-        self.assertIn("改刷幣倍卡", runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？")))
+        self.assertIn("幣倍卡較划算", runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？")))
         governance.decide(self.s, self.mgr, ch["id"], True)
         text = runtime.reply_text(say(self.s, "C001", "下週去東京，刷哪張卡最划算？"))
         self.assertIn("只到 12/5", text)
-        self.assertIn("DAWHO 卡 4.5% 較划算", text)
+        self.assertIn("都是 2%", text)  # 林先生還沒完成 DAWHO 大戶加碼任務：兩張一般海外回饋一樣（審查 U7）
 
     def test_permissions(self):
         with self.assertRaises(governance.Forbidden):
