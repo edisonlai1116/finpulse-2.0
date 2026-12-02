@@ -21,7 +21,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -347,7 +347,8 @@ def _v1(h, method, path):
                 if own and (own[0]["customer_id"], own[0]["channel"]) != (cid, chan):
                     raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不屬於這位客戶或這個通路，請開新的對話")
             try:
-                res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=True, typed_consent=False)  # App 端沒有確認卡：不走打字同意
+                res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=True, typed_consent=False,  # App 端沒有確認卡：不走打字同意
+                                   traceparent=h.headers.get("traceparent"))  # App 帶 W3C 追蹤標頭來，平台這一段就接在同一條追蹤底下
             except KeyError:
                 raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
             STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "api", json.dumps({"client": client["id"]}, ensure_ascii=False)))
@@ -359,7 +360,8 @@ def _v1(h, method, path):
                 code = apigw.handoff_issue(STORE, cfg, res["conv_id"], client)
                 if code:
                     out["handoff_code"] = code
-            return 200, out, apigw.key_headers(cfg, client)
+            _otlp_push(res["conv_id"])
+            return 200, out, apigw.key_headers(cfg, client) + ([("traceparent", res["traceparent"])] if res.get("traceparent") else [])
         if method == "GET" and path == "/v1/recommendation":  # App 首頁要顯示的推薦（已套用分批上線的分組）
             q = h.query
             try:
@@ -675,12 +677,16 @@ def chat(req):
     chan = _channel(req, b.get("channel"))
     _front_customer(req, b["customer"])
     _view_alert(req, b["customer"])  # 用對話查不同客戶也算「查看客戶」
-    res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=chan, session_id=b.get("session_id"), polish=True, seen_offers=seen)
+    res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=chan, session_id=b.get("session_id"), polish=True, seen_offers=seen,
+                       traceparent=req.headers.get("traceparent"))
+    _otlp_push(res["conv_id"])
+    if res.get("traceparent"):
+        req.out_headers.append(("traceparent", res["traceparent"]))
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
     rollout.maybe_guard(STORE)  # 灰度中的新版讓服務明顯變差 → 自動退回
     if req.user.get("front_only"):  # 試用同仁只拿回覆，不給執行軌跡與內部欄位（tokens、成本、規則代號）
-        res = {k: v for k, v in res.items() if k not in ("trace", "spans", "meta")}
+        res = {k: v for k, v in res.items() if k not in ("trace", "spans", "meta", "traceparent")}
         if isinstance(res.get("reply"), dict) and res["reply"].get("proactive"):
             pro = res["reply"]["proactive"]
             res["reply"] = dict(res["reply"], proactive={k: pro[k] for k in ("text", "cta", "offer", "offer_id") if k in pro}, insight=None)
@@ -742,48 +748,33 @@ def conversation(req, cid):
     t = STORE.q("SELECT spans FROM traces WHERE conv_id=?", (int(cid),))
     c.update(json.loads(t[0]["spans"]) if t else {})
     c["customer"] = STORE.snapshot()["mock_customers"].get(c["customer_id"], {}).get("name", c["customer_id"])
+    tl = STORE.snapshot().get("tools") or {}
+    for e in c.get("calls") or []:
+        if e.get("type") == "tool":
+            e["title"] = (tl.get(e.get("tool")) or {}).get("title", "")
+    c["otel"] = {"semconv": otel.SEMCONV, "targets": otel.TARGETS, "traceparent": otel.traceparent_of(c["id"], c.get("traceparent")),
+                 "joined": bool(c.get("traceparent")), "push": otel.PUSHER.info()}
     return c
 
 
 @route("GET", "/api/conversations/(\\d+)/otlp")
 def conversation_otlp(req, cid):
-    """把一則對話的執行軌跡轉成 OTLP/JSON（OpenTelemetry 標準格式），可直接送進任何支援 OTLP 的監控後端。"""
-    c = conversation(req, cid)
-    try:
-        t0 = int(datetime.fromisoformat(c["at"]).timestamp() * 1e9)
-    except ValueError:
-        t0 = 0
-    trace_id = hashlib.md5(f"fp-conv-{cid}".encode()).hexdigest()
-    sid = lambda n: hashlib.md5(f"{trace_id}-{n}".encode()).hexdigest()[:16]
+    """把一則對話的執行軌跡轉成 OTLP/JSON（OpenTelemetry 標準格式，名稱對齊 GenAI 語意慣例，見 fp/otel.py）。"""
+    return otel.export(conversation(req, cid), STORE.snapshot(), __version__)
 
-    def attrs(d):
-        out = []
-        for k, v in d.items():
-            if isinstance(v, bool):
-                val = {"boolValue": v}
-            elif isinstance(v, int):
-                val = {"intValue": str(v)}
-            elif isinstance(v, float):
-                val = {"doubleValue": v}
-            else:
-                val = {"stringValue": v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}
-            out.append({"key": k, "value": val})
-        return out
 
-    root = {"traceId": trace_id, "spanId": sid("root"), "name": "agent.turn", "kind": 2,
-            "startTimeUnixNano": str(t0), "endTimeUnixNano": str(t0 + int(c.get("wall_ms", 0) * 1e6)),
-            "attributes": attrs({"fp.conversation_id": c["id"], "fp.channel": c["channel"], "fp.agents": c["agents"], "fp.skills": c["skills"],
-                                 "fp.risk": c["risk"], "fp.answered": bool(c["ok"]), "fp.handoff": bool(c["handoff"]),
-                                 "gen_ai.usage.total_tokens": c["tokens"], "fp.simulated": bool(c["simulated"])})}
-    spans, cur = [root], t0
-    for i, sp in enumerate(c.get("spans", [])):
-        dur = int(sp["ms"] * 1e6)
-        spans.append({"traceId": trace_id, "spanId": sid(i), "parentSpanId": root["spanId"], "name": sp["name"], "kind": 1,
-                      "startTimeUnixNano": str(cur), "endTimeUnixNano": str(cur + dur),
-                      "attributes": attrs(dict({"fp.kind": sp["kind"]}, **{f"fp.{k}": v for k, v in sp["attrs"].items()}))})
-        cur += dur
-    return {"resourceSpans": [{"resource": {"attributes": attrs({"service.name": "finpulse-agent-platform", "service.version": __version__})},
-                               "scopeSpans": [{"scope": {"name": "finpulse.runtime", "version": __version__}, "spans": spans}]}]}
+def _otlp_push(conv_id):
+    """設了 OTEL_EXPORTER_OTLP_*_ENDPOINT 才主動推給行內監控（背景送，不拖慢回覆）；沒設什麼都不做。"""
+    if conv_id and otel.PUSHER.configured():
+        try:
+            rows = STORE.q("SELECT * FROM conversations WHERE id=?", (int(conv_id),))
+            t = STORE.q("SELECT spans FROM traces WHERE conv_id=?", (int(conv_id),))
+            if rows and t:
+                c = dict(rows[0])
+                c.update(json.loads(t[0]["spans"]))
+                otel.PUSHER.push(otel.export(c, STORE.snapshot(), __version__))
+        except Exception as e:  # 監控推送出錯不能影響對話
+            print("OTLP 推送準備失敗：", type(e).__name__)
 
 
 @route("POST", "/api/conversations/(\\d+)/review")

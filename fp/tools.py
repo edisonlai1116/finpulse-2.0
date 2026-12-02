@@ -5,8 +5,9 @@
 呼叫一律經過 call()：檢查權限、執行、把資料存取寫進執行軌跡。
 """
 import re
+import time
 
-from . import graph, guards, knowledge, expr, reco
+from . import graph, guards, knowledge, expr, otel, reco
 
 REGISTRY = {}
 
@@ -54,8 +55,19 @@ def expr_add_days(d, n):
 
 def call(ctx, agent, tool_id, args=None):
     """工具閘道：每次呼叫都檢查「工具啟用、Agent 已授權、通路允許」。"""
-    check(ctx, agent, tool_id)
-    return REGISTRY[tool_id](ctx, **(args or {}))
+    t, n0 = time.perf_counter(), len(getattr(ctx, "accesses", None) or [])
+    try:
+        check(ctx, agent, tool_id)
+        res = REGISTRY[tool_id](ctx, **(args or {}))
+    except ToolDenied:
+        otel.note("tool", t, tool=tool_id, agent=agent.get("id"), ok=False, status="denied", error="tool_denied")
+        raise
+    except Exception as e:
+        otel.note("tool", t, tool=tool_id, agent=agent.get("id"), ok=False, status="error", error=type(e).__name__)
+        raise
+    srcs = list(dict.fromkeys(a["source"] for a in (getattr(ctx, "accesses", None) or [])[n0:]))
+    otel.note("tool", t, tool=tool_id, agent=agent.get("id"), ok=True, sources=srcs)  # 監控用：每次經過閘道的呼叫（執行軌跡匯出成 execute_tool 節點）
+    return res
 
 
 def check(ctx, agent, tool_id):

@@ -23,6 +23,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import otel
+
 DEFAULT_LOCAL_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_LOCAL_MODEL = "gemma4:e4b"
 DEFAULT_AZURE_API_VERSION = "2024-10-21"
@@ -294,17 +296,34 @@ class Provider:
                 last = LLMError("端點回應不是合法的 JSON")
         raise last
 
+    def _note(self, t0, purpose, temperature, data=None, error=None):
+        """監控用：記一次模型呼叫（執行軌跡匯出成 chat 節點；輸入／輸出 tokens 分開，讀不到就留空不猜）。"""
+        u = (data or {}).get("usage") or {}
+        tin, tout = u.get("prompt_tokens", u.get("input_tokens")), u.get("completion_tokens", u.get("output_tokens"))
+        otel.note("chat", t0, provider=otel.provider_name(self.source, self.kind, self.base_url), source=self.source, model=self.model,
+                  resp_model=(data or {}).get("model") if isinstance((data or {}).get("model"), str) else None, purpose=purpose, temperature=temperature,
+                  ok=error is None, error=error, **{"in": tin if isinstance(tin, int) else None, "out": tout if isinstance(tout, int) else None})
+
+    def _call(self, body, t0, purpose):
+        try:
+            try:
+                data = self._request(body)
+            except LLMError as e:
+                if "temperature" not in str(e):  # 有些模型不接受 temperature 參數，拿掉再試一次
+                    raise
+                body.pop("temperature")
+                data = self._request(body)
+        except LLMError as e:
+            self._note(t0, purpose, body.get("temperature"), error=type(e).__name__)
+            raise
+        self._note(t0, purpose, body.get("temperature"), data)
+        return data
+
     def chat(self, messages, temperature=0.2):
         """回傳 (文字, {"ms", "tokens"})。tokens 讀不到時為 None。"""
         body = {"model": self.model, "messages": messages, "temperature": temperature, "stream": False}
         t0 = time.perf_counter()
-        try:
-            data = self._request(body)
-        except LLMError as e:
-            if "temperature" not in str(e):  # 有些模型不接受 temperature 參數，拿掉再試一次
-                raise
-            body.pop("temperature")
-            data = self._request(body)
+        data = self._call(body, t0, "generate")
         ms = int((time.perf_counter() - t0) * 1000)
         try:
             text = data["choices"][0]["message"]["content"] or ""
@@ -319,13 +338,7 @@ class Provider:
         choice="none"：不准再呼叫工具，只能回答（查詢次數用完時用）。"""
         body = {"model": self.model, "messages": messages, "tools": tools, "tool_choice": choice, "temperature": temperature, "stream": False}
         t0 = time.perf_counter()
-        try:
-            data = self._request(body)
-        except LLMError as e:
-            if "temperature" not in str(e):
-                raise
-            body.pop("temperature")
-            data = self._request(body)
+        data = self._call(body, t0, "plan")
         ms = int((time.perf_counter() - t0) * 1000)
         try:
             msg = data["choices"][0]["message"]

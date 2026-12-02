@@ -151,6 +151,7 @@
 - 回應只有回覆內容與必要欄位，不含執行軌跡、成本、內部規則代號。超過上限回 429 與 `Retry-After`。
 - App 顯示要看的兩個欄位：`generated_by`（`model`＝AI 模型寫的或潤飾過；`rules`＝依核准規則與資料組成，未使用模型），`disclosure` 會跟著切換，開場請照實顯示；`marketing_paused`（這段對話處理過盜刷、遺失、客訴、繳款困難等事，之後都不推薦，App 請一併收起首頁推薦版位）。
 - **客戶身分**（審查 R4）：金鑰只證明「是哪個系統」，「是哪位客戶」由 App 的登入系統簽章決定。用戶端設定 `identity: "token"`（App 後端預設）時，呼叫要帶 `customer_token`（JWT HS256：`sub`＝客戶代號、`aud`＝`finpulse`、最長 1 小時；也可放標頭 `X-Customer-Token`），平台驗簽章與到期、客戶以權杖為準；只帶 `customer_id`、竄改、過期、和 `customer_id` 不同都拒絕。簽章金鑰放環境變數 `FP_CUSTOMER_TOKEN_SECRET`（與 App 登入系統共用）；沒設定時平台用每次啟動隨機產生的示範金鑰，管理畫面可替模擬客戶代簽 10 分鐘的示範權杖讓 IT 用 curl 試；設定之後平台一律不代簽。正式環境建議換成非對稱簽章或接行內 OIDC（只要換 `fp/identity.py` 的 `verify()`）。`identity: "trusted"`（例如客服系統，專員身分由客服系統驗證）才沿用 `customer_id`。
+- **監控追蹤**：每則對話的執行軌跡照 OpenTelemetry GenAI 語意慣例 v1.45.0 輸出（`invoke_agent`／`execute_tool`／`chat`、`gen_ai.*` 屬性；沒接模型就沒有 `chat` 節點），可在「對話與追蹤」→「完整追蹤」下載 OTLP/JSON。部署時設 `OTEL_EXPORTER_OTLP_ENDPOINT`（或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`，標頭放 `OTEL_EXPORTER_OTLP_HEADERS`）就每則背景推送到行內 OpenTelemetry Collector，預設關閉；客戶原話與回覆不送出。App 呼叫 `/v1/chat` 時帶 W3C `traceparent`，平台這一段會接在 App 的追蹤底下，回應標頭也回 `traceparent`。細節見 `docs/ARCHITECTURE.md`。
 - **對話與交接綁人**：`session_id` 綁客戶與通路，拿別人的 `session_id` 接續回 409 `session_mismatch`。交接內容只有「建立這段對話的用戶端」讀得到；轉真人時回應帶一次性 `handoff_code`（30 分鐘、只能用一次、只存雜湊），只有設定裡 `handoff_to` 指定的客服用戶端能用它讀交接內容（`GET /v1/conversations/{id}/handoff?code=…`）。
 - 限流計數在單一主機的記憶體。壓測 `/v1`：`tools/loadtest.py --key … --token-secret <與伺服器相同>`，會像 App 登入系統一樣替每位客戶簽權杖。
 

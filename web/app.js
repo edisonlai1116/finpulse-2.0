@@ -337,6 +337,31 @@ function introHtml(staff) {
     <p><b>每一則都有把關</b>：個資自動遮蔽、護欄擋不當要求、答不出就轉真人；右邊「執行軌跡」看得到用了哪些資料、為什麼這樣回。</p>
     <p><b>資料與模型</b>：客戶全部是模擬的；${rules ? '目前沒有接 AI 模型，回覆依核准規則與資料組成（接上模型後才會潤飾語氣、自己規劃步驟）' : `回覆由 ${esc(l.model || '')} 潤飾，數字與條件仍來自系統資料`}。${staff ? '' : '客戶通路在內部驗證穩定後才開放。'}</p></details>`;
 }
+// 對話追蹤的瀑布圖：和匯出給監控的 OTLP 同一套結構（invoke_agent → 平台步驟 → execute_tool／chat），名稱照 OpenTelemetry GenAI 慣例
+function otelHtml(c) {
+  const W = Math.max(0.1, +c.wall_ms || 0), o = c.otel || {}, push = o.push || {};
+  let cur = 0;
+  const st = (c.spans || []).map(s => { const t = typeof s.t === 'number' ? s.t : cur; cur = t + s.ms; return Object.assign({}, s, {t, kids: []}); });
+  const loose = [];
+  (c.calls || []).forEach(e => { const p = st.filter(s => s.t - 0.5 <= e.t && e.t + e.ms <= s.t + s.ms + 0.5).sort((a, b) => a.ms - b.ms)[0]; (p ? p.kids : loose).push(e); });
+  const bar = (t, ms) => `<div class="bar"><i style="margin-left:${Math.min(99, t / W * 100).toFixed(1)}%;width:${Math.max(0.6, ms / W * 100).toFixed(1)}%"></i></div>`;
+  const row = (d, name, tag, t, ms, note, bad) => `<div class="span"><b class="mono" style="padding-left:${d * 14}px;word-break:break-all">${d ? '└ ' : ''}${esc(name)}${note ? `<div class="mut sm" style="font-weight:400">${note}</div>` : ''}</b><span class="tag ${bad ? 'bad' : ''}">${esc(tag)}</span>${bar(t, ms)}<span class="mut">${ms} ms</span></div>`;
+  const call = (d, e) => e.type === 'tool'
+    ? row(d, 'execute_tool ' + e.tool, e.ok === false ? (e.status === 'denied' ? '工具・不准' : '工具・失敗') : '工具', e.t, e.ms, esc(e.title || '') + ((e.sources || []).length ? '・' + esc(e.sources.join('、')) : ''), e.ok === false)
+    : row(d, 'chat ' + (e.model || ''), e.ok === false ? '模型・失敗' : '模型', e.t, e.ms,
+      `${e.purpose === 'plan' ? '模型規劃' : '產生／潤飾'}・${esc(e.provider || '')}・` + (e.ok === false ? esc(e.error || '') : (e.in != null || e.out != null ? `輸入 ${e.in != null ? e.in : '—'}／輸出 ${e.out != null ? e.out : '—'} tokens` : 'tokens 未回報')), e.ok === false);
+  const agent = (c.agents || '').split('、').filter(Boolean)[0] || 'Host';
+  const nTool = (c.calls || []).filter(e => e.type === 'tool').length, nChat = (c.calls || []).filter(e => e.type === 'chat').length;
+  const srcs = [...new Set((c.calls || []).reduce((a, e) => a.concat(e.sources || []), []))];
+  return `<div class="mut sm" style="margin-bottom:4px">經工具閘道呼叫 ${nTool} 次${srcs.length ? `（用到 ${srcs.length} 個資料來源）` : ''}・模型呼叫 ${nChat} 次${nChat ? '' : '（沒接模型：不會出現 chat 節點，也不寫模型與 tokens）'}</div>
+    <div>${row(0, 'invoke_agent ' + agent, 'Agent', 0, Math.round(W * 10) / 10)}
+    ${st.map(s => row(1, s.name, s.kind, s.t, s.ms) + s.kids.map(e => call(2, e)).join('')).join('')}${loose.map(e => call(1, e)).join('')}</div>
+    <div class="note b sm" id="otel_note">名稱與屬性照 <b>OpenTelemetry GenAI 語意慣例 v${esc(o.semconv || '')}</b>（invoke_agent／execute_tool／chat、gen_ai.agent.id、gen_ai.conversation.id、輸入與輸出 tokens 分開），
+      可直接送進 ${esc(o.targets || '支援 OpenTelemetry 的監控')}，不用另寫轉換。下載這一則：<a href="/api/conversations/${c.id}/otlp" target="_blank" style="color:var(--navy);font-weight:900">OTLP/JSON</a>。
+      <br>追蹤編號 <span class="mono">${esc(o.traceparent || '')}</span>${o.joined ? '（接在呼叫端帶來的追蹤底下，App 那一段與平台這一段是同一條）' : ''}
+      <br>主動推送到行內監控：${push.enabled ? `已設定，送往 ${esc(push.target)}（已送 ${push.sent} 筆、失敗 ${push.failed} 筆${push.dropped ? `、佇列滿丟掉 ${push.dropped} 筆` : ''}）` : '未設定（部署時設 OTEL_EXPORTER_OTLP_ENDPOINT 就會每則自動推送；預設關閉）'}。客戶原話與回覆內容不會送出。</div>`;
+}
+
 function traceHtml(t) {
   const st = (n, title, m, b, hi) => `<div class="stp${hi ? ' hi' : ''}"><div class="sh"><i>${n}</i>${title}${m ? `<span class="md">${m}</span>` : ''}</div><div class="sb">${b}</div></div>`;
   const hits = (t.understand.hits.map(h => `<div class="kv2"><span class="tag m">「${esc(h.said)}」</span>→<span class="tag g">${esc(h.name)}</span><span class="mut">${esc(h.kind)}</span></div>`).join('') + (t.understand.amount ? `<div class="kv2"><span class="tag m">金額</span>→<span class="tag g">${nt(t.understand.amount)}</span></div>` : '')) || '<span class="mut">沒有對到任何概念</span>';
@@ -1769,11 +1794,10 @@ const A = {
     drawer(closeBtn('版本紀錄') + vs.map((v, i) => { const prev = vs[i + 1], diff = prev ? Object.keys({...v.body, ...prev.body}).filter(k => JSON.stringify(v.body[k]) !== JSON.stringify(prev.body[k])) : [];
       return `<div class="g"><b>v${v.version}${i === 0 ? ' <span class="tag ok">目前</span>' : ''}　<span class="mut sm">${v.at.slice(5, 16)}・${esc(v.by)}</span></b><div class="sm mut">${esc(v.note || '')}</div>${diff.length ? `<div class="diff">${diff.map(k => `${k}：${esc(JSON.stringify(prev.body[k]))} → ${esc(JSON.stringify(v.body[k]))}`).join('\n')}</div>` : ''}${i ? `<button class="b l s" data-fp="${ONK}" data-onclick="A.rollback('${coll}','${id}',${v.version})">復原到這個版本（送出變更）</button>` : ''}</div>`; }).join('') || '<div class="mut">沒有版本紀錄</div>'); }); },
   async rollback(coll, id, v) { await guard(async () => { const ch = await api('POST', '/api/rollback', {coll, id, version: v}); toast(ch.status === '已生效' ? '✓ 已復原' : `復原已送出覆核（變更單 #${ch.id}）`, ch.status === '已生效' ? '' : 'w'); $('drawer').classList.remove('on'); await renderBack(); }); },
-  async convo(id) { await guard(async () => { const c = await api('GET', '/api/conversations/' + id); const mx = Math.max(.1, ...c.spans.map(s => s.ms));
+  async convo(id) { await guard(async () => { const c = await api('GET', '/api/conversations/' + id);
     drawer(closeBtn('對話追蹤 #' + id) + `<div class="m u" style="max-width:100%">${esc(c.text)}</div><div class="m a" style="max-width:100%">${blocksHtml(c.reply.blocks)}${c.reply.proactive ? `<p class="nt">主動提醒：${esc(c.reply.proactive.text)}</p>` : ''}</div>
       <div class="h2">執行步驟</div>${traceHtml(c.trace)}
-      <div class="h2">Span<small>平台實際耗時 ${c.wall_ms} ms（含模型呼叫；沒接模型時只有規則處理）</small></div><div>${c.spans.map(s => `<div class="span"><b class="mono">${esc(s.name)}</b><span class="tag">${esc(s.kind)}</span><div class="bar"><i style="width:${s.ms / mx * 100}%"></i></div><span class="mut">${s.ms} ms</span></div>`).join('')}</div>
-      <div class="mut sm">span 的名稱、種類、耗時、屬性對齊 OpenTelemetry 慣例，可匯出成標準格式：<a href="/api/conversations/${id}/otlp" target="_blank" style="color:var(--navy);font-weight:900">OTLP/JSON</a>，送進任何支援 OpenTelemetry 的監控工具。</div>`); }); },
+      <div class="h2">監控追蹤<small>平台實際耗時 ${c.wall_ms} ms（含模型呼叫；沒接模型時只有規則處理）</small></div>${otelHtml(c)}`); }); },
   async reviewReply(id, status) { await guard(async () => { const expect = $('rv_expect').value.trim(); const r = await api('POST', `/api/conversations/${id}/review`, {status, note: $('rv_note').value, add_test: status === '不合格' && !!expect, expect});
     toast(status === '合格' ? '✓ 已標記為合格' : '已標記為不合格' + (r.test ? '，並加入評測題庫' : ''), status === '合格' ? '' : 'w'); delete S.sel.replies; await renderBack(); }); },
   async judge() { await guard(async () => { toast('模型裁判評測中，題目多時要等一下…', 'w'); const r = await api('POST', '/api/evals/judge', {}); const sm = r.judge.summary; toast(`裁判完成：${sm.ok}／${sm.judged} 題全數通過`, sm.ok === sm.judged ? '' : 'w'); await renderBack(); }); },

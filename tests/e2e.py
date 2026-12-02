@@ -273,6 +273,8 @@ async def main():
         await open_("logs")
         await pg.locator("tr.c").first.click()
         await pg.wait_for_selector("#drawer .span")
+        dr = await pg.inner_text("#drawer")
+        assert "invoke_agent" in dr and "GenAI 語意慣例" in dr and "主動推送到行內監控" in dr, dr[:400]  # 監控追蹤照 OpenTelemetry GenAI 慣例
         await shot("trace")
         # 知識庫：答不出來 → 記成缺口（原本用「繳稅」，官網全站擷取後知識庫真的有繳稅服務，改用「付房租」） → 在 Obsidian 資料夾補一篇 → 同步 → 覆核 → 答得出來
         await pg.evaluate("S.cust='C002';S.chan='cust';S.msgs=[];S.sid=null;A.view('front')")

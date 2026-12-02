@@ -583,8 +583,8 @@ class ApiGatewayTest(unittest.TestCase):
         accounts.set_mode(cls.s, "demo")
         cls.srv.shutdown()
 
-    def call(self, method, path, body=None, key=None, user=None):
-        h = {"Content-Type": "application/json"}
+    def call(self, method, path, body=None, key=None, user=None, hdr=None):
+        h = dict({"Content-Type": "application/json"}, **(hdr or {}))
         if key:
             h["Authorization"] = "Bearer " + key
         if user:
@@ -629,6 +629,16 @@ class ApiGatewayTest(unittest.TestCase):
         self.assertIn("不是真人", r["disclosure"])
         self.assertNotIn("由 AI 產生", r["disclosure"])
         self.assertFalse({"trace", "spans", "meta", "customer_insight"} & set(r))
+        # App 帶 W3C traceparent：平台這一段接在 App 的追蹤底下，回應標頭給平台節點；回應內容不變
+        app_trace = "0af7651916cd43dd8448eb211c80319c"
+        code, rt, hd = self.call("POST", "/v1/chat", ask, key=key, hdr={"traceparent": f"00-{app_trace}-b7ad6b7169203331-01"})
+        self.assertEqual(code, 200)
+        self.assertTrue(hd.get("traceparent", "").startswith(f"00-{app_trace}-"))
+        self.assertEqual(set(rt), set(r))
+        otlp = self.call("GET", f"/api/conversations/{rt['conversation_id']}/otlp", user="u_data")[1]
+        sp = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        self.assertEqual((sp[0]["traceId"], sp[0]["parentSpanId"]), (app_trace, "b7ad6b7169203331"))
+        self.assertEqual(hd["traceparent"].split("-")[2], sp[0]["spanId"])
         code, r1, _ = self.call("POST", "/v1/chat", {"customer_token": T("C001"), "text": "下週去東京，刷哪張卡最划算？額度夠嗎？"}, key=key)
         code, r2, _ = self.call("POST", "/v1/chat", {"customer_token": T("C001"), "text": "大概 5 萬", "session_id": r1["session_id"]}, key=key)
         self.assertIn("還差", json.dumps(r2["messages"], ensure_ascii=False))

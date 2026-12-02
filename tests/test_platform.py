@@ -339,9 +339,11 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/nope")[0], 404)
         code, otlp = self.call("GET", f"/api/conversations/{r['conv_id']}/otlp")
         spans = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
-        self.assertEqual(spans[0]["name"], "agent.turn")
+        self.assertEqual(spans[0]["name"], "invoke_agent 信用卡 Agent")
         self.assertTrue(all(len(sp["traceId"]) == 32 and len(sp["spanId"]) == 16 for sp in spans))
-        self.assertTrue(all(sp["parentSpanId"] == spans[0]["spanId"] for sp in spans[1:]))
+        ids = {sp["spanId"] for sp in spans}
+        self.assertTrue(all(sp["parentSpanId"] in ids for sp in spans[1:]))
+        self.assertTrue(any(sp["name"].startswith("execute_tool ") for sp in spans))
 
     def test_static_files_and_path_traversal(self):
         for path, needle in (("/", "FinPulse"), ("/app.js", "/api/bootstrap"), ("/style.css", "--navy")):

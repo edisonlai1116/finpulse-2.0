@@ -2,6 +2,19 @@
 
 每完成一項記一筆：做了什麼、為什麼這樣做、下一步。最新的在最上面。
 
+## 2026-12-02　#74　0-2 雷達時效項：監控追蹤對齊 OpenTelemetry GenAI 慣例、串接 App 的 traceparent、主動推送
+
+- **做了什麼**：
+  - 執行軌跡匯出改照 OpenTelemetry GenAI 語意慣例 v1.45.0：根節點 `invoke_agent {Agent}`（`gen_ai.agent.id`／`name`／`description`／`version`、`gen_ai.conversation.id`）；每次經過工具閘道的呼叫是 `execute_tool {工具}`（含這次用到的資料來源、被擋下標 `error.type`）；真的呼叫模型才有 `chat {模型}`（`gen_ai.provider.name` 用慣例已知值、輸入／輸出 tokens 分開）。沒接模型就沒有 chat 節點、也不寫 tokens。工具與模型呼叫依實際時間掛在所屬步驟底下（模型規劃的查詢掛在 `planner.plan`）。`fp.*` 保留當補充。名稱全部集中在 `fp/otel.py`。
+  - 不輸出客戶原話、回覆、提示詞（慣例裡是選用，而且可能帶個資）。
+  - `/v1/chat`、`/api/chat` 收 W3C `traceparent`：App 帶來就沿用 App 的 trace id，平台這一段接在 App 的節點底下；回應標頭回 `traceparent`。OpenAPI 只加選用標頭與回應標頭，回應格式不變。
+  - 主動推送：部署時設標準環境變數 `OTEL_EXPORTER_OTLP_ENDPOINT`（或 `_TRACES_ENDPOINT`）就每則背景送 OTLP/HTTP JSON（佇列、重試一次、滿了丟並計數，不拖慢回覆）；標頭只在記憶體、畫面只顯示主機。預設關閉。
+  - 「完整追蹤」改成監控瀑布圖（invoke_agent → 平台步驟 → execute_tool／chat，依實際時間排），寫明對齊的慣例版本、可直接送進哪些監控、追蹤編號與推送狀態；合規對照「可觀測、可回溯」列的舉證與缺口即時帶出推送狀態。
+  - `docs/ARCHITECTURE.md` 新增「監控追蹤對齊 OpenTelemetry GenAI 慣例」：節點表、屬性、版本、接法。
+- 單元測試 `tests/test_otel.py`（規則模式沒有模型節點、規劃模式兩個 chat 節點且 tokens 分開、工具被擋是錯誤節點、traceparent 串接與不合法忽略、provider 名稱、推送到收集器且標頭不外露）；`/v1` 帶 traceparent 的端對端測試；e2e 檢查追蹤畫面。題庫 101／102 不變；版本 0.26.14。
+- **為什麼**：Microsoft Foundry 外部 Agent 登錄、Azure Monitor、Google Cloud Trace、Datadog 都只認這些名稱；IT 問「怎麼接行內監控、出事怎麼查」時，可以直接回答「設一個環境變數，Collector 收得到，App 的追蹤跟平台的串在一起」。
+- **下一步**：主線 5 提前的「示範前模型檢查」（模型頁一鍵：連線、工具呼叫、速度、繁體、題庫小樣本兩模式並列 → 能不能上場）。
+
 ## 2026-12-02　#73　0-2 雷達時效項：API 金鑰到期與輪替；獨立審查後修正
 
 - **做了什麼（金鑰）**：

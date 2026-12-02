@@ -66,7 +66,7 @@ Agent 是一份文件：有哪些情境、可用哪些工具、哪些通路、�
 
 - 模型：`fp/llm.py` 定義 Provider 介面，預設 `mock` 不呼叫任何外部服務。要接真實模型時只換 Provider，執行流程不變。
 - 工具：介面刻意貼近 MCP（名稱、說明、輸入、唯讀或動作），可以包成 MCP Server 給任何廠商的 Runtime 用。
-- 追蹤：span 結構（名稱、種類、耗時、屬性）對齊 OpenTelemetry GenAI 慣例，可以匯出到任何 APM。
+- 追蹤：匯出與主動推送都照 OpenTelemetry GenAI 語意慣例（見下方「監控追蹤」），可以直接送進任何支援 OTLP 的 APM。
 - 設定：全部是 JSON 文件，可以匯出後餵給 Bedrock AgentCore、Foundry 或 Google Agent Platform 的設定式 API。
 - 後端只用 Python 內建函式庫，沒有任何套件相依。
 
@@ -418,3 +418,29 @@ PoC 階段挑這兩項先做，白牌與備份還原往後放：PoC 的結論要
 3. **設定字串一律 `esc()`**（含單引號）；要放進事件參數的設定值走 `data-*` 屬性再用 `this.dataset` 讀，不直接拼進程式字串。
 
 自動測試：`tests/test_security.py` 檢查政策沒有 `unsafe-inline`、畫面沒有內嵌事件、每個事件寫法都解析得過；`tests/e2e.py` 第 17 段真的走變更單把 XSS 字串存進本體／Persona／Agent／通路並核准，再把畫面上每個集合的顯示欄位都塞 XSS 字串，逐頁檢查沒有任何標籤被解析出來。
+
+## 監控追蹤對齊 OpenTelemetry GenAI 慣例（0.26.14，依 2026-12-01 雷達）
+
+**為什麼**：Microsoft Foundry 的外部 Agent 登錄、Azure Monitor、Google Cloud Trace、Datadog LLM Observability 都只認 GenAI 慣例的名稱。原本根節點叫 `agent.turn`、屬性全是自訂 `fp.*`，接任何一家都要另寫轉換。
+
+**對齊的版本**：OpenTelemetry semantic conventions **v1.45.0** 的 GenAI 部分（semantic-conventions-genai 倉庫；仍是「開發中」）。所有名稱集中在 `fp/otel.py`，慣例改名時只改那裡。
+
+**節點結構**（一則對話一條追蹤）：
+
+| 節點 | 種類 | 主要屬性 | 什麼時候有 |
+|---|---|---|---|
+| `invoke_agent {Agent 名稱}` | INTERNAL | `gen_ai.operation.name`、`gen_ai.agent.id`／`name`／`description`／`version`、`gen_ai.conversation.id`；用了模型才有 `gen_ai.provider.name`、`gen_ai.request.model`、`gen_ai.usage.input_tokens`／`output_tokens` | 每則 |
+| `guardrail.input`、`semantic.understand`、`host.route`… | INTERNAL | `fp.*`（平台自己的補充） | 每則 |
+| `execute_tool {工具}` | INTERNAL | `gen_ai.tool.name`／`type`（function）／`description`、`fp.tool.source`；被閘道擋下的標 `error.type=tool_denied` | 真的經過工具閘道才有 |
+| `chat {模型}` | CLIENT | `gen_ai.provider.name`、`gen_ai.request.model`、`gen_ai.response.model`、輸入／輸出 tokens 分開 | **真的呼叫模型才有**；沒接模型就不會出現，也不寫 tokens |
+
+- 工具與模型呼叫依實際時間掛在所屬步驟底下（模型規劃時的查詢掛在 `planner.plan`）。
+- `gen_ai.provider.name` 用慣例的已知值：Azure OpenAI→`azure.ai.openai`、地端（Ollama）→`ollama`、Gemini→`gcp.gemini`、Bedrock→`aws.bedrock`；行內 LiteLLM 這類 OpenAI 相容閘道照 API 格式算 `openai`。
+- 規則模式嚴格說是「應用程式決定流程」（慣例裡的 `invoke_workflow`），但 Foundry 外部 Agent 登錄只認 `invoke_agent`，所以兩種模式都用 `invoke_agent`，另用 `fp.mode`（rules／planner）區分。
+- **不輸出對話內容**：客戶原話、回覆、提示詞在慣例裡是選用（Opt-In），而且可能帶個資，一律不送。
+
+**串接 App 的追蹤**：`/v1/chat`（與內部 `/api/chat`）收 W3C `traceparent` 標頭，合法就沿用 App 的 trace id、根節點掛在 App 的節點底下；回應標頭 `traceparent` 給平台這一則的節點。不合法照 W3C 規定忽略。
+
+**主動推送**：部署時設標準環境變數 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（或 `OTEL_EXPORTER_OTLP_ENDPOINT`，自動加 `/v1/traces`），每則對話以 OTLP/HTTP JSON 背景送出（佇列 1,000 筆、失敗重試一次、滿了丟掉並計數，不拖慢回覆）；需要的標頭放 `OTEL_EXPORTER_OTLP_HEADERS`（只在記憶體，畫面只顯示主機）。**預設關閉**。對話追蹤畫面與合規對照「可觀測、可回溯」列即時顯示推送狀態。
+
+**接法**：行內 OpenTelemetry Collector（`otlphttp` receiver）→ 轉送 Azure Monitor／Google Cloud Trace／AWS X-Ray（ADOT）／Datadog／Grafana Tempo。單則也可以在「對話與追蹤」→「完整追蹤」下載 OTLP/JSON 手動送。

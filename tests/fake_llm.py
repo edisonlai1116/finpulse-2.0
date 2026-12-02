@@ -43,7 +43,7 @@ def plan_reply(body, mode):
         m = {"role": "assistant", "content": content}
         if calls:
             m["tool_calls"] = [{"id": f"call_{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a, ensure_ascii=False)}} for i, (n, a) in enumerate(calls)]
-        return {"choices": [{"message": m, "finish_reason": "tool_calls" if calls else "stop"}], "usage": {"total_tokens": 150}}
+        return {"choices": [{"message": m, "finish_reason": "tool_calls" if calls else "stop"}], "usage": {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150}}
 
     if mode == "notool" and not done:
         return msg("建議您用幣倍卡。")
@@ -155,7 +155,7 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
                 if mode == "simp":
                     t += "，请您参考这个说明"
                 lines.append(f"[{n}] {t}喔。")
-            self._send(200, {"choices": [{"message": {"role": "assistant", "content": "\n".join(lines)}}], "usage": {"total_tokens": 123}})
+            self._send(200, {"choices": [{"message": {"role": "assistant", "content": "\n".join(lines)}}], "usage": {"prompt_tokens": 100, "completion_tokens": 23, "total_tokens": 123}})
 
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

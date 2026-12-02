@@ -14,7 +14,7 @@
 import html
 import json
 
-from . import accounts, guards as guard_mod, identity, planner, ratelimit
+from . import accounts, guards as guard_mod, identity, otel, planner, ratelimit
 from .store import now
 
 OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
@@ -194,6 +194,7 @@ def evidence(store, cfg, active=None, facts=None):
         "keys": _keys(store, cfg), "facts": facts or {}, "token_secret": identity.configured(),
         "trusted_clients": [c.get("name", c["id"]) for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True) and c.get("identity", "trusted") != "token"],
         "roles_front": len([r for r in cfg["roles"].values() if r.get("front_only")]), "roles_ro": len([r for r in cfg["roles"].values() if r.get("readonly")]),
+        "otel": otel.PUSHER.info(),
     }
 
 
@@ -289,8 +290,10 @@ def controls(e):
               f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}", "資料庫加密、欄位級遮罩、保存期限要依行內規範在導入時設定", "guardrails"),
         _item(B, "安全控管｜行為控制", "可限制、可阻斷", "護欄在輸入、推薦、輸出各一道；高風險情境直接轉真人；個別 Agent 與工具可停用", OK,
               f"啟用中的護欄 {e['guardrails_on']} 條；觸發過 {e['guard_hits']} 則", "", "guardrails"),
-        _item(B, "安全控管｜可視性與分析", "可觀測、可回溯", "每則對話有完整執行軌跡（可匯出 OpenTelemetry 格式給行內監控平台）、營運指標、稽核紀錄", OK,
-              f"執行軌跡 {e['traces']} 則；稽核 {e['audit']['count']} 筆", "還沒有實際接行內的監控與日誌平台", "logs"),
+        _item(B, "安全控管｜可視性與分析", "可觀測、可回溯", "每則對話有完整執行軌跡，匯出與主動推送都用 OpenTelemetry 格式、名稱對齊 GenAI 語意慣例（invoke_agent／execute_tool／chat），行內監控不用另寫轉換；App 帶 traceparent 來可串成同一條追蹤；另有營運指標、稽核紀錄", OK,
+              f"執行軌跡 {e['traces']} 則；稽核 {e['audit']['count']} 筆；GenAI 慣例 v{e['otel']['semconv']}；主動推送"
+              + (f"已設定（送往 {e['otel']['target']}，已送 {e['otel']['sent']} 筆、失敗 {e['otel']['failed']} 筆）" if e["otel"]["enabled"] else "未設定（設 OTEL_EXPORTER_OTLP_ENDPOINT 才推）"),
+              "還沒有實際接行內的監控與日誌平台" + ("" if e["otel"]["enabled"] else "；主動推送尚未設定") + "；GenAI 慣例仍是「開發中」，名稱若再改要跟著改（集中在 fp/otel.py）", "logs"),
         _item(B, "安全控管｜復原", "可復原", "設定每一版都留存，可復原；代客戶辦理的動作留下改前改後與同意紀錄，可由人工改回", PART, f"版本復原走變更單；代辦同意紀錄 {e['consents']} 筆", "資料庫備份與還原程序要在導入時建立；正式環境的代辦要接行內交易的沖正流程", "review"),
         # ---- 人工智慧基本法（第 4 條七大原則、第 5 條高風險標示）
         _item(C, "第 4 條｜人類自主", "AI 的應用要尊重人的自主與決定", "客戶說要找真人就轉接；高風險情境的判定一律轉真人；代客戶辦理（含暫停卡片）每次都先問、客戶按同意才做", OK if e["high_handoff"] else PART,

@@ -386,8 +386,11 @@ def openapi(version, channels):
         "paths": {
             "/v1/health": {"get": {"summary": "服務狀態（不需金鑰）", "security": [], "responses": {"200": {"description": "正常"}}}},
             "/v1/chat": {"post": {"summary": "送出一則客戶訊息，取得回覆",
+                                  "parameters": [{"name": "traceparent", "in": "header", "required": False, "schema": {"type": "string"},
+                                                  "description": "W3C Trace Context（選用）。App 帶來時，平台這一段追蹤接在 App 的追蹤底下；回應標頭 traceparent 是平台這一則的節點"}],
                                   "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatRequest"}}}},
-                                  "responses": {"200": {"description": "回覆", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatResponse"}}}},
+                                  "responses": {"200": {"description": "回覆", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ChatResponse"}}},
+                                                        "headers": {"traceparent": {"schema": {"type": "string"}, "description": "W3C Trace Context：平台這一則的追蹤節點，可在行內監控用它找到同一條追蹤"}}},
                                                 "400": err, "401": err, "403": err, "404": err, "409": err, "429": err}}},
             "/v1/feedback": {"post": {"summary": "回報客戶對某則回覆的評價",
                                       "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["conversation_id", "value"], "properties": {
