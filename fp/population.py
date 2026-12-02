@@ -26,7 +26,10 @@ import sys
 import threading
 import time
 
-N = max(1000, min(9_999_999, int(os.environ.get("FP_POP_N", "1000000") or 1000000)))
+# 雲端示範站（FP_HOSTED=1，Render 免費方案只有約十分之一顆 CPU、硬碟是暫時的，每次喚醒都要重建）預設 10 萬人：
+# 一百萬人的索引要約 100 秒 CPU（雲端上 15 分鐘以上，整站跟著卡）、150 MB；10 萬人約十分之一。公司電腦與正式環境照舊一百萬，可用 FP_POP_N 指定。
+_DEFAULT_N = "100000" if os.environ.get("FP_HOSTED") == "1" else "1000000"
+N = max(1000, min(9_999_999, int(os.environ.get("FP_POP_N", _DEFAULT_N) or _DEFAULT_N)))
 SEED = 20261128
 SCHEMA = 3              # 主檔欄位或產生方式改了就加一，舊的索引檔會自動重建
 SAMPLE_TARGET = 20000   # 推薦名單用多少人去推估
@@ -489,6 +492,10 @@ def search(store=None, q="", tier="", segment="", card="", offer="", band="", co
 
 
 if __name__ == "__main__":  # python -m fp.population <索引檔> <設定快照.json> <人數> <auto|force>
+    try:
+        os.nice(19)  # 最低優先：和網站搶 CPU 時讓網站先（雲端只有一小顆 CPU，不降優先整站會卡）
+    except (AttributeError, OSError):
+        pass
     POP["path"] = sys.argv[1]
     with open(sys.argv[2], encoding="utf-8") as fh:
         _cfg = json.load(fh)

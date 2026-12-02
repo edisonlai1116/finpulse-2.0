@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[m]));
 const rich = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 const nt = n => 'NT$' + Math.round(n).toLocaleString('en-US');
+const popWord = () => { const n = (S.boot && S.boot.population) || 0; return n === 1e6 ? '一百萬' : n >= 1e4 ? (n / 1e4).toLocaleString('en-US') + ' 萬' : n.toLocaleString('en-US'); };  // 模擬母體人數（雲端示範站預設 10 萬）
 const wan = n => n >= 1e4 ? (Math.round(n / 1e3) / 10).toLocaleString('en-US') + ' 萬' : nt(n);
 const mdd = d => { const a = String(d == null ? '' : d).split('-'); return a.length === 3 && /^\d+$/.test(a[1]) && /^\d+$/.test(a[2]) ? +a[1] + '/' + +a[2] : esc(d); };
 /* 事件委派（審查 R10）：標籤上寫 data-onclick（例如 A.open 某頁），由下面的受限直譯器執行。
@@ -1370,7 +1371,7 @@ const P = {
         ${row('對話與執行軌跡', 'SQLite：conversations、traces、sessions', '系統自動', yes, `${t.conversations}・${t.traces}`, '行內資料庫，加密、遮蔽後保存；軌跡送監控平台')}
         ${row('回饋與事件、知識缺口、新說法', 'SQLite：events、kb_gaps、unmatched', '系統自動', may, `${t.events}・${t.kb_gaps}・${t.unmatched}`, '行內資料庫')}
         ${row('評測題庫與結果', 'SQLite：docs（tests）、evalruns', '數據團隊', no, `${c.tests}・${t.evalruns}`, '行內資料庫；納入上線前檢核')}
-        ${row('客戶、交易、資產', '模擬資料：3 位示範客戶（docs）＋一百萬位模擬母體（由編號當場產生，獨立索引檔：population 只存索引）', '—', yes, `${c.mock_customers}＋${(a.population || 0).toLocaleString()}`, '<b>不複製</b>：經工具閘道即時查行內系統，只取用必要欄位')}
+        ${row('客戶、交易、資產', '模擬資料：3 位示範客戶（docs）＋' + popWord() + '位模擬母體（由編號當場產生，獨立索引檔：population 只存索引）', '—', yes, `${c.mock_customers}＋${(a.population || 0).toLocaleString()}`, '<b>不複製</b>：經工具閘道即時查行內系統，只取用必要欄位')}
         ${row('模型金鑰', '伺服器記憶體；勾選才寫本機檔案', '數據團隊', no, a.llm.key, '金鑰管理系統')}
       </table></div>`;
   },
@@ -1494,7 +1495,7 @@ const P = {
     const num = v => Math.round(v).toLocaleString(), ready = pop.state.ready && pop.total, pct = (v, t) => t ? (v / t * 100).toFixed(v / t < .1 ? 1 : 0) + '%' : '—';
     const yi = v => v >= 1e12 ? (v / 1e12).toFixed(2) + ' 兆' : (v / 1e8).toFixed(v >= 1e10 ? 0 : 1) + ' 億', dist = (title, rows, name) => `<div><div class="mut sm" style="font-weight:900;margin-bottom:3px">${title}</div>${bars(rows, r => (name ? name(r.name) : r.name), r => r.n, r => pct(r.n, pop.total))}</div>`;
     const building = pop.state.building ? `<span class="r tag g">${pop.state.phase === '推薦名單' ? '主檔完成，試算推薦名單中' : '建立主檔中 ' + num(pop.state.done) + '／' + num(pop.state.total)}</span>` : '';
-    return head('客戶 360', 'Agent 用來個人化的資料：基本資料、資產、往來與信用卡。三位示範客戶之外，另有一百萬位模擬客戶，結構仿銀行的客戶主檔', `<div class="seg2" style="width:300px">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.sel('c360','${k.id}')">${esc(k.name)}</button>`).join('')}</div>`)
+    return head('客戶 360', 'Agent 用來個人化的資料：基本資料、資產、往來與信用卡。三位示範客戶之外，另有' + popWord() + '位模擬客戶，結構仿銀行的客戶主檔', `<div class="seg2" style="width:300px">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.sel('c360','${k.id}')">${esc(k.name)}</button>`).join('')}</div>`)
       + `<div class="card dt"><div class="h2">模擬客戶母體<small>${num(pop.target)} 位・全部虛構，由編號產生；分布為自行設定，不是實際數字</small>${building}</div>
         ${pop.total ? `${ready ? `<div class="grid pop5">
           <div class="popk"><b>${num(pop.total)}</b><span>客戶數</span></div>

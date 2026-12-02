@@ -433,12 +433,17 @@ def _index(cfg, today, channel):
             text = " ".join([n["title"]] * 2 + list(n.get("aliases", [])) + [head] * 3 + ([] if ptr else body))
             tf = _tf(toks(text))
             docs.append({"note": n, "head": head, "body": body, "tf": tf, "len": sum(tf.values()), "ptr": ptr, "raw": mine is not None and i >= mine,
-                         "img": any(IMG_GAP in b for b in body)})  # 重點在官網的圖片裡、文字沒收到的段落，答案不完整，排後面
+                         "img": any(IMG_GAP in b for b in body),
+                         "htok": frozenset(toks(head)), "flat": n["title"] + head + "".join(body)})  # 每題都要用：建索引時先算好，不用每題重算  # 重點在官網的圖片裡、文字沒收到的段落，答案不完整，排後面
     df = {}
     for d in docs:
         for t in d["tf"]:
             df[t] = df.get(t, 0) + 1
-    out = (docs, (sum(d["len"] for d in docs) / len(docs)) if docs else 0, df, len(docs))
+    post = {}  # 反向索引：詞 → [(第幾節, 次數)]，每題只算有出現問題詞的那幾節，不用每節都查一遍
+    for i, d in enumerate(docs):
+        for t, f in d["tf"].items():
+            post.setdefault(t, []).append((i, f))
+    out = (docs, (sum(d["len"] for d in docs) / len(docs)) if docs else 0, df, len(docs), post)
     if len(_IDX) > 32:  # 評測、學習會帶入各種候選設定；只留最近的幾份
         _IDX.clear()
     _IDX[key] = (notes, sig, out)
@@ -452,7 +457,7 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     關鍵字沒把握、但向量相似度夠高時改用向量找到的段落，並標 via="vector"：呼叫端必須再請模型確認能回答才可使用。
     """
     today = cfg["settings"]["business"]["today"]
-    base, avg, df, N = _index(cfg, today, channel)
+    base, avg, df, N, post = _index(cfg, today, channel)
     if not base:
         return {"found": False, "top": None, "also": [], "passages": [], "nearest": None}
     flat = query.lower().replace(" ", "")
@@ -464,8 +469,13 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
             topic[n["id"]] = n["id"].startswith("web-") and len(n["title"]) >= 3 and n["title"].lower().replace(" ", "") in flat
         docs.append(dict(d, topical=topic[n["id"]]))
 
+    _idf = {}
+
     def idf(t):
-        return math.log(1 + (N - df.get(t, 0) + 0.5) / (df.get(t, 0) + 0.5))
+        v = _idf.get(t)
+        if v is None:
+            v = _idf[t] = math.log(1 + (N - df.get(t, 0) + 0.5) / (df.get(t, 0) + 0.5))
+        return v
 
     qtext = query
     for h in (U or {}).get("hits", []):  # 詞庫裡標成「純問法」的概念（刷哪張、花多少…）不是內容，先拿掉
@@ -479,18 +489,30 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     runs = [r for r in re.findall(r"[\u4e00-\u9fff]+", qtext) if len(r) > 1]
     words = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", qtext)
 
-    def char_cover(tf, runs=runs, words=words):
-        """問題的內容有多少比例被這一段涵蓋（以字為單位）。沒涵蓋到的字多，代表問的是這段沒寫的事。"""
-        total = covered = 0
-        for r in runs:
-            mark = [False] * len(r)
-            for i in range(len(r) - 1):
-                if r[i:i + 2] in tf:
+    run_bgs = [(len(r), [r[i:i + 2] for i in range(len(r) - 1)]) for r in runs]
+    cover_total = sum(len(r) for r in runs) + 2 * len(words)
+
+    def char_cover(tf, runs_=None, words_=None):
+        """問題的內容有多少比例被這一段涵蓋（以字為單位）。沒涵蓋到的字多，代表問的是這段沒寫的事。
+        沒給 runs_／words_ 就用這一題的（字的組合先算好，每節只查表）。"""
+        if runs_ is not None or words_ is not None:
+            rb = [(len(r), [r[i:i + 2] for i in range(len(r) - 1)]) for r in (runs_ or [])]
+            ws = words_ or []
+            tot = sum(n_ for n_, _ in rb) + 2 * len(ws)
+        else:
+            rb, ws, tot = run_bgs, words, cover_total
+        if not tot:
+            return 0.0
+        covered = 0
+        for n_, bgs in rb:
+            mark = [False] * n_
+            for i, bg in enumerate(bgs):
+                if bg in tf:
                     mark[i] = mark[i + 1] = True
-            total, covered = total + len(r), covered + sum(mark)
-        for w in words:
-            total, covered = total + 2, covered + (2 if w in tf else 0)
-        return covered / total if total else 0.0
+            covered += sum(mark)
+        for w in ws:
+            covered += 2 if w in tf else 0
+        return covered / tot
     extra = []
     for h in (U or {}).get("hits", []):  # 語意層：把客戶的說法擴充成概念名稱與同義詞
         g = cfg.get("glossary", {}).get(h["id"], {})
@@ -498,16 +520,16 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     weights = {t: 1.0 for t in q}
     for t in extra:
         weights.setdefault(t, 0.35)
+    acc = {}  # 第幾節 → 關鍵字分數（BM25）
+    for t, w in weights.items():
+        wi = w * idf(t)
+        for i, f in post.get(t, ()):
+            acc[i] = acc.get(i, 0.0) + wi * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * base[i]["len"] / avg))
     named = set(mentions(cfg, query, channel))
     qset = set(q)
-    for d in docs:
-        s = 0.0
-        for t, w in weights.items():
-            f = d["tf"].get(t)
-            if f:
-                s += w * idf(t) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * d["len"] / avg))
-        d["cover"] = char_cover(d["tf"])
-        head_hit = d["hh"] = len(set(toks(d["head"])) & qset)
+    for i, d in enumerate(docs):
+        s = acc.get(i, 0.0)
+        head_hit = d["hh"] = len(d["htok"] & qset)  # 「涵蓋比例」只有判斷有沒有把握時才用到，用到時才算（見 sure）
         d["score"] = (s * (1.6 if d["note"]["id"] in named else 1.0) + 1.5 * head_hit) * (0.6 if d["raw"] else 1.0) * (1.3 if d["topical"] else 1.0) * (0.7 if d["img"] else 1.0) + (3.0 if d["topical"] else 0)
         # ↑ 同一篇裡，人工整理的重點優先於官網原文；問題裡直接講到官網筆記的主題（例如「道路救援」）時，那篇加一點分
     docs.sort(key=lambda d: -d["score"])
@@ -523,7 +545,7 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     def together(d, rs):
         """問題裡三個字以上的每一串中文，在這段裡要能連續對到大部分（三個字的要整串、四個字以上至少四分之三）。
         字都分散在長文各處（「預付房間」裡的「付房」對上「付房租」）不算。"""
-        text = d["note"]["title"] + d["head"] + "".join(d["body"])
+        text = d["flat"]
         for r in rs:
             if len(r) < 3:
                 continue
@@ -539,6 +561,8 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
     docs.sort(key=lambda d: -d["score"])
 
     def sure(d):
+        if "cover" not in d:
+            d["cover"] = char_cover(d["tf"])
         return bool(qset) and d["score"] >= 3.0 and not d.get("loose") and (d["cover"] >= 0.8 or ((d["note"]["id"] in named or d["topical"]) and d["cover"] >= 0.5))
 
     top = docs[0]
@@ -599,7 +623,7 @@ def search(cfg, query, U=None, channel="cust", k=3, vec=None):
         target = [d for d in docs if d["note"]["id"] == top["ptr"] and not d.get("ptr")]
         if target:
             # 在被指到的那篇裡，挑小標最對得上問題的段落（對上的比例高者優先，短而準的小標勝過順帶提到的長小標）
-            top = max(target, key=lambda d: (d["hh"] / max(1, len(set(toks(d["head"])))), d["score"]))
+            top = max(target, key=lambda d: (d["hh"] / max(1, len(d["htok"])), d["score"]))
             docs = [top] + [d for d in docs if d is not top and not d.get("ptr")]
     n = top["note"]
     name_toks = set(toks(" ".join([n["title"]] + list(n.get("aliases", [])))))

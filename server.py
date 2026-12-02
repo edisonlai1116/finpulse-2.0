@@ -1789,6 +1789,24 @@ def _sso_denied(val, why):
     STORE.audit("system", "單一登入被拒", key[:80], why)
 
 
+_ASSETS = {}  # 靜態檔快取：路徑 → (修改時間, 原檔, 壓縮檔, ETag)；檔案改了（換版）就重算
+
+
+def _asset(full, text):
+    import gzip
+    import hashlib
+    mt = os.path.getmtime(full)
+    hit = _ASSETS.get(full)
+    if hit and hit[0] == mt:
+        return hit[1:]
+    with open(full, "rb") as f:
+        raw = f.read()
+    gz = gzip.compress(raw, 6) if text and len(raw) > 1024 else None
+    etag = '"' + hashlib.sha256(raw).hexdigest()[:20] + '"'
+    _ASSETS[full] = (mt, raw, gz, etag)
+    return raw, gz, etag
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "FinPulse/0.1"
     # 連線逾時：宣告了內容長度卻不送完、送一半就停的連線，逾時就關掉，不會一直占住處理緒（審查 R7）
@@ -1855,12 +1873,12 @@ class Handler(BaseHTTPRequestHandler):
         if os.environ.get("FP_ACCESS_LOG"):
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, code, payload, ctype="application/json; charset=utf-8", headers=()):
+    def _send(self, code, payload, ctype="application/json; charset=utf-8", headers=(), cache="no-store"):
         data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -2021,10 +2039,19 @@ class Handler(BaseHTTPRequestHandler):
         if not full.startswith(WEB) or not os.path.isfile(full):
             return self._send(404, {"error": "找不到頁面"})
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype.endswith("javascript"):
+        text = ctype.startswith("text/") or ctype.endswith("javascript")
+        if text:
             ctype += "; charset=utf-8"
-        with open(full, "rb") as f:
-            self._send(200, f.read(), ctype)
+        if rel == "index.html":  # 頁面本身很小、每次都拿新的
+            with open(full, "rb") as f:
+                return self._send(200, f.read(), ctype)
+        # 程式與樣式（app.js 約 380 KB）：壓縮後送、瀏覽器留著，下次只問「有沒有變」（沒變回 304，不再整包重下載）
+        raw, gz, etag = _asset(full, text)
+        if etag in (self.headers.get("If-None-Match") or ""):
+            return self._send(304, b"", ctype, headers=(("ETag", etag),), cache="private, no-cache")
+        use = gz if gz is not None and "gzip" in (self.headers.get("Accept-Encoding") or "") else None
+        hd = (("ETag", etag), ("Vary", "Accept-Encoding")) + ((("Content-Encoding", "gzip"),) if use is not None else ())
+        return self._send(200, use if use is not None else raw, ctype, headers=hd, cache="private, no-cache")
 
     def _handle(self, method):
         u = urlparse(self.path)
@@ -2204,18 +2231,31 @@ def main():
     restored = backup.restore_on_start(STORE)  # 雲端示範站：硬碟是暫時的，先把同仁問過的對話從備份放回來
     if restored:
         print("已還原測試紀錄：" + "、".join(f"{k} {v} 筆" for k, v in restored.items() if v), flush=True)
-    if a.simulate and not STORE.q("SELECT 1 FROM conversations LIMIT 1"):  # 已經有對話（還原回來的或之前留下的）就不再灌模擬流量
-        metrics.simulate(STORE, a.simulate, spread_hours=72)  # 啟動時的示範資料分散在過去三天，監控畫面不會全部擠在同一秒
-        if AUTOLEARN:
-            learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
-    population.index_async(STORE)  # 另開程序建立一百萬位模擬客戶的索引（第一次約半分鐘，之後主檔沿用），不擋住啟動
-    threading.Thread(target=lambda: knowledge.health(STORE.snapshot()), daemon=True).start()  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
+    # 雲端示範站（Render 免費方案）只有約十分之一顆 CPU，而且閒置休眠後每次喚醒都從頭開始：先開門接客，
+    # 模擬流量在背景補、知識庫檢查與客戶母體索引晚一點再做（最低優先），第一個進來的人不用等、也不會卡
+    hosted = GATE.hosted
+
+    def _seed_traffic():
+        if a.simulate and not STORE.q("SELECT 1 FROM conversations LIMIT 1"):  # 已經有對話（還原回來的或之前留下的）就不再灌模擬流量
+            metrics.simulate(STORE, a.simulate, spread_hours=72)  # 啟動時的示範資料分散在過去三天，監控畫面不會全部擠在同一秒
+            if AUTOLEARN:
+                learn.run_async(STORE)  # 從模擬流量先學一輪，讓「AI 優化建議」一開始就有內容
+    if not hosted:
+        _seed_traffic()
+    def _later(sec, fn):
+        t = threading.Timer(sec if hosted else 0, fn)
+        t.daemon = True  # 換版關機時不用等它
+        t.start()
+    _later(90, lambda: population.index_async(STORE))  # 另開程序（最低優先）建立模擬客戶的索引，不擋住啟動
+    _later(30, lambda: knowledge.health(STORE.snapshot()))  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
     vectors.sync_async(STORE)
     p0 = llm.CONN.resolve()
     if p0 and p0.source == "free":  # 用到免費線上模型時，啟動後先自我測試一次，/healthz 看得到結果
         cfg0 = STORE.snapshot()
         threading.Thread(target=lambda: llm.self_test(llm.CONN, cfg0["settings"]["model_routes"].get("temperature", 0.2), reco.banned_words(cfg0)), daemon=True).start()
     srv = Server((a.host, a.port), Handler)
+    if hosted:
+        threading.Thread(target=_seed_traffic, daemon=True).start()
     url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}"
     print(f"FinPulse Agent Platform 已啟動：{url}　（Ctrl+C 結束）")
     act = llm.CONN.public()["active"]
