@@ -1677,6 +1677,7 @@ def live_get(req):
 
 
 DRIP = {"left": 0, "gen": 0}  # 逐則播放模擬流量：剩幾則；gen 用來讓舊的播放執行緒自己停下來
+_DRIP_LOCK = threading.Lock()  # 停止與播放執行緒同時寫「剩幾則」：停止之後不能被正在跑的那一則寫回去
 
 
 def _drip(gen, n, every, seed):
@@ -1688,10 +1689,16 @@ def _drip(gen, n, every, seed):
         except Exception as e:  # 示範功能出錯不影響主服務
             sys.stderr.write(f"模擬流量失敗：{e}\n")
             break
-        DRIP["left"] = n - i - 1
+        with _DRIP_LOCK:
+            if DRIP["gen"] != gen:  # 剛才這一則跑的時候被停掉了
+                return
+            DRIP["left"] = n - i - 1
         time.sleep(every)
-    if DRIP["gen"] == gen:
-        DRIP["left"] = 0
+    with _DRIP_LOCK:
+        done = DRIP["gen"] == gen
+        if done:
+            DRIP["left"] = 0
+    if done:
         if AUTOLEARN:
             learn.run_async(STORE)
 
@@ -1702,11 +1709,11 @@ def simulate(req):
     n = max(1, min(300, int(req.body.get("n", 60))))
     seed = int(req.body.get("seed", 7))
     if req.body.get("drip"):  # 看板用：每隔幾秒進來一則，看得出每一則經過哪裡
-        DRIP["gen"] += 1
+        with _DRIP_LOCK:
+            DRIP["gen"] += 1
+            DRIP["left"] = 0 if req.body.get("stop") else n
         if req.body.get("stop"):
-            DRIP["left"] = 0
             return {"made": 0, "drip": 0}
-        DRIP["left"] = n
         threading.Thread(target=_drip, args=(DRIP["gen"], n, max(0.5, min(10.0, float(req.body.get("every", 4)))), seed), daemon=True).start()
         STORE.audit(req.user, "產生模擬流量", f"逐則播放 {n} 則")
         return {"made": 0, "drip": n}
@@ -1722,8 +1729,9 @@ def reset(req):
     demo_only("重置示範資料")
     if req.body.get("confirm") != "RESET":
         raise Http(400, "需要確認字串")
-    DRIP["gen"] += 1  # 重置時停掉正在播放的模擬流量
-    DRIP["left"] = 0
+    with _DRIP_LOCK:
+        DRIP["gen"] += 1  # 重置時停掉正在播放的模擬流量
+        DRIP["left"] = 0
     STORE.reset(seed.CONFIG)
     _VIEWS.clear()
     STORE.audit(req.user, "重置示範資料", "載入初始設定，清空營運資料")
