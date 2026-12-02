@@ -633,6 +633,11 @@ class ApiGatewayTest(unittest.TestCase):
         row = self.s.q("SELECT channel, by FROM consents ORDER BY id DESC LIMIT 1")[0]
         self.assertEqual((row["channel"], row["by"]), ("cust", "api:app_backend:C003"))
         self.assertIn("/v1/act", self.call("GET", "/v1/openapi.json")[1]["paths"])
+        # App 通路不叫客戶「直接回我好」；掛失這類按鈕是開 App 功能頁（link），不是送回對話
+        code, lo, _ = self.call("POST", "/v1/chat", {"customer_token": T("C002"), "text": "我的卡片掉了"}, key=key)
+        self.assertNotIn("回我「好」", json.dumps(lo["messages"], ensure_ascii=False))
+        lost = next(i for i in lo["action_items"] if i["id"] == "前往掛失")
+        self.assertEqual((lost["type"], lost["target"]), ("link", "card.lost"))
         self.s.put("mock_customers", "C003", dict(cfg["mock_customers"]["C003"]), "測試復原")
 
     def test_source_download_needs_admin_and_is_off_in_prod(self):

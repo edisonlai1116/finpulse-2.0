@@ -358,7 +358,7 @@ def _v1(h, method, path):
                 learn.maybe_run_async(STORE)
             rollout.maybe_guard(STORE)
             out = apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules",
-                                     cat=actions.catalog(cfg), ref=apigw.conv_ref(STORE, res["conv_id"]))
+                                     cat=actions.catalog(cfg), acfg=cfg['settings'].get('actions'), ref=apigw.conv_ref(STORE, res["conv_id"]))
             if out["handoff"]:
                 code = apigw.handoff_issue(STORE, cfg, res["conv_id"], client)
                 if code:
@@ -485,7 +485,7 @@ def apiclients_try(req, cid):
     res = runtime.turn(STORE, "C001", text, channel=chan, polish=True, simulated=True)  # 試打不算進成效數字
     who = {"customer_token": "<App 登入系統簽發的客戶身分權杖>"} if c.get("identity") == "token" else {"customer_id": "C001"}
     return {"request": {"method": "POST", "path": "/v1/chat", "body": dict(who, text=text)}, "status": 200,
-            "body": apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules", cat=actions.catalog(cfg),
+            "body": apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules", cat=actions.catalog(cfg), acfg=cfg['settings'].get('actions'),
                                       ref=apigw.conv_ref(STORE, res["conv_id"]) if res.get("conv_id") else "")}
 
 

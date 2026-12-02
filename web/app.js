@@ -767,7 +767,7 @@ const DEMOS = [
                     const ch = await api('PUT', `/api/cfg/${x.coll}/${x.id}`, {body: nd, note: `示範：配合活動上限調整，文案 ${x.old} → ${x.new}（第 13 段會復原）`}); if (ch.status !== '已生效') ids.push(ch.id); }
                   say('切換身分：黃經理 → 核准文案'); await toPage('review', 'u_mgr'); for (const id of ids) await api('POST', `/api/changes/${id}/approve`, {}); await wait(500);
                   say('切換到客戶：王先生（首頁推薦）'); await toFront('C003'); await wait(1200);
-                  return {say: `推薦文案 ${copy.length} 處也改成 NT$1,000（同樣走覆核）。王先生首頁的推薦現在和答案一致——數字只改一處，影響評估會把其他寫死舊數字的地方找出來。` + (notes.length ? `另有 ${notes.length} 篇知識筆記提到舊數字，交給知識庫負責人依官網更新（這裡不示範）。` : '')}; }}; }}; }}; }},
+                  return {say: `推薦文案 ${copy.length} 處也改成 NT$1,000（同樣走覆核）。王先生首頁的推薦現在和答案一致——數字只改一處，影響評估會把其他寫死舊數字的地方找出來。` + (notes.length ? `另有 ${notes.length} 篇知識筆記也寫著 NT$800——筆記內容要對得上官網，交給知識庫負責人處理；在那之前，直接問「加碼上限多少」引用的筆記仍是 NT$800（第 13 段會把示範數字復原）。` : '')}; }}; }}; }}; }},
   {t: '越用越準（平台自己學）', d: '林先生問三次「上個月熊貓花多少」→ AI 優化建議學一輪 → 再問一次。', done: '',
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); for (let n = 0; n < 3; n++) await askQ('上個月熊貓花多少', n < 2 ? 700 : 1800);
       say('切換身分：陳專員 → AI 優化建議 → 立即學習一次'); await toPage('learn', 'u_pm'); const o = await api('POST', '/api/learn/run', {}); await renderBack(); await wait(600);

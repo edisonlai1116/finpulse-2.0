@@ -199,10 +199,15 @@ def stale_mentions(cfg, before, after):
     return out
 
 
+_IMPACT_SAVED = {}
+
+
 def impact(store, change_id):
     """核准前影響評估：比較變更前後，哪些題目的通過與否或答案內容會變。"""
     ch = governance.get_change(store, change_id)
-    base = run(store, label="影響評估（目前上線的設定）")  # 變更前就是目前上線的設定：結果記成一次評測，成效報告的題庫通過率才有資料（審查 U10）
+    key = getattr(store, "rev", None)
+    base = run(store, save=_IMPACT_SAVED.get(id(store)) != key, label="影響評估（目前上線的設定）")  # 同一版設定只記一次，打開影響評估不會一直灌評測紀錄
+    _IMPACT_SAVED[id(store)] = key  # 變更前就是目前上線的設定：結果記成一次評測，成效報告的題庫通過率才有資料（審查 U10）
     cand = run(store, cfg=governance.candidate_cfg(store, ch), save=False)
     changed = []
     for b, c in zip(base["rows"], cand["rows"]):

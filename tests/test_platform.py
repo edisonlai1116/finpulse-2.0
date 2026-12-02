@@ -357,6 +357,8 @@ class MetricsTest(unittest.TestCase):
         row = s.q("SELECT by, passed, total FROM evalruns")
         self.assertEqual(len(row), 1)
         self.assertIn("影響評估", row[0]["by"])
+        evals.impact(s, ch["id"])
+        self.assertEqual(len(s.q("SELECT 1 FROM evalruns")), 1)  # 同一版設定再打開不重記
 
 
 class ApiTest(unittest.TestCase):

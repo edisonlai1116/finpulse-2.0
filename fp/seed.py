@@ -42,7 +42,9 @@ SETTINGS = [
     {"id": "model_routes", "routes": {"意圖判斷": "S", "語意比對": "E", "回覆生成": "L", "合規檢核": "G", "備援": "H"}, "temperature": 0.2, "max_tokens": 400},
     {"id": "governance", "review_sample_rate": 0.1, "four_eyes": True},
     # PoC 驗收門檻（示意值，請依 PoC 計畫調整）：成效報告用它判定達標與否
-    {"id": "actions", "items": {"幫我改成電子帳單": {"tool": "set_ebill", "confirm": "要幫您把{card}的帳單改成電子帳單嗎？改了之後不再寄紙本帳單，每期帳單會寄到您的 Email 與 App。",
+    # 對外 API 的按鈕種類（action_items）：handoff＝轉真人；links＝導到 App 既有功能頁的代號（App 端對應；空的由 App 依按鈕 id 對應）
+    {"id": "actions", "handoff": ["轉接專員", "轉接客服"], "links": {"前往掛失": "card.lost", "查看活動入口": "campaign.register", "看兌換商品": "points.redeem", "前往投資理財": "wealth.home"},
+     "items": {"幫我改成電子帳單": {"tool": "set_ebill", "confirm": "要幫您把{card}的帳單改成電子帳單嗎？改了之後不再寄紙本帳單，每期帳單會寄到您的 Email 與 App。",
                                                      "done": "好了，{card}的帳單已經改成電子帳單，下一期開始生效。", "undo": "之後想改回紙本，可以在 App「帳單設定」隨時調整。"},
                                 "先暫停這張卡": {"tool": "freeze_card", "confirm": "要幫您先暫停{card}的交易嗎？暫停後這張卡刷不過（含網路與感應支付），已設定的自動扣款也可能扣不到；已經發生的交易不受影響，有疑問的交易仍由專員協助處理。之後確認沒問題，可以再恢復。",
                                              "done": "已暫停{card}的交易，現在這張卡刷不過了。接著請按「轉接專員」，由專員協助處理有疑問的交易或掛失補發。", "undo": "要恢復時跟我說「恢復這張卡」，或請專員協助。"},
@@ -836,6 +838,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r70", "customer": "C002", "turns": ["我這張卡出國刷回饋多少", "那國內呢"], "expect_skills": ["domestic"], "expect_contains": ["國內消費"], "expect_not": ["幣倍卡", "沒有把握"], "source": "只換地點的追問沿用上一句的問題，不回沒有的卡（審查 U6）"},
     {"id": "r71", "customer": "C002", "turns": ["這個月回饋多少"], "expect_skills": ["reward"], "expect_not": ["已達上限 NT$0"], "source": "沒有加碼活動時不講「已達上限 NT$0」（審查 U6）"},
     {"id": "r72", "customer": "C001", "turns": ["去日本刷哪張", "那國內呢"], "expect_skills": ["domestic"], "expect_contains": ["國內消費"], "source": "刷哪張的追問換成國內（審查 U6）"},
+    {"id": "r73", "customer": "C001", "turns": ["我要停卡", "為什麼要問這個"], "expect_not": ["不在我能協助的範圍"], "source": "反例：對話中的追問不是範圍外（獨立審查）"},
+    {"id": "r74", "customer": "C003", "turns": ["我要停卡", "是哪一張"], "expect_skills": ["lost"], "expect_contains": ["DAWHO"], "expect_not": ["國內回饋"], "source": "單卡客戶剛談停卡問「是哪一張」講他的卡（獨立審查）"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},
     {"id": "r05", "customer": "C002", "turns": ["調高額度到10萬"], "expect_skills": ["limit"], "expect_contains": ["NT$100,000", "審核"], "expect_not": ["還差"], "source": "目標額度不是消費金額"},

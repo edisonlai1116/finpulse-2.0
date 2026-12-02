@@ -199,7 +199,7 @@ NEW_Q = ("怎麼", "如何", "多少", "什麼", "為什麼", "嗎", "？", "?",
 FOLLOW_ASK = re.compile(r"^(那|那麼|如果是|換成|改成)|呢[？?！!。]?$")
 CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE")  # 可以只換地點或通路再問一次的意圖
 
-FOLLOW_START = ("那", "這", "還", "它", "可以", "可不可以", "能不能", "要", "怎麼", "如何", "幾", "什麼時候", "多久", "如果", "所以", "然後", "也", "有沒有", "會不會")
+FOLLOW_START = ("為什麼", "為何", "是", "都不是", "不是", "哪", "那", "這", "還", "它", "可以", "可不可以", "能不能", "要", "怎麼", "如何", "幾", "什麼時候", "多久", "如果", "所以", "然後", "也", "有沒有", "會不會")
 
 
 def out_of_scope(cfg, U, text, follow=False):
@@ -254,6 +254,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     session_id = session_id or uuid.uuid4().hex[:12]
     session.setdefault("shown", [])
     prior_turns = session.get("n", 0)
+    awaiting = bool(session.get("await"))  # 上一句正在等客戶回答（例如是哪一張卡）：這一句不會是範圍外
     session["n"] = prior_turns + 1  # 這段對話第幾句（範圍外判斷要知道是不是接著前面問）
     session["shown"] += [o for o in seen_offers if o and o not in session["shown"]]  # 客戶是點主動提醒進來的：同一件事不要在回覆後又推一次
 
@@ -357,6 +358,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             if U["card"] is None and not U["ids"] and not U["unknown"] and len(q_text) <= 10 and not asks_new(q_text):
                 U["card"] = "?"  # 短短一句沒認出是哪張（「我不知道」「一張而已」）：回到同一個情境再問一次，不要跑去知識庫
                 # 但像「怎麼升等大戶Plus」這種新的問題（審查 U5）就放掉，交給一般路由
+        if "LOST" not in U["ids"] and session.get("card_ctx") and re.match(r"^(是|要停|停)?哪一?張", q_text.strip()) and session.get("last_skill") == "lost":
+            U["ids"] = [i for i in U["ids"] if i != "BEST_CARD"] + ["LOST"]  # 剛談停卡，接著問「是哪一張」：講他的卡，不是比較刷哪張（獨立審查）
         if "LOST" not in U["ids"] and any(v in q_text for v in CARD_VERBS) and "額度" not in q_text and (tools.named_cards(cfg, bank, cid, q_text) or ((session.get("card_ctx") or "卡" in q_text) and not U["ids"])):
             U["ids"] = U["ids"] + ["LOST"]  # 「恢復幣倍卡」「鎖住 DAWHO 卡」：動作＋點名自己的卡，就是卡片管理
         plan = route(cfg, U, channel, session, q_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)], vec=ctx.vec)
@@ -418,7 +421,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             ctx.kb_miss = None
             out["actions"] = [a for a in out["actions"] if a != "轉接客服"]
             out["guards"].append("只收到已遮蔽的個資、沒有說要做什麼 → 提醒不需要提供個資，請客戶說明要查什麼")
-        elif kb_gap is not None and skills_run == ["kb"] and out_of_scope(cfg, U, safe_text, follow=prior_turns > 0):
+        elif kb_gap is not None and skills_run == ["kb"] and not awaiting and out_of_scope(cfg, U, safe_text, follow=prior_turns > 0):
             # 範圍外（天氣、訂票…）：說明服務範圍並給例子；這是正確處理，不算答不出來、不進知識缺口（審查 U8）
             out_scope = True
             hs = cfg["settings"]["host"]
@@ -673,6 +676,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 out["guards"].append(f"{nm}暫停中 → 加註提醒")
     # 這一則的文字是誰寫的：模型真的寫了（規劃的回答被採用，或潤飾至少採用一段）才算「AI 產生」；否則是依核准規則與資料組出來的（審查 R13）
     made_by = "model" if ((planned and planned.get("answer")) or (called and not (live or {}).get("planned") and (live or {}).get("accepted", 0) > 0)) else "rules"
+    if not typed_consent:  # 對外 API（App）不收打字同意：回覆不要叫客戶「直接回我『好』」，只請他按按鈕（獨立審查）
+        for b_ in out["blocks"]:
+            if "回我「好」" in b_.get("text", ""):
+                b_["text"] = re.sub(r"[，,]?\s*或(?:是)?直接回我「好」", "", b_["text"])
     reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight,
              "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses)), "made_by": made_by, "quiet": bool(session.get("quiet"))}
     cat = (cfg["settings"].get("actions") or {}).get("items", {})
@@ -681,6 +688,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         reply["action_card"] = ctx.action_card  # 代辦時照這張卡辦（確認文字與執行都讀這裡，不再自己猜）
     if yes and typed_consent:
         reply["open_act"] = yes["action"]  # 畫面直接打開確認卡（客戶仍要按「同意」）
+    if skills_run:
+        session["last_skill"] = skills_run[0]
+    else:
+        session.pop("last_skill", None)
     if not blocked and skills_run and skills_run != ["kb"]:
         keep_int = [i for i in U["ids"] if i in CARRY_INTENTS] or (["REWARD_RATE"] if {"overseas", "domestic"} & set(skills_run) else [])
         if keep_int:
