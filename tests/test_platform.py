@@ -103,6 +103,20 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(errs2, [])
         self.assertEqual(self.s.q("SELECT count FROM unmatched WHERE term='同時詞'")[0]["count"], 300)
 
+    def test_out_of_scope_is_not_a_knowledge_gap(self):
+        # 審查 U8：天氣、訂票不記成知識缺口（另計範圍外），銀行相關但答不出來的仍記
+        r = runtime.turn(self.s, "C002", "今天天氣如何", log=True, session={})
+        self.assertTrue(r["meta"]["ok"] and r["meta"]["out_of_scope"])
+        self.assertIn("不在我能協助的範圍", runtime.reply_text(r))
+        runtime.turn(self.s, "C002", "房貸利率現在多少", log=True, session={})
+        self.assertEqual([g["question"] for g in self.s.q("SELECT question FROM kb_gaps")], ["房貸利率現在多少"])
+        self.assertEqual(len(self.s.q("SELECT 1 FROM events WHERE type='out_of_scope'")), 1)
+        # 設定可改：拿掉範圍詞就回到原本的行為（記成缺口）
+        host = dict(self.s.snapshot()["settings"]["host"], scope_words=[])
+        self.s.put("settings", "host", host, "測試")
+        runtime.turn(self.s, "C002", "明天會下雨嗎", log=True, session={})
+        self.assertIn("明天會下雨嗎", [g["question"] for g in self.s.q("SELECT question FROM kb_gaps")])
+
     def test_tokyo_then_budget(self):
         sess = {}
         r = say(self.s, "C001", "下週去東京，刷哪張卡最划算？額度夠嗎？", session=sess)

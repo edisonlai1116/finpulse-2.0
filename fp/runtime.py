@@ -35,7 +35,7 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     # 情境可以要求「問題裡還要有這些字之一」（need_words）或「有這些字就不是」（unless_words）：
     # 例如投資婉拒只在「推薦／要買／建議」這類請教時才攔，「刷卡買基金算不算一般消費」是信用卡問題，不攔
     word_ok = lambda s: (not s.get("need_words") or any(w.lower() in low for w in s["need_words"])) and not any(w.lower() in low for w in s.get("unless_words", [])) \
-        and (not s.get("need_named") or names_card())
+        and (not s.get("need_named") or names_card()) and not (set(s.get("unless_kinds") or []) & set(U["kinds"]))  # unless_kinds：問題提到這類資訊（例如地區）就交給別的情境
     _nc = []
 
     def names_card():
@@ -193,6 +193,34 @@ def _act_done(bank, cid, pend):
 PENDING_MAX_S = 1800  # 打字同意只承接這麼久以內提出的代辦（與代辦的「對話太久要重問」一致）
 
 
+NEW_Q = ("怎麼", "如何", "多少", "什麼", "為什麼", "嗎", "？", "?", "幾", "哪裡", "能不能", "可不可以", "有沒有", "請問", "要去", "升等", "申請", "辦理")
+
+
+FOLLOW_ASK = re.compile(r"^(那|那麼|如果是|換成|改成)|呢[？?！!。]?$")
+CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE")  # 可以只換地點或通路再問一次的意圖
+
+FOLLOW_START = ("那", "這", "還", "它", "可以", "可不可以", "能不能", "要", "怎麼", "如何", "幾", "什麼時候", "多久", "如果", "所以", "然後", "也", "有沒有", "會不會")
+
+
+def out_of_scope(cfg, U, text, follow=False):
+    """沒有對到任何概念、沒有金額，也沒有任何銀行相關的字（settings/host.scope_words）。
+    對話進行中、這句像是接著上一句問（「那要怎麼預約」「可以帶朋友嗎」）就不算範圍外——那是承接不到，應該記成缺口。"""
+    if follow and guards.norm(text).lstrip().startswith(FOLLOW_START):
+        return False
+    host = cfg["settings"].get("host") or {}
+    weak = set(host.get("scope_weak_concepts") or [])  # 「推薦」這類單獨出現不代表在問銀行的事（「推薦一部電影」）
+    if [i for i in U["ids"] if i not in weak] or U.get("amount"):
+        return False
+    words = host.get("scope_words") or []
+    t = guards.norm(text).lower()
+    return bool(words) and not any(str(w).lower() in t for w in words)
+
+
+def asks_new(text):
+    """「是哪一張？」之後，這一句像是在問新的事，而不是回答是哪張。"""
+    return any(w in text for w in NEW_Q)
+
+
 def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True,
          typed_consent=True, traceparent=None):
     """一個對話回合。traceparent：呼叫端（App）帶來的 W3C 追蹤標頭，合法就讓這一則接在對方的追蹤底下。"""
@@ -225,13 +253,15 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 session_id = None
     session_id = session_id or uuid.uuid4().hex[:12]
     session.setdefault("shown", [])
+    prior_turns = session.get("n", 0)
+    session["n"] = prior_turns + 1  # 這段對話第幾句（範圍外判斷要知道是不是接著前面問）
     session["shown"] += [o for o in seen_offers if o and o not in session["shown"]]  # 客戶是點主動提醒進來的：同一件事不要在回覆後又推一次
 
     out = {"blocks": [], "actions": [], "calcs": [], "guards": []}
     g = guards.flags(cfg)
     trace = {"understand": {}, "route": {}, "accesses": [], "calcs": [], "reco": {"picked": None, "excluded": []}, "guards": [], "usage": {}}
     proactive, insight, handoff, blocked = None, None, False, False
-    pii_only = False
+    pii_only = out_scope = False
     skills_run, agents_run, risk = [], [], "低"
 
     # 1 輸入護欄
@@ -271,6 +301,17 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     if not (blk or fr or courtesy or yes):
         q_text, fixed = semantic.correct(cfg, q_text)  # 錯字容錯：「幣陪卡的貴兵室」→「幣倍卡的貴賓室」（只改名詞、只差一個字、候選唯一）
     U = semantic.understand(cfg, q_text)
+    # 追問只換了地點或通路（「那國內呢」「那超商呢」）：沿用上一句的意圖（刷哪張／回饋多少），不要被當成消費查詢或範圍外（審查 U6）
+    last_int = session.pop("last_intent", None)
+    if last_int and not carried and not (blk or fr or courtesy or yes) and not session.get("await") and len(q_text) <= 12 \
+            and not any(h["kind"] == "意圖" for h in U["hits"]) and {"地區", "消費類別"} & set(U["kinds"]) and FOLLOW_ASK.search(q_text.strip()):
+        gl = cfg.get("glossary", {})
+        for i in last_int:
+            if i in gl and i not in U["ids"]:
+                U["hits"].append({"id": i, "name": gl[i]["name"], "kind": "意圖", "said": "（沿用上一句）", "value": gl[i].get("value")})
+                U["ids"].append(i)
+                U["kinds"].append("意圖")
+        carried = "沿用上一句的問題：" + "、".join(gl[i]["name"] for i in last_int if i in gl)
     ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
     span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"], carried=carried, fixed=len(fixed))
     trace["understand"] = {"hits": U["hits"], "amount": U["amount"], "travel_date": ctx.travel_date, "carried": carried, "asked_as": q_text if carried or fixed else "",
@@ -313,8 +354,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         aw = session.get("await")
         if aw and aw.get("slot") == "card":  # 上一題問「是哪一張？」：這一句點名的卡（或「兩張都」）就是答案
             U["card"] = tools.named_or_all(cfg, bank, cid, q_text)
-            if U["card"] is None and not U["ids"] and len(q_text) <= 10:
+            if U["card"] is None and not U["ids"] and not U["unknown"] and len(q_text) <= 10 and not asks_new(q_text):
                 U["card"] = "?"  # 短短一句沒認出是哪張（「我不知道」「一張而已」）：回到同一個情境再問一次，不要跑去知識庫
+                # 但像「怎麼升等大戶Plus」這種新的問題（審查 U5）就放掉，交給一般路由
         if "LOST" not in U["ids"] and any(v in q_text for v in CARD_VERBS) and "額度" not in q_text and (tools.named_cards(cfg, bank, cid, q_text) or ((session.get("card_ctx") or "卡" in q_text) and not U["ids"])):
             U["ids"] = U["ids"] + ["LOST"]  # 「恢復幣倍卡」「鎖住 DAWHO 卡」：動作＋點名自己的卡，就是卡片管理
         plan = route(cfg, U, channel, session, q_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)], vec=ctx.vec)
@@ -376,6 +418,15 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             ctx.kb_miss = None
             out["actions"] = [a for a in out["actions"] if a != "轉接客服"]
             out["guards"].append("只收到已遮蔽的個資、沒有說要做什麼 → 提醒不需要提供個資，請客戶說明要查什麼")
+        elif kb_gap is not None and skills_run == ["kb"] and out_of_scope(cfg, U, safe_text, follow=prior_turns > 0):
+            # 範圍外（天氣、訂票…）：說明服務範圍並給例子；這是正確處理，不算答不出來、不進知識缺口（審查 U8）
+            out_scope = True
+            hs = cfg["settings"]["host"]
+            out["blocks"] = [{"kind": "p", "text": hs.get("out_of_scope_reply") or hs["fallback_reply"], "agent": "Host", "skill": ""}]
+            unknown, kb_gap = [], None
+            ctx.kb_miss = None
+            out["actions"] = [a for a in out["actions"] if a != "轉接客服"]
+            out["guards"].append("問題不在服務範圍（沒有對到任何信用卡或銀行相關的詞）→ 說明可以問什麼，不記成知識缺口")
 
         # 5 個人化
         ts = time.perf_counter()
@@ -564,7 +615,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     else:
         span("reply.compose", "rule", ts, model_used=False)
 
-    if customer.get("tone") == "親切" and plan["plan"] and not plan["resumed"] and channel == "cust":
+    if customer.get("tone") == "親切" and plan["plan"] and not plan["resumed"] and channel == "cust" and prior_turns == 0:  # 只在第一句問候（審查 V1）
         out["blocks"].insert(0, {"kind": "greet", "text": f"{customer['name']}您好，", "agent": "", "skill": ""})
 
     actions = [a for a in out["actions"] if not proactive or a != proactive["cta"]]
@@ -590,7 +641,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         if kb.get("via") == "graph":  # 由關聯圖回答：記下走過的關係與用到的事實
             trace["retrieval"].update(path=kb.get("path", ""), facts=[p_["text"] for p_ in kb["passages"]])
     kb_gap = locals().get("kb_gap")
-    ok = (bool(skills_run) or bool(courtesy) or pii_only) and not unknown and not blocked and not bad and kb_gap is None
+    ok = (bool(skills_run) or bool(courtesy) or pii_only or out_scope) and not unknown and not blocked and not bad and kb_gap is None
     trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for s in ([s for _, s in plan["plan"]] or [cfg["skills"][k] for k in skills_run if k in cfg["skills"]])],
                         "confirm": plan.get("confirm", ""),
                         "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", ""), "courtesy": bool(courtesy), "human": bool(human)},
@@ -630,6 +681,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         reply["action_card"] = ctx.action_card  # 代辦時照這張卡辦（確認文字與執行都讀這裡，不再自己猜）
     if yes and typed_consent:
         reply["open_act"] = yes["action"]  # 畫面直接打開確認卡（客戶仍要按「同意」）
+    if not blocked and skills_run and skills_run != ["kb"]:
+        keep_int = [i for i in U["ids"] if i in CARRY_INTENTS] or (["REWARD_RATE"] if {"overseas", "domestic"} & set(skills_run) else [])
+        if keep_int:
+            session["last_intent"] = keep_int
     offer = next((a for a in actions if a in cat), None)
     if offer and (not yes or not typed_consent) and not blocked:  # 記住這一則提出的代辦：下一句回「好」就帶出確認（App 則再提醒按按鈕）
         owner_of = next(((a, s) for a, s in plan["plan"] if any(offer in str(i.get("action", "")) for i in s.get("reply", []))), None)
@@ -667,6 +722,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 ab_rollout.log(store, cfg, cid, "offers", proactive["offer_id"], "shown", conv_id, simulated)
         if arms:  # 看過試用中那則內容的客戶，這則對話算進比較（服務有沒有變差）
             ab_rollout.tag_conv(store, cfg, cid, conv_id)
+        if out_scope and not simulated:  # 範圍外另計（不進知識缺口）：看得出客戶常問哪些不在服務範圍的事
+            store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "out_of_scope", json.dumps({"q": safe_text[:80]}, ensure_ascii=False)))
         if kb_gap is not None and not simulated:
             near = f"《{kb_gap['title']}》〈{kb_gap['heading']}〉" if kb_gap else ""
             store.bump("INSERT INTO kb_gaps VALUES(?,?,?,?,?,?,?)", (safe_text, customer["name"], channel, near, 1, now(), "待處理"),
@@ -676,7 +733,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                        "UPDATE unmatched SET count=count+1, at=? WHERE term=?", (now(), w))
     return {"conv_id": conv_id, "session_id": session_id, "reply": reply, "trace": trace, "spans": spans,
             "traceparent": otel.traceparent(otel.current().ctx) if conv_id and otel.current() and otel.current().ctx else None,
-            "meta": {"skills": skills_run, "agents": agents_run, "risk": risk, "ok": ok, "handoff": handoff, "unknown": unknown, "made_by": made_by,
+            "meta": {"out_of_scope": out_scope, "skills": skills_run, "agents": agents_run, "risk": risk, "ok": ok, "handoff": handoff, "unknown": unknown, "made_by": made_by,
                      "tokens": usage["tokens"], "latency_ms": usage["latency_ms"], "cost": usage["cost"]}}
 
 

@@ -325,6 +325,18 @@ STOP_WORDS = ("掉", "遺失", "不見", "被偷", "盜刷", "不是我刷", "�
 DISPUTE_WORDS = ("盜刷", "不是我刷", "沒有刷", "沒刷", "重複扣款", "這筆", "偷刷", "盜用", "冒用", "被別人刷", "被人刷", "不明交易", "不認得的交易")
 
 
+VAGUE_STOP = ("停卡", "停掉", "停用", "把卡停", "卡停了", "停了")
+LOSS_WORDS = ("掉", "遺失", "不見", "被偷", "偷了", "掛失", "盜刷", "盜用", "冒用", "不是我刷", "沒有刷", "沒刷", "被刷", "被人刷", "被別人刷",
+              "暫停", "鎖卡", "鎖住", "凍結", "找不到", "怕被", "擔心被")
+
+
+def vague_stop(text):
+    """只說「停卡／把卡停掉」，沒說是不見了還是不想用了（審查 U5）：要先問清楚，不直接當成遺失。"""
+    t = guards.norm(text)
+    rest = t.replace("停掉", "")  # 「停掉」的「掉」不是「掉了」
+    return any(w in t for w in VAGUE_STOP) and not any(w in rest for w in LOSS_WORDS)
+
+
 def wants_restore(text):
     """客戶是不是要「恢復」卡片。止血優先：句子裡同時有遺失、盜刷、暫停的意思，或「不要恢復／還沒找到」這類否定，都不算。"""
     t = guards.norm(text)
@@ -435,7 +447,8 @@ def card_status(ctx):
         frozen, label = (bool(frozen_ids), card_label(ctx.cfg, frozen_ids or held)) if restore else (set(held) <= set(frozen_ids), card_label(ctx.cfg, held))
     else:
         frozen, label = bool(card) and card in frozen_ids, nm(card) if card else ""
-    return {"card": label, "frozen": frozen, "restore": restore, "ask": not card, "named": bool(named), "all": every,
+    unclear = not restore and vague_stop(ctx.text) and not resumed and not recent  # 前一兩句才講過卡掉了，就不是「不清楚」
+    return {"card": label, "frozen": frozen, "restore": restore, "ask": not card, "named": bool(named), "all": every, "unclear": unclear,
             "cards": "、".join(nm(k) for k in held), "first": nm(held[0]) if held else "", "none_frozen": not frozen_ids,
             "can_act": ctx.cid in (ctx.cfg.get("mock_customers") or {})}
 

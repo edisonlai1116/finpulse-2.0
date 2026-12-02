@@ -154,7 +154,12 @@ def diagnose(cfg, q, customer=None):
         summary = f"這題因人而異：要知道哪些卡有「{topic}」、這位客戶有沒有，只寫知識筆記答不出來。需要補 {len(todo)} 個環節。"
     else:
         summary = f"這題是一般知識：主要補知識庫" + ("，以及每張卡不同的商品欄位" if steps["product"][0] in ("need", "check") else "") + f"。需要補 {len(todo)} 個環節。"
+    from . import runtime  # 延後載入：避免循環引用
+    scope_out = not skills and runtime.out_of_scope(cfg, U, q)
+    if scope_out:  # 審查 U8：範圍外的問題客戶會收到服務範圍說明，不是知識缺口
+        summary = ("這題沒有任何信用卡或銀行相關的詞，系統會當成「不在服務範圍」：回覆說明可以問什麼，不記成知識缺口。"
+                   "如果它其實是業務範圍，請在平台設定的服務範圍詞（settings/host 的 scope_words）加上關鍵字。")
     test = {"expect_skills": [skills[0]["id"]] if skills else ["kb"], "customer": customer or "C001"}
-    return {"question": q, "topic": topic, "kind": kind, "summary": summary, "steps": out, "answerable": answerable(cfg, q, U), "test": test,
+    return {"question": q, "topic": topic, "kind": kind, "summary": summary, "out_of_scope": scope_out, "steps": out, "answerable": answerable(cfg, q, U), "test": test,
             "in_tests": any(q in t.get("turns", []) for t in cfg.get("tests", {}).values()),
             "asks": [s["ask"] for s in todo if s["ask"]], "notes": [{"id": n["id"], "title": n["title"]} for n in notes[:5]]}

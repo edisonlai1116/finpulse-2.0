@@ -1038,6 +1038,7 @@ def kb_get(req):
     today = cfg["settings"]["business"]["today"]
     return {"vectors": vectors.status(STORE), "health": knowledge.health(cfg), "backlinks": back, "links": out_links, "cited": cited, "vault": vault,
             "gaps": STORE.q("SELECT * FROM kb_gaps WHERE status='待處理' ORDER BY count DESC, at DESC LIMIT 50"),
+            "out_of_scope": STORE.q("SELECT COUNT(*) n FROM events WHERE type='out_of_scope'")[0]["n"],
             "types": knowledge.TYPES, "levels": knowledge.LEVELS,
             "stats": {"total": len(notes), "usable": sum(1 for n in notes.values() if knowledge.usable(n, today, "staff")),
                       "official": sum(1 for n in notes.values() if n.get("source_level") == "官網")}}
