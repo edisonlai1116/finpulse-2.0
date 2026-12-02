@@ -83,7 +83,8 @@ def plan_reply(body, mode):
     return msg(ans)
 
 
-def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=False, cannot=()):
+def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=False, cannot=(), delay=0.0):
+    """delay：每次模型呼叫先等幾秒（模擬行內模型的回應時間）。"""
     learn = learn or {}  # 學習建議用：{新詞: 概念代號}；沒列到的詞回 none
     seen = {"calls": 0, "auth": [], "bodies": []}
 
@@ -116,6 +117,9 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
                 seen["embeds"] = seen.get("embeds", 0) + len(body["input"])
                 return self._send(200, {"data": [{"index": i, "embedding": embed(t)} for i, t in enumerate(body["input"])]})
             seen["calls"] += 1
+            if delay:
+                import time
+                time.sleep(delay)
             seen["auth"].append(self.headers.get("Authorization") or self.headers.get("api-key") or "")
             seen["bodies"].append(body)
             if key and key not in seen["auth"][-1]:

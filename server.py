@@ -13,10 +13,12 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import socket
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -32,9 +34,9 @@ VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記
 GATE = auth.Gate()
 ROUTES = []
 BOOT = os.urandom(3).hex()
-QUIET = ("/api/population", "/api/live", "/api/evals/model-job", "/api/llm/preflight")  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+QUIET = ("/api/population", "/api/live", "/api/evals/model-job", "/api/llm/preflight")  # 背景回覆的輪詢（/api/chat/pending/）是發問的延續，算有在操作  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
-FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("GET", "/api/chat/pending/"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
 
 def route(method, pattern):
@@ -677,20 +679,78 @@ def chat(req):
     chan = _channel(req, b.get("channel"))
     _front_customer(req, b["customer"])
     _view_alert(req, b["customer"])  # 用對話查不同客戶也算「查看客戶」
-    res = runtime.turn(STORE, b["customer"], b["text"].strip()[:500], channel=chan, session_id=b.get("session_id"), polish=True, seen_offers=seen,
-                       traceparent=req.headers.get("traceparent"))
-    _otlp_push(res["conv_id"])
+    cid, text, tp = b["customer"], b["text"].strip()[:500], req.headers.get("traceparent")
+    sid = b.get("session_id") if isinstance(b.get("session_id"), str) and b.get("session_id") else None
+    if b.get("progressive") and llm.CONN.resolve():
+        # 先給規則回答、模型答完再補（主線 5）：先用規則模式在設定副本上算一次（不寫紀錄、不動對話狀態，約幾十毫秒）立刻回給畫面；
+        # 真正的一則（接模型、寫紀錄、更新對話狀態）在背景跑，畫面再來拿。高風險、轉真人這類本來就不交給模型的，直接照原本方式回。
+        sid = sid or uuid.uuid4().hex[:12]
+        st = STORE.q("SELECT state, customer_id, channel FROM sessions WHERE id=?", (sid,))
+        sess = json.loads(st[0]["state"]) if st and (st[0]["customer_id"], st[0]["channel"]) == (cid, chan) else ({} if not st else None)
+        if sess is not None:
+            pre = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=False, seen_offers=seen, log=False, session=sess)
+            if pre["meta"]["risk"] != "高" and not pre["meta"]["handoff"] and not pre["reply"].get("open_act"):
+                job = _pending_start(req, lambda: _chat_final(req, cid, text, chan, sid, seen, tp))
+                out = _front_view(req, dict(pre, conv_id=None, traceparent=None))
+                out["reply"] = dict(out["reply"], actions=[], proactive=None, insight=None)  # 按鈕與推薦等真正的那一則回來再顯示（才有對話編號）
+                return dict(out, pending=job, preview=True)
+    res = _chat_final(req, cid, text, chan, sid, seen, tp)
     if res.get("traceparent"):
         req.out_headers.append(("traceparent", res["traceparent"]))
+    return _front_view(req, res)
+
+
+def _chat_final(req, cid, text, chan, sid, seen, tp):
+    res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=True, seen_offers=seen, traceparent=tp)
+    _otlp_push(res["conv_id"])
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
     rollout.maybe_guard(STORE)  # 灰度中的新版讓服務明顯變差 → 自動退回
+    return res
+
+
+def _front_view(req, res):
     if req.user.get("front_only"):  # 試用同仁只拿回覆，不給執行軌跡與內部欄位（tokens、成本、規則代號）
         res = {k: v for k, v in res.items() if k not in ("trace", "spans", "meta", "traceparent")}
         if isinstance(res.get("reply"), dict) and res["reply"].get("proactive"):
             pro = res["reply"]["proactive"]
             res["reply"] = dict(res["reply"], proactive={k: pro[k] for k in ("text", "cta", "offer", "offer_id") if k in pro}, insight=None)
     return res
+
+
+# 背景補上的模型回覆：只給發問的那位使用者拿，5 分鐘後丟掉；最多同時記 500 則
+PENDING, _PENDING_LOCK = {}, threading.Lock()
+
+
+def _pending_start(req, fn):
+    job = secrets.token_urlsafe(12)
+    owner = (req.user.get("id"),)
+    with _PENDING_LOCK:
+        cut = time.time() - 300
+        for k in [k for k, v in PENDING.items() if v["at"] < cut] + list(PENDING)[:max(0, len(PENDING) - 499)]:
+            PENDING.pop(k, None)
+        PENDING[job] = {"at": time.time(), "owner": owner, "status": "running", "result": None}
+
+    def run():
+        try:
+            r = _front_view(req, fn())
+            PENDING[job].update(status="done", result=r)
+        except Exception as e:  # 背景那一則失敗：畫面保留規則回答，並告訴使用者這一則沒記錄成功
+            print("背景回覆失敗：", type(e).__name__, str(e)[:120])
+            PENDING[job].update(status="error", result=None)
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+
+@route("GET", "/api/chat/pending/([A-Za-z0-9_-]{8,40})")
+def chat_pending(req, job):
+    j = PENDING.get(job)
+    if not j or j["owner"][0] != req.user.get("id"):
+        raise Http(404, "找不到這一則（可能已超過 5 分鐘）")
+    if j["status"] == "running":
+        return {"status": "running"}
+    PENDING.pop(job, None)
+    return dict(j["result"] or {}, status=j["status"])
 
 
 @route("GET", "/api/home")

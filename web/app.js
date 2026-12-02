@@ -260,8 +260,22 @@ async function send(t) {
   if (!t || S.busy) return;
   S.busy = true; S.msgs.push({u: t}); renderFront();
   await guard(async () => {
-    const r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined, seen: S.chan === 'cust' && S.home && S.home.top ? [S.home.top.offer_id] : undefined}); S.nudgeCtx = null;
+    const live = S.boot.llm && S.boot.llm.source && S.boot.llm.source !== 'rules';  // 有接模型：先拿規則回答，模型答完再換上（不讓客戶空等）
+    const tSend = Date.now();
+    let r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined, seen: S.chan === 'cust' && S.home && S.home.top ? [S.home.top.offer_id] : undefined, progressive: live || undefined}); S.nudgeCtx = null;
     S.sid = r.session_id; S.msgs.push({a: r}); S.trace = r.trace ? r : null;
+    if (r.pending) {
+      const mi = S.msgs.length - 1, t0 = Date.now(), first = t0 - tSend; renderFront();
+      while (Date.now() - t0 < 90000) {
+        await wait(600);
+        const f = await api('GET', '/api/chat/pending/' + r.pending).catch(() => ({status: 'error'}));
+        if (f.status === 'running') continue;
+        if (f.status === 'done') { f.wait = {first, full: Date.now() - tSend}; S.msgs[mi] = {a: f}; S.trace = f.trace ? f : null; }
+        else { S.msgs[mi] = {a: Object.assign({}, r, {pending: null, failed: true})}; }
+        break;
+      }
+      if (S.msgs[mi].a.pending) S.msgs[mi] = {a: Object.assign({}, r, {pending: null, failed: true})};
+    }
   });
   const last = S.msgs[S.msgs.length - 1], failed = last && last.u === t;
   if (failed) S.msgs.pop();  // 沒送成功（例如送太快被限流）：問題放回輸入框，不留一個沒有回覆的泡泡
@@ -282,13 +296,14 @@ function renderFront() {
     if (m.n) return `<div class="m a pr"><span class="lb">App 主動提醒</span><p>${esc(m.n.text)}</p></div>`;
     if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'ask' ? `<div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出（${Math.round((m.c.ttl_s || 300) / 60)} 分鐘內有效、只能用一次）；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
     const r = m.a, rp = r.reply;
-    let h = `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}
+    if (r.pending) return `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}<div class="src" id="pending_note"><span class="madeby">依核准規則產生</span><span class="mut sm">先給您這個答案，AI 正在整理更完整的說法…</span></div></div>`;
+    let h = `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}${r.failed ? '<div class="mut sm">（AI 整理沒有完成，這是依規則產生的答案；這一則沒有記錄成功，可以再問一次）</div>' : ''}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => `<button class="cta" data-a="${esc(a)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>` : ''}
-      <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
+      <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}${r.wait ? `<span class="mut sm" title="有接模型時先給依規則的答案，AI 整理好再換上，客戶不用空等">先給答案 ${r.wait.first < 1000 ? r.wait.first + ' 毫秒' : (r.wait.first / 1000).toFixed(1) + ' 秒'}・AI 版 ${(r.wait.full / 1000).toFixed(1)} 秒</span>` : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
     if (rp.proactive) h += `<div class="m a pr"><span class="lb">${staff ? '可順帶提醒客戶' : '主動提醒'}</span><p>${esc(rp.proactive.text)}</p><div class="ac"><button class="cta" data-a="${esc(rp.proactive.cta)}" data-o="${esc(rp.proactive.offer)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a,this.dataset.o)">${esc(rp.proactive.cta)}</button></div></div>`;
     if (rp.insight) { const i = rp.insight; h += `<div class="m a"><span class="lb" style="background:var(--navy)">客戶重點（僅行員可見）</span><div class="st">${esc(i.segment)}｜資產約 ${i.aum}｜${i.personas.join('・') || '無行為標籤'}</div>${i.top.map((x, n) => `<p class="sm"><b>${n + 1}. ${esc(x.offer)}</b>　<span class="mut">${esc(x.why)}</span></p>`).join('')}${i.market ? `<div class="st"><b>可聊的市場話題</b>　${esc(i.market.title)}<br><span class="mut sm">${esc(i.market.source)}・僅供參考，不構成投資建議</span></div>` : ''}</div>`; }
     return h;
-  }).join('') + (S.busy ? '<div class="m a mut">處理中…</div>' : '');
+  }).join('') + (S.busy && !((S.msgs[S.msgs.length - 1] || {}).a || {}).pending ? '<div class="m a mut">處理中…</div>' : '');
   $('front').innerHTML = `
   <div class="fl">
     ${chanOk('staff') ? `<div class="seg2"><button class="${staff ? '' : 'on'}" data-fp="${ONK}" data-onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.chan('staff')">行員助理</button></div>` : ''}
