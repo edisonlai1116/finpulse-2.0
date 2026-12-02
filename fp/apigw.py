@@ -514,7 +514,7 @@ def openapi(version, channels):
                     "format": {"type": "string", "description": "messages 內文字的格式，目前固定 markdown（只會出現 **粗體**）"},
                     "messages": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["greeting", "text", "note", "offer"]}, "text": {"type": "string"}}}},
                     "actions": {"type": "array", "items": {"type": "string"}, "description": "建議顯示的按鈕文字"},
-                    "action_items": {"type": "array", "items": {"$ref": "#/components/schemas/ActionItem"}, "description": "和 actions 一一對應，多了按下去要做什麼"}, "sources": {"type": "array", "items": {"type": "string"}},
+                    "action_items": {"type": "array", "items": {"$ref": "#/components/schemas/ActionItem"}, "description": "和 actions 一一對應，多了按下去要做什麼"}, "sources": {"type": "array", "items": {"type": "string"}, "description": "這則回覆用到的資料，客戶看得懂的名稱（例如「您的帳單與交易」），不含系統代號"},
                     "agents": {"type": "array", "items": {"type": "string"}},
                     "speech": {"type": "string", "description": "語音對話用的口語版：去掉粗體、條列與來源，金額、百分比、日期改成好唸的寫法，太長只唸前幾句。App 有語音模式時拿它去唸；畫面仍顯示 messages。只做格式整理，不改核准文案的內容"},
                     "disclosure": {"type": "string", "description": "這個通路的 AI 揭露文字，對話開場請顯示；依平台目前有沒有接模型而定（沒接模型時說明依核准規則自動產生），同一段對話固定"},

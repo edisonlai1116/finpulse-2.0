@@ -27,8 +27,11 @@ async def main():
         async def run(n, expect, then=None, then_expect=None, more=()):
             if await pg.is_visible("#demobar button:has-text('腳本')"):  # 示範列上的「腳本」：手機上抽屜會蓋住上方列
                 await pg.click("#demobar button:has-text('腳本')")
-            else:
+            elif await pg.is_visible("button.tbtn.g"):
                 await pg.click("button.tbtn.g")
+            else:  # 手機 App 全螢幕：示範腳本收在左上角的選單裡
+                await pg.click(".ph .who")
+                await pg.click("#whomenu >> text=示範腳本")
             await pg.click(f"#drawer .dm >> nth={n - 1} >> button")
             await pg.wait_for_function("!S.demoing", timeout=90000)
             bar = await pg.inner_text("#demobar")

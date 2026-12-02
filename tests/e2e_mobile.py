@@ -38,16 +38,40 @@ async def main():
         await pg.goto(BASE)
         await pg.wait_for_selector(".ph")
         await no_sideways("前台")
+        # 審查 V1：手機打開就是 App 本體——後台工具列、客戶清單、執行軌跡收起來，App 佔滿畫面
+        assert not await pg.is_visible(".top") and not await pg.is_visible(".fl") and not await pg.is_visible(".card.tr")
+        ph = await pg.locator(".ph").bounding_box()
+        assert ph["y"] <= 1 and ph["height"] >= 840, ph
+        await shot("app_first")
         await pg.fill("#q", "幣倍卡機場貴賓室可以用幾次")
         await pg.tap(".inp button")
         await pg.wait_for_function("!S.busy")
         await pg.wait_for_timeout(400)
         assert "來源：永豐幣倍卡" in await pg.inner_text("#ms")
         await no_sideways("前台對話後")
+        disc = await pg.inner_text(".aidisc")
+        assert "不是真人" in disc and "隨時可以輸入" not in disc, disc  # 揭露第一次完整顯示，對話開始後收成一行
+        src = await pg.inner_text("#ms .src")
+        assert "T24" not in src and "360" not in src, src  # 對客不露系統名稱
         await shot("front")
-        await pg.tap(".cus .cu >> nth=2")
-        await pg.wait_for_function("document.querySelector('.ph').innerText.includes('王先生')")  # 伺服器忙的時候（例如正在重建客戶索引）會慢一點，等到出現為止
-        await pg.tap("#tabB")
+        await pg.tap(".trb >> nth=0")  # 執行軌跡收進每則回覆的「怎麼產生的」
+        await pg.wait_for_selector("#drawer.on .trd")
+        await shot("front_trace")
+        await pg.tap("#drawer >> text=關閉")
+        await pg.tap(".ph .who")  # 切換客戶收在左上角
+        await pg.wait_for_selector("#whomenu.on")
+        await shot("front_menu")
+        await pg.tap("#whomenu .wc >> nth=2")
+        await pg.wait_for_function("document.querySelector('.ph .who').innerText.includes('王先生') && !document.querySelector('#whomenu.on')")  # 伺服器忙的時候（例如正在重建客戶索引）會慢一點，等到出現為止
+        await pg.tap(".ph .who")
+        await pg.tap("#whomenu >> text=示範工具")  # 回到完整的示範畫面
+        await pg.wait_for_selector(".fl .cus")
+        assert await pg.is_visible(".top") and await pg.is_visible(".card.tr")
+        await no_sideways("前台完整畫面")
+        await pg.tap(".appback")
+        assert not await pg.is_visible(".top")
+        await pg.tap(".ph .who")
+        await pg.tap("#whomenu >> text=管理平台")
         await pg.wait_for_selector(".navsel")
         assert await pg.is_visible(".navsel") and not await pg.is_visible("#nav button >> nth=0")
         for name in PAGES:

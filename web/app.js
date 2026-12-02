@@ -399,7 +399,32 @@ async function send(t) {
 function blocksHtml(blocks) {
   return blocks.map(b => `<p class="${b.kind === 'note' ? 'nt' : b.kind === 'followup' ? 'fq' : ''}">${rich(b.text)}</p>`).join('');
 }
+/* 手機「App 全螢幕」：對話體驗在手機上只留 App 本體，像客戶手上的永豐 App；切換客戶、示範工具、執行軌跡收進左上角的選單（審查 S6、T13、V1）。
+   示範腳本執行時改回完整畫面（要看執行軌跡與模擬事件），按「回到 App 畫面」再切回來。 */
+const appMode = () => innerWidth <= 820 && S.view === 'front' && !S.shell;
+function appClass() { document.body.classList.toggle('appm', appMode()); }
+addEventListener('resize', () => { clearTimeout(appClass.t); appClass.t = setTimeout(appClass, 120); });
+function whoMenu(c) {
+  const fo = frontOnly(), it = (js, t, sub) => `<button class="wi" data-fp="${ONK}" data-onclick="${js}"><b>${t}</b>${sub ? `<span>${sub}</span>` : ''}</button>`;
+  return `<div class="whom" id="whomenu"><div class="wh">切換示範客戶<small>模擬資料</small><button data-fp="${ONK}" data-onclick="$('whomenu').classList.remove('on')" title="關閉">✕</button></div>
+    ${S.boot.customers.map(k => `<button class="wi wc${k.id === S.cust ? ' on' : ''}" data-fp="${ONK}" data-onclick="A.cust('${k.id}')"><b>${esc(k.name)}<small>${k.age} 歲</small></b><span>${[k.segment, ...k.personas].map(esc).join('・')}</span></button>`).join('')}
+    <div class="wsep"></div>
+    ${chanOk('staff') ? it(`A.chan('${S.chan === 'staff' ? 'cust' : 'staff'}')`, S.chan === 'staff' ? '切換到客戶 App' : '切換到行員助理', S.chan === 'staff' ? '客戶看到的畫面' : '客服、理專看到的建議話術與客戶重點') : ''}
+    ${fo ? '' : it('A.shell(true)', '示範工具', '其他客戶編號、模擬事件、執行軌跡、這是什麼')}
+    ${demoMode() && !fo ? it("$('whomenu').classList.remove('on');A.guide()", '示範腳本', '一段一段自動操作給主管看') : ''}
+    ${fo ? '' : it("A.view('back')", '管理平台', 'Agent、知識、治理、監控')}
+    ${demoMode() ? '' : it('A.logout()', '登出', esc(me().name || ''))}
+    <div class="wnote">${c ? esc(c.name) + '・' : ''}${demoMode() ? 'PoC・只使用模擬資料' : 'PoC・模擬資料・' + esc(S.boot.auth.mode_name || '')}</div></div>`;
+}
+function discHtml(staff) {  // 開場揭露完整顯示一次；對話開始後收成一行，點開看全文（審查 V1）
+  const full = discText(staff);
+  if (!S.msgs.some(m => m.a)) return `<div class="aidisc">${esc(full)}</div>`;
+  const rules = (S.boot.llm || {}).source === 'rules' || !S.boot.llm;
+  const short = staff ? '建議話術・對客戶說明前請以系統資料為準' : rules ? '自動服務助理（不是真人）・依核准規則與您的資料回覆' : 'AI 助理（不是真人）・回覆由 AI 產生，僅供參考';
+  return `<details class="aidisc"><summary>${short}<i>說明</i></summary>${esc(full)}</details>`;
+}
 function renderFront() {
+  appClass();
   const lastA_ = [...S.msgs].reverse().find(m => m.a), quiet = !!(lastA_ && lastA_.a.reply.quiet);  // 這段對話處理過盜刷、遺失、客訴、繳款困難：收起推薦（審查 T11）
   const p = S.prof, f = p.features, staff = S.chan === 'staff', top = quiet ? null : S.home.top, unread = (S.inbox || []).filter(n => n.status === '已送出');
   const c = S.boot.customers.find(k => k.id === S.cust) || {id: S.cust, name: p.profile.name, age: p.profile.age, segment: f.segment, personas: f.personas, samples: ['這期卡費多少？', '上個月刷了多少？', '額度還剩多少？可以調高嗎？', '有沒有更適合我的卡？', '下週去東京，刷哪張卡最划算？', '幣倍卡機場貴賓室可以用幾次']};
@@ -412,7 +437,7 @@ function renderFront() {
     if (r.pending) return `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}<div class="src" id="pending_note"><span class="madeby">依核准規則產生</span><span class="mut sm">先給您這個答案，AI 正在整理更完整的說法…</span></div></div>`;
     let h = `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}${r.failed ? '<div class="mut sm">（AI 整理沒有完成，這是依規則產生的答案；這一則沒有記錄成功，可以再問一次）</div>' : ''}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => `<button class="cta" data-a="${esc(a)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>` : ''}
-      <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}${r.wait && !frontOnly() ? `<span class="mut sm" title="有接模型時先給依規則的答案，AI 整理好再換上，客戶不用空等（示範用資訊，客戶畫面不顯示）">先給答案 ${r.wait.first < 1000 ? r.wait.first + ' 毫秒' : (r.wait.first / 1000).toFixed(1) + ' 秒'}・${rp.made_by === 'model' ? 'AI 版' : '確認完成（模型這次沒有改寫）'} ${(r.wait.full / 1000).toFixed(1)} 秒</span>` : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
+      <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}${r.trace && !frontOnly() ? `<button class="trb" title="這一則怎麼產生的（執行軌跡）" data-fp="${ONK}" data-onclick="A.trOpen(${mi})">🔍 怎麼產生的</button>` : ''}${r.wait && !frontOnly() ? `<span class="mut sm" title="有接模型時先給依規則的答案，AI 整理好再換上，客戶不用空等（示範用資訊，客戶畫面不顯示）">先給答案 ${r.wait.first < 1000 ? r.wait.first + ' 毫秒' : (r.wait.first / 1000).toFixed(1) + ' 秒'}・${rp.made_by === 'model' ? 'AI 版' : '確認完成（模型這次沒有改寫）'} ${(r.wait.full / 1000).toFixed(1)} 秒</span>` : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
     if (m.spoken && rp.speech) h += `<div class="spk"><b>🔊 唸給客戶聽的</b>${esc(rp.speech)}</div>`;
     if (rp.proactive) h += `<div class="m a pr"><span class="lb">${staff ? '可順帶提醒客戶' : '主動提醒'}</span><p>${esc(rp.proactive.text)}</p><div class="ac"><button class="cta" data-a="${esc(rp.proactive.cta)}" data-o="${esc(rp.proactive.offer)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a,this.dataset.o)">${esc(rp.proactive.cta)}</button></div></div>`;
     if (rp.insight) { const i = rp.insight; h += `<div class="m a"><span class="lb" style="background:var(--navy)">客戶重點（僅行員可見）</span><div class="st">${esc(i.segment)}｜資產約 ${i.aum}｜${i.personas.join('・') || '無行為標籤'}</div>${i.top.map((x, n) => `<p class="sm"><b>${n + 1}. ${esc(x.offer)}</b>　<span class="mut">${esc(x.why)}</span></p>`).join('')}${i.market ? `<div class="st"><b>可聊的市場話題</b>　${esc(i.market.title)}<br><span class="mut sm">${esc(i.market.source)}・僅供參考，不構成投資建議</span></div>` : ''}</div>`; }
@@ -420,6 +445,7 @@ function renderFront() {
   }).join('') + (S.busy && !((S.msgs[S.msgs.length - 1] || {}).a || {}).pending ? '<div class="m a mut">處理中…</div>' : '');
   $('front').innerHTML = `
   <div class="fl">
+    <button class="b g appback" data-fp="${ONK}" data-onclick="A.shell(false)">📱 回到 App 畫面</button>
     ${chanOk('staff') ? `<div class="seg2"><button class="${staff ? '' : 'on'}" data-fp="${ONK}" data-onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.chan('staff')">行員助理</button></div>` : ''}
     ${introHtml(staff)}
     <div class="h2">選擇示範客戶<small>模擬資料</small></div><div class="cus">${cl}</div>
@@ -439,12 +465,12 @@ function renderFront() {
       ${S.simRes ? `<div class="evres"><div class="sm"><b>${esc(S.simRes.event.name)}</b>${S.simRes.event.merchant ? '・' + esc(S.simRes.event.merchant) : ''}${S.simRes.event.amount ? ' ' + nt(S.simRes.event.amount) : ''}</div>${S.simRes.results.map(r => `<div class="kv2 sm"><span class="tag ${r.status === '已送出' ? 'ok' : r.status === '被擋下' ? 'bad' : ''}">${esc(r.status)}</span><span>${esc(r.name || '')}${r.reason ? `<span class="mut">　${esc(r.reason)}</span>` : ''}</span></div>${r.checks && r.checks.length ? `<div class="evck">${r.checks.map(c => `<span class="${c.ok ? 'ok' : 'x'}">${c.ok ? '✓' : '✕'} ${esc(c.check)}</span>`).join('')}</div>` : ''}`).join('')}</div>` : ''}</div>` : ''}
   </div>
   <div class="ph">
-    <div class="hd">${staff ? '行員助理' : '永豐 App'}<span>示意</span>${staff ? '' : `<button class="bell" title="通知" data-fp="${ONK}" data-onclick="A.nudgeList()">🔔${unread.length ? `<i>${unread.length}</i>` : ''}</button>`}${!staff && (voiceCaps().stt || voiceCaps().tts) ? `<button class="vbtn${S.voiceOn ? ' on' : ''}" title="語音對話：用說的問，回答會唸出來" data-fp="${ONK}" data-onclick="A.voiceMode()">🎙 語音</button>` : ''}</div>
+    <div class="hd">${staff ? '行員助理' : '永豐 App'}<button class="who" title="切換客戶與示範工具" data-fp="${ONK}" data-onclick="$('whomenu').classList.toggle('on')">${esc(c.name)} ▾</button><span>示意</span>${staff ? '' : `<button class="bell" title="通知" data-fp="${ONK}" data-onclick="A.nudgeList()">🔔${unread.length ? `<i>${unread.length}</i>` : ''}</button>`}${!staff && (voiceCaps().stt || voiceCaps().tts) ? `<button class="vbtn${S.voiceOn ? ' on' : ''}" title="語音對話：用說的問，回答會唸出來" data-fp="${ONK}" data-onclick="A.voiceMode()">🎙 語音</button>` : ''}</div>
     ${staff ? '' : voiceBar()}
     ${!staff && unread.length && !S.pushHidden ? `<div class="push" id="push"><div class="pt2"><b>永豐 App</b><span>主動提醒・${esc(unread[0].event.name || '')}</span><button data-fp="${ONK}" data-onclick="S.pushHidden=1;renderFront()" title="關閉">✕</button></div><p>${esc(unread[0].text)}</p><button class="cta" data-fp="${ONK}" data-onclick="A.nudgeOpen(${unread[0].id})">${esc(unread[0].cta || '看看怎麼辦')}</button></div>` : ''}
     ${p.cards.some(k => k.frozen) ? `<div class="frz">🔒 ${p.cards.filter(k => k.frozen).map(k => esc(k.name)).join('、')}已暫停交易，新的刷卡會被拒絕。${staff ? '' : '要恢復時跟我說「恢復這張卡」。'}</div>` : ''}
     ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}<span class="tag m">${esc(top.rule)}</span>${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">${quiet ? '先處理您的問題，這段對話不推薦商品' : `目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}`}</div></div>`}
-    <div class="aidisc">${esc(discText(staff))}</div>
+    ${discHtml(staff)}${whoMenu(c)}
     <div class="ms" id="ms">${msgs || `<div class="empty">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
     <div class="chips">${c.samples.map(q => `<button data-q="${esc(q)}" data-fp="${ONK}" data-onclick="send(this.dataset.q)">${esc(q)}</button>`).join('')}${staff ? '<button data-q="最近日圓走勢怎麼樣？" data-fp="' + ONK + '" data-onclick="send(this.dataset.q)">最近日圓走勢怎麼樣？</button>' : ''}</div>
     <div class="inp"><input id="q" type="text" placeholder="輸入問題，例如：下週去東京刷哪張卡？" data-fp="${ONK}" data-onkeydown="if(event.key==='Enter')send()">${!staff && voiceCaps().stt ? `<button class="mic${VC.listening ? ' rec' : ''}" id="micb" title="用說的問" data-fp="${ONK}" data-onclick="A.mic()">🎤</button>` : ''}<button class="b g" data-fp="${ONK}" data-onclick="send()">送出</button></div>
@@ -743,7 +769,7 @@ function llmChip() { const l = S.boot.llm || {source: 'rules'}, c = $('llmchip')
 async function render() {
   llmChip(); if ($('ver')) $('ver').textContent = 'v' + (S.boot.version || '');
   $('front').classList.toggle('on', S.view === 'front'); $('back').classList.toggle('on', S.view === 'back');
-  $('tabF').classList.toggle('on', S.view === 'front'); $('tabB').classList.toggle('on', S.view === 'back');
+  $('tabF').classList.toggle('on', S.view === 'front'); $('tabB').classList.toggle('on', S.view === 'back'); appClass();
   if (S.view === 'front') { LV.stop(); await loadFront(); renderFront(); } else await renderBack();
 }
 
@@ -1804,6 +1830,8 @@ const A = {
     const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;
     render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S0000001 到 S' + String(S.boot.population).padStart(7, '0') + '）', 'r'); await render(); }); },
   chan(c) { S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
+  shell(on) { S.shell = !!on; appClass(); renderFront(); scrollTo(0, 0); $('front').scrollTop = 0; },
+  trOpen(mi) { const a = (S.msgs[mi] || {}).a; if (!a || !a.trace) return; drawer(closeBtn('這一則怎麼產生的') + `<div class="mut sm" style="margin-bottom:8px">Agent 執行軌跡：用了哪些資料、經過哪些護欄（客戶看不到這一頁）。</div><div class="card tr trd"><div class="tb">${traceHtml(a.trace)}</div></div>${a.conv_id ? `<button class="b l" data-fp="${ONK}" data-onclick="A.convo(${a.conv_id})">完整追蹤 #${a.conv_id}</button>` : ''}`); },
   sel(k, v) { S.sel[k] = v; delete S.draft[k]; if (k === 'api_clients') { S.tab.apiKey = null; S.tab.apiOut = ''; } if (k === 'notes') { delete S.tab.kbimport; S.tab.kbnew = ''; }  // 換一篇或按「新增」就不再帶入上次匯入的草稿
     guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
   tabs(k, v) { S.tab[k] = v; guard(renderBack); },
@@ -2024,7 +2052,7 @@ const A = {
     drawer(closeBtn('示範腳本') + `<div class="mut sm" style="margin-bottom:8px">每一段按「▶ 執行」，平台會自己切換客戶與身分、實際發問、實際操作，畫面下方會說明現在在做什麼。全部是模擬資料，示範完可按最下面的「重置」。</div>` +
       DEMOS.map((s, i) => `<div class="g dm"><b>${i + 1}　${s.t}</b><span>${s.d}</span><button class="b g s" data-fp="${ONK}" data-onclick="A.demo(${i})">▶ 執行</button></div>`).join('') +
       `<button class="b bad" data-fp="${ONK}" data-onclick="A.reset()">重置所有示範資料</button>`); },
-  async demo(i) { if (S.demoing) return toast('上一段還在執行，請稍候', 'w'); S.demoing = true; $('drawer').classList.remove('on'); $('drawer').dataset.k = '';
+  async demo(i) { if (S.demoing) return toast('上一段還在執行，請稍候', 'w'); S.demoing = true; S.shell = true; appClass(); $('drawer').classList.remove('on'); $('drawer').dataset.k = '';  // 示範要看執行軌跡與模擬事件：手機上改回完整畫面
     const s = DEMOS[i]; demoBar(`${i + 1}　${s.t}`, '準備中…');
     try { const next = await s.run(i); demoBar(`${i + 1}　${s.t}`, (next && next.say) || s.done, next && next.btn, next && next.fn, i); }
     catch (e) { demoBar(`${i + 1}　${s.t}`, '這一段沒有跑完：' + e.message, null, null, i, true); }

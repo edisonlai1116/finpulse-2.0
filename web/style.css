@@ -420,3 +420,29 @@ table.kgp tr.hl td{background:var(--goldbg)}
 .m.u .vin{margin-right:4px}
 .spk{margin:-2px 0 8px;padding:6px 10px;border-left:3px solid var(--gold);background:#FFFBF3;font-size:12.5px;color:#5A4630;border-radius:0 6px 6px 0}
 .spk b{display:block;font-size:11.5px;color:#A3621A;margin-bottom:2px}
+
+/* ---- 手機「App 全螢幕」（審查 S6、T13、V1）：只留 App 本體，切換客戶與示範工具收進左上角 ---- */
+.ph{position:relative}
+.ph .hd .who,.appback,.trb{display:none}
+.whom{display:none;position:absolute;left:8px;right:8px;top:46px;z-index:20;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(19,41,75,.28);padding:6px;max-height:calc(100% - 60px);overflow:auto;flex-direction:column;gap:2px}
+.whom.on{display:flex}
+.whom .wh{display:flex;align-items:center;gap:6px;font-weight:900;color:var(--navy);padding:6px 8px 4px}.whom .wh small{font-size:12px;color:var(--mut)}.whom .wh button{margin-left:auto;font-size:15px;color:var(--mut);padding:2px 6px}
+.whom .wi{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:8px 10px;border-radius:8px;gap:1px}
+.whom .wi:hover,.whom .wi.on{background:var(--goldbg)}.whom .wi b{font-size:14.5px;color:var(--navy)}.whom .wi b small{font-size:12px;color:var(--mut);margin-left:6px}.whom .wi span{font-size:12.5px;color:var(--mut);font-weight:700}
+.whom .wsep{height:1px;background:var(--line);margin:4px 6px}.whom .wnote{font-size:11.5px;color:var(--mut);font-weight:700;padding:6px 10px 4px}
+details.aidisc summary{cursor:pointer;list-style:none;display:flex;gap:6px;align-items:center}details.aidisc summary::-webkit-details-marker{display:none}
+details.aidisc summary i{font-style:normal;margin-left:auto;color:var(--navy);text-decoration:underline;flex:none}details.aidisc[open] summary{margin-bottom:3px}
+.trd{max-height:none}
+@media(max-width:820px){
+ body.appm .top,body.appm #front .fl,body.appm #front .tr{display:none}
+ body.appm #front{padding:0;gap:0}
+ body.appm .ph{height:100dvh;min-height:0;border:0;border-radius:0}
+ body.appm .ph .hd{padding:max(11px,env(safe-area-inset-top)) 12px 11px}
+ body.appm .ph .hd .who{display:inline-flex;align-items:center;max-width:34vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-left:4px;border:1px solid rgba(255,255,255,.45);border-radius:14px;padding:2px 10px;font-size:12.5px;font-weight:900;color:#fff}
+ body.appm .ph .hd>span{display:none}
+ body.appm .ph .hd .bell{right:14px}body.appm .ph .hd .vbtn{right:44px}
+ body.appm .bn .t .tag{display:none}
+ body.appm .trb{display:inline;font-size:12px;font-weight:800;color:var(--navy);border:1px solid var(--line);border-radius:10px;padding:1px 8px;background:#fff}
+ body.appm #demobar{bottom:calc(64px + env(safe-area-inset-bottom))}
+ .appback{display:block;width:100%}
+}

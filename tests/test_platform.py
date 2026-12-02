@@ -130,7 +130,11 @@ class EngineTest(unittest.TestCase):
         self.assertIsNone(r["reply"]["proactive"])  # 回答已經講到同一件事（6%、到 12/31），推薦不再重複一次
         self.assertIn("幣倍卡精選通路加碼任務", [e["offer"] for e in r["trace"]["reco"]["excluded"]])
         self.assertIn("查看活動入口", r["reply"]["actions"])  # 但活動入口按鈕還在
-        self.assertIn("活動登錄系統", r["reply"]["sources"])
+        self.assertIn("您的活動登錄", r["reply"]["sources"])  # 對客通路不露系統名稱（審查 V1）；軌跡照舊記系統名稱
+        self.assertFalse([x for x in r["reply"]["sources"] if "T24" in x or "360" in x or "系統" in x], r["reply"]["sources"])
+        self.assertIn("活動登錄系統", [a["source"] for a in r["trace"]["accesses"]])
+        rs = say(self.s, "C001", "這期卡費多少", channel="staff")  # 行員助理照舊顯示系統名稱（行員要知道去哪個系統查）
+        self.assertIn("帳務 T24", rs["reply"]["sources"])
         r2 = say(self.s, "C001", "大概 5 萬", session=sess)
         t2 = runtime.reply_text(r2)
         self.assertIn("還差約 NT$18,000", t2)

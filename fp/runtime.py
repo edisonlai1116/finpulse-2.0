@@ -22,6 +22,22 @@ RISK_ORDER = {"低": 0, "中": 1, "高": 2}
 TRAVEL_CUES = ("去", "出國", "旅", "飛", "出差", "海外", "國外")  # 沒說地點時，有這些字才當成可能在問海外（「下個月去首爾刷哪張」）
 
 
+# 對客通路（通路設定 external＝內容給客戶看）不露系統名稱：「帳務 T24」「客戶 360」改成客戶聽得懂的說法（審查 T14、V1）。
+# 執行軌跡與行員助理照舊顯示系統名稱，稽核與追查要用；通路可用 source_names 覆寫或補充。
+CUST_SOURCE_NAMES = {"帳務 T24": "您的帳單與交易", "發卡系統": "您的持卡資料", "客戶 360": "您的往來資料", "商品資料庫": "本行卡片權益與費率",
+                     "活動資料庫": "本行活動公告", "活動登錄系統": "您的活動登錄", "權益系統": "您的卡片權益", "回饋系統": "您的回饋紀錄",
+                     "點數系統": "您的點數", "知識庫": "本行公告與說明", "關聯圖": "本行卡片權益與費率", "匯率系統（模擬）": "匯率資訊", "水晶球（模擬）": "市場資訊"}
+
+
+def shown_sources(cfg, channel, raw):
+    raw = list(dict.fromkeys(raw))
+    ch = (cfg.get("channels") or {}).get(channel) or {}
+    if not ch.get("external"):
+        return raw
+    names = dict(CUST_SOURCE_NAMES, **(ch.get("source_names") or {}))
+    return list(dict.fromkeys(names.get(s, "本行資料" if re.search(r"T24|360|系統|資料庫|模擬", s) else s) for s in raw))
+
+
 def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     """Host 路由：依問題命中的概念，從已上架 Agent 的情境裡選出要執行的。"""
     agents = [a for a in cfg["agents"].values() if a["status"] == "已上架" and channel in a["channels"]]
@@ -682,7 +698,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 b_["text"] = re.sub(r"[，,]?\s*或(?:是)?直接回我「好」", "", b_["text"])
     speech = voice.spoken(out["blocks"], actions, looked_up=bool(ctx.accesses) and not out_scope, risk=risk) if channel == "cust" else ""  # 語音對話要唸的口語版（畫面照舊）
     reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight, "speech": speech,
-             "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses)), "made_by": made_by, "quiet": bool(session.get("quiet"))}
+             "sources": shown_sources(cfg, channel, [a["source"] for a in ctx.accesses]), "made_by": made_by, "quiet": bool(session.get("quiet"))}
     cat = (cfg["settings"].get("actions") or {}).get("items", {})
     card_acts = [a for a in actions if (cat.get(a) or {}).get("tool") in ("freeze_card", "unfreeze_card")]
     if ctx.action_card and card_acts:
