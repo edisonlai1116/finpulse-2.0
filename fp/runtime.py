@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 
-from . import vectors, expr, guards, knowledge, llm, otel, planner, reco, rollout as ab_rollout, semantic, tools
+from . import vectors, voice, expr, guards, knowledge, llm, otel, planner, reco, rollout as ab_rollout, semantic, tools
 from .connectors import MockBank
 from .store import now
 
@@ -680,7 +680,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         for b_ in out["blocks"]:
             if "回我「好」" in b_.get("text", ""):
                 b_["text"] = re.sub(r"[，,]?\s*或(?:是)?直接回我「好」", "", b_["text"])
-    reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight,
+    speech = voice.spoken(out["blocks"], actions, looked_up=bool(ctx.accesses) and not out_scope, risk=risk) if channel == "cust" else ""  # 語音對話要唸的口語版（畫面照舊）
+    reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight, "speech": speech,
              "sources": list(dict.fromkeys(a["source"] for a in ctx.accesses)), "made_by": made_by, "quiet": bool(session.get("quiet"))}
     cat = (cfg["settings"].get("actions") or {}).get("items", {})
     card_acts = [a for a in actions if (cat.get(a) or {}).get("tool") in ("freeze_card", "unfreeze_card")]

@@ -198,7 +198,10 @@ def _default_state():
             "cloud": {"kind": "openai_compat", "base_url": "", "model": "", "api_version": DEFAULT_AZURE_API_VERSION},
             "local": {"base_url": DEFAULT_LOCAL_URL, "model": DEFAULT_LOCAL_MODEL},
             "free": {"enabled": False, "base_url": DEFAULT_FREE_URL, "model": DEFAULT_FREE_MODEL},
-            "embed": {"model": "", "min": 0.5}}  # 向量模型（選用）：填了才啟用語意檢索；min 是只靠向量命中的最低相似度
+            "embed": {"model": "", "min": 0.5},  # 向量模型（選用）：填了才啟用語意檢索；min 是只靠向量命中的最低相似度
+            # 語音（選用）：stt_model／tts_model 填了就走上面同一個端點的 /audio/transcriptions、/audio/speech（聲音不出行內）；
+            # browser＝允許用瀏覽器內建的語音辨識（會送到 Google／Microsoft），只在雲端示範站預設開啟
+            "voice": {"browser": False, "stt_model": "", "tts_model": "", "tts_voice": ""}}
 
 
 class Provider:
@@ -274,6 +277,52 @@ class Provider:
             raise LLMError(f"連不到向量模型（{self._redact(str(getattr(e, 'reason', e)))}）")
         except (ValueError, KeyError, TypeError):
             raise LLMError("向量模型的回應格式不是預期的 embeddings 格式")
+
+    def _audio(self, path, data, headers, model):
+        if self.kind == "azure_openai":
+            url = f"{self.base_url}/openai/deployments/{model}{path}?api-version={self.api_version or DEFAULT_AZURE_API_VERSION}"
+            h = {"api-key": self.key}
+        else:
+            url = self.base_url + path
+            h = {"Authorization": f"Bearer {self.key}"} if self.key else {}
+        h.update(headers)
+        req = urllib.request.Request(url, data=data, headers=h, method="POST")
+        try:
+            with _open(req, self.timeout) as r:
+                return r.read(), r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and self.kind != "azure_openai" and not self.base_url.endswith("/v1"):
+                _NEEDS_V1.add(self.base_url)
+                self.base_url += "/v1"
+                return self._audio(path, data, headers, model)
+            raise LLMError(f"語音模型回應 HTTP {e.code}：{self._redact(_api_error(e.read().decode('utf-8', 'replace')[:2000], e.code))}")
+        except (urllib.error.URLError, OSError) as e:
+            r = self._redact(str(getattr(e, 'reason', e)))
+            raise LLMError(f"連不到語音模型（{r}）" + ("。" + why(r) if why(r) else ""))
+
+    def transcribe(self, audio, mime, model, language="zh"):
+        """語音轉文字（OpenAI 相容的 /audio/transcriptions，multipart）。回傳文字。"""
+        import uuid as _uuid
+        b = "----fp" + _uuid.uuid4().hex
+        ext = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav"}.get((mime or "").split(";")[0], "webm")
+        parts = []
+        for k, v in (("model", model), ("language", language), ("response_format", "json")):
+            parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="speech.{ext}"\r\nContent-Type: {(mime or "audio/webm").split(";")[0]}\r\n\r\n'.encode() + audio + b"\r\n")
+        parts.append(f"--{b}--\r\n".encode())
+        raw, _ = self._audio("/audio/transcriptions", b"".join(parts), {"Content-Type": f"multipart/form-data; boundary={b}"}, model)
+        try:
+            return str(json.loads(raw.decode("utf-8")).get("text", "")).strip()
+        except (ValueError, AttributeError):
+            raise LLMError("語音模型回應的格式不是預期的 {\"text\": …}")
+
+    def speak(self, text, model, voice=""):
+        """文字轉語音（OpenAI 相容的 /audio/speech）。回傳 (音訊位元組, 類型)。"""
+        body = {"model": model, "input": text, "voice": voice or "alloy", "response_format": "mp3"}
+        raw, ctype = self._audio("/audio/speech", json.dumps(body, ensure_ascii=False).encode("utf-8"), {"Content-Type": "application/json"}, model)
+        if not raw or (ctype or "").startswith("application/json"):
+            raise LLMError("語音模型沒有回傳聲音")
+        return raw, (ctype or "audio/mpeg").split(";")[0]
 
     def models(self):
         """端點提供哪些模型（OpenAI 相容的 GET /models）。LiteLLM 會回傳管理者設定的模型別名。"""
@@ -381,9 +430,16 @@ class Connection:
             self.state["free"]["model"] = env["FP_FREE_LLM_MODEL"]
         if env.get("FP_EMBED_MODEL"):
             self.state["embed"]["model"] = env["FP_EMBED_MODEL"]
+        # 語音：瀏覽器內建語音辨識會把聲音送到公司外面，比照免費線上模型——只有雲端示範站預設開啟
+        self.state["voice"]["browser"] = env.get("FP_VOICE_BROWSER", "1" if hosted else "0") == "1"
+        for k, e in (("stt_model", "FP_STT_MODEL"), ("tts_model", "FP_TTS_MODEL"), ("tts_voice", "FP_TTS_VOICE")):
+            if env.get(e):
+                self.state["voice"][k] = env[e]
         self.dropped_key = False  # 上一次更新是否因為換了網址而清掉已存的金鑰（畫面要提醒重新輸入）
         self.health = None  # 最近一次實際呼叫模型的結果（給 /healthz 與畫面看）
         self._load()
+        if env.get("FP_VOICE_BROWSER") in ("0", "1"):  # 部署時明確指定的，蓋過畫面上存過的設定
+            self.state["voice"]["browser"] = env["FP_VOICE_BROWSER"] == "1"
 
     # ---- 保存
     def _load(self):
@@ -398,7 +454,7 @@ class Connection:
             if k in saved:
                 self.state[k] = saved[k]
         env_url = clean_base(self.state["cloud"]["base_url"]) if self.from_env else ""
-        for part in ("cloud", "local", "free", "embed"):
+        for part in ("cloud", "local", "free", "embed", "voice"):
             self.state[part].update(saved.get(part) or {})
         if self.from_env and clean_base(self.state["cloud"]["base_url"]) != env_url:
             # 畫面上換過網址（當時已清掉金鑰）：重啟後環境變數的金鑰也不能配給換過的網址（獨立審查找到）
@@ -440,6 +496,16 @@ class Connection:
                     st["embed"]["min"] = min(0.95, max(0.1, float(e.get("min", st["embed"]["min"]))))
                 except (TypeError, ValueError):
                     raise ValueError("相似度門檻要是 0.1 到 0.95 之間的數字")
+            if isinstance(body.get("voice"), dict):
+                v = body["voice"]
+                if "browser" in v:
+                    st["voice"]["browser"] = bool(v["browser"])
+                for k in ("stt_model", "tts_model", "tts_voice"):
+                    if k in v:
+                        val = str(v[k] or "").strip()
+                        if len(val) > 80 or not re.match(r"^[\w.:/@\-]*$", val):
+                            raise ValueError("語音模型名稱只能有英數字與 . : / @ - _")
+                        st["voice"][k] = val
             if "enabled" in (body.get("free") or {}):
                 st["free"]["enabled"] = bool(body["free"]["enabled"])
             for part in ("cloud", "local", "free"):
@@ -502,6 +568,13 @@ class Connection:
         self._probe = (time.time(), url, ok, models)
         return ok, models
 
+    def speech(self):
+        """語音用的端點：和「模型」頁的雲端／公司端點同一個（同一把金鑰）。沒設定回 None。"""
+        c = self.state["cloud"]
+        if not c.get("base_url"):
+            return None
+        return Provider("cloud", c["kind"], c["base_url"], c.get("model", ""), self.key, c.get("api_version", ""), self.state["timeout"])
+
     def _cloud(self):
         c = self.state["cloud"]
         if c["base_url"] and c["model"] and self.key:
@@ -558,12 +631,13 @@ class Connection:
         return {"mode": self.state["mode"], "modes": MODES, "kinds": KINDS, "timeout": self.state["timeout"], "mask_name": self.state["mask_name"],
                 "cloud": dict(self.state["cloud"], has_key=bool(self.key), key_hint=("…" + self.key[-4:]) if len(self.key) >= 8 else ("已輸入" if self.key else ""),
                               remember=self.remember, from_env=self.from_env),
-                "local": dict(loc, reachable=ok, models=models, note=note), "free": dict(self.state["free"]), "embed": dict(self.state["embed"]), "health": self.health, "active": active}
+                "local": dict(loc, reachable=ok, models=models, note=note), "free": dict(self.state["free"]), "embed": dict(self.state["embed"]), "voice": dict(self.state["voice"]), "health": self.health, "active": active}
 
     def summary(self):
         s, a = self.state, self.public()["active"]
         return (f"使用順序：{s['mode']}；端點：{s['cloud']['base_url'] or '未設定'}／{s['cloud']['model'] or '—'}／金鑰{'已輸入' if self.key else '未輸入'}"
-                f"{'（記在本機）' if self.remember else ''}；地端：{s['local']['base_url']}／{s['local']['model']}；免費線上模型：{'開' if s['free']['enabled'] else '關'}；目前生效：{a['label']} {a['model']}")
+                f"{'（記在本機）' if self.remember else ''}；地端：{s['local']['base_url']}／{s['local']['model']}；免費線上模型：{'開' if s['free']['enabled'] else '關'}；目前生效：{a['label']} {a['model']}"
+                f"；語音：瀏覽器辨識{'開' if s['voice']['browser'] else '關'}、語音轉文字 {s['voice']['stt_model'] or '—'}、文字轉語音 {s['voice']['tts_model'] or '—'}")
 
 
 CONN = Connection()

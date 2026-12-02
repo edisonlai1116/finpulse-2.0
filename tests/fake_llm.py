@@ -108,7 +108,25 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
             self._send(200, {"data": [{"id": model}]}) if self.path.endswith("/models") else self._send(404, {})
 
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.path.endswith("/audio/transcriptions"):  # 語音轉文字：檢查是 multipart、有模型與聲音檔，回固定的一句話
+                if key and key not in (self.headers.get("Authorization") or ""):
+                    return self._send(401, {"error": {"message": "invalid api key"}})
+                ok = "multipart/form-data" in (self.headers.get("Content-Type") or "") and b'name="model"' in raw and b'name="file"' in raw
+                seen["stt"] = seen.get("stt", 0) + 1
+                return self._send(200, {"text": "我下週要去東京，刷哪張卡比較好"}) if ok else self._send(400, {"error": {"message": "bad form"}})
+            if self.path.endswith("/audio/speech"):  # 文字轉語音：回一小段假的 mp3
+                if key and key not in (self.headers.get("Authorization") or ""):
+                    return self._send(401, {"error": {"message": "invalid api key"}})
+                b = json.loads(raw or b"{}")
+                seen["tts"] = b
+                data = b"ID3\x03\x00fake-mp3-" + b.get("input", "").encode("utf-8")[:30]
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+            body = json.loads(raw or b"{}")
             if strict and not self.path.startswith("/v1/"):  # 像 LiteLLM／OpenAI：少了 /v1 就是 404
                 return self._send(404, {"error": "not found"})
             if self.path.endswith("/embeddings"):  # 向量模型

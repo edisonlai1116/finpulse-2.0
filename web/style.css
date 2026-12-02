@@ -408,3 +408,15 @@ table.kgp tr.hl td{background:var(--goldbg)}
 .frz{flex:none;margin:8px 12px 0;font-size:12.5px;font-weight:800;color:var(--bad);background:var(--badbg);border:1px solid #F3C4BF;border-radius:6px;padding:6px 10px;line-height:1.5}
 
 .akey{padding:3px 0;border-bottom:1px dashed var(--line)}.akey:last-child{border-bottom:0}
+/* 語音對話 */
+.ph .hd .vbtn{position:absolute;right:86px;top:50%;transform:translateY(-50%);border:1px solid rgba(255,255,255,.45);background:transparent;color:#fff;border-radius:14px;padding:2px 10px;font-size:12px;font-weight:900;cursor:pointer}
+.ph .hd .vbtn.on{background:var(--gold);border-color:var(--gold)}
+.vbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;justify-content:space-between;padding:7px 12px;background:#FFF7EA;border-bottom:1px solid var(--line);font-size:12.5px}
+.vbar b{margin-right:6px;color:var(--navy)}.vbar b.rec{color:#C0392B}
+.vbar .vwhere{flex-basis:100%;color:var(--mut);font-size:11.5px}
+.inp .mic{border:1px solid var(--line);background:#fff;border-radius:50%;width:38px;height:38px;flex:none;font-size:17px;cursor:pointer}
+.inp .mic.rec{background:#FDECEA;border-color:#C0392B;animation:vpulse 1s infinite}
+@keyframes vpulse{0%,100%{box-shadow:0 0 0 0 rgba(192,57,43,.35)}50%{box-shadow:0 0 0 7px rgba(192,57,43,0)}}
+.m.u .vin{margin-right:4px}
+.spk{margin:-2px 0 8px;padding:6px 10px;border-left:3px solid var(--gold);background:#FFFBF3;font-size:12.5px;color:#5A4630;border-radius:0 6px 6px 0}
+.spk b{display:block;font-size:11.5px;color:#A3621A;margin-bottom:2px}

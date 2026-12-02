@@ -23,7 +23,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fp import accounts, actions, apigw, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
+from fp import accounts, actions, apigw, voice, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -36,7 +36,7 @@ ROUTES = []
 BOOT = os.urandom(3).hex()
 QUIET = ("/api/population", "/api/live", "/api/evals/model-job", "/api/llm/preflight")  # 背景回覆的輪詢（/api/chat/pending/）是發問的延續，算有在操作  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
-FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("GET", "/api/chat/pending/"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("GET", "/api/chat/pending/"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"), ("POST", "/api/voice/stt"), ("POST", "/api/voice/tts"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
 
 def route(method, pattern):
@@ -134,7 +134,7 @@ def bootstrap(req):
     front = req.user.get("front_only")
     return {"user": req.user, "users": [req.user] if front and req.auth_mode != "demo" else [governance.user_of(STORE, u) for u in cfg["users"]], "policies": [] if front else list(cfg["policies"].values()),
             "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers, "write_actions": list(actions.catalog(cfg)),
-            "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"], "prod": prod_env(),
+            "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"], "prod": prod_env(), "voice": voice.status(llm.CONN, GATE.hosted),
             "auth": {"mode": req.auth_mode, "mode_name": accounts.MODES[req.auth_mode], "pinned": bool(accounts.pinned()), "must_change": req.must_change}}
 
 
@@ -509,7 +509,7 @@ def customer_token(req):
 
 # 只載入本站的程式與樣式、不准被別的網站內嵌。程式不允許內嵌（審查 R10）：畫面按鈕走 app.js 的事件委派，
 # 設定裡就算藏了 <img onerror=…> 也不會執行；唯一例外是登入頁那一段固定程式，以雜湊列入白名單。
-CSP = ("default-src 'self'; script-src 'self' " + auth.LOGIN_SCRIPT_HASH + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+CSP = ("default-src 'self'; script-src 'self' " + auth.LOGIN_SCRIPT_HASH + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; "
        "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 
 
@@ -1346,6 +1346,50 @@ def llm_get(req):
     return dict(llm.CONN.public(probe=bool(req.query.get("probe"))), can_enter_key=req.secret_ok)
 
 
+VOICE_MAX_AUDIO = 3 * 1024 * 1024  # 一句話的錄音上限（約 1–2 分鐘的壓縮音訊）
+
+
+@route("POST", "/api/voice/stt")
+def voice_stt(req):
+    """語音轉文字：畫面錄下的一句話送到「模型」頁設定的同一個端點（例如公司 LiteLLM）轉成文字。錄音不存檔、不進紀錄。"""
+    limit(req, "chat")
+    st = voice.status(llm.CONN, GATE.hosted)
+    if not st["stt"]:
+        raise Http(400, "還沒有設定語音轉文字模型（管理平台 → 模型 → 語音）")
+    import base64
+    import binascii
+    raw = str(req.body.get("audio") or "")
+    if not raw or len(raw) > VOICE_MAX_AUDIO * 4 // 3 + 8:
+        raise Http(400, "錄音是空的或太長，請再說一次")
+    try:
+        audio = base64.b64decode(raw, validate=True)
+    except (ValueError, binascii.Error):
+        raise Http(400, "錄音格式不正確")
+    mime = str(req.body.get("mime") or "audio/webm")[:60]
+    try:
+        text = llm.CONN.speech().transcribe(audio, mime, st["stt_model"])
+    except llm.LLMError as e:
+        raise Http(502, f"語音辨識失敗：{e}")
+    return {"text": text[:500], "engine": st["where"]["server"]}
+
+
+@route("POST", "/api/voice/tts")
+def voice_tts(req):
+    """文字轉語音：用設定的語音模型唸回答（同一個端點）。只唸平台產生的口語版，長度有上限。"""
+    limit(req, "chat")
+    st = voice.status(llm.CONN, GATE.hosted)
+    if not st["tts"]:
+        raise Http(400, "還沒有設定文字轉語音模型")
+    text = str(req.body.get("text") or "").strip()[:400]
+    if not text:
+        raise Http(400, "沒有要唸的內容")
+    try:
+        data, ctype = llm.CONN.speech().speak(text, st["tts_model"], st["tts_voice"])
+    except llm.LLMError as e:
+        raise Http(502, f"語音合成失敗：{e}")
+    return Raw(data, ctype)
+
+
 @route("PUT", "/api/llm")
 def llm_put(req):
     _llm_admin(req)
@@ -1781,7 +1825,7 @@ class Handler(BaseHTTPRequestHandler):
         # 只載入本站的程式與樣式、不准被別的網站內嵌。程式不允許內嵌（審查 R10）：畫面按鈕走 app.js 的事件委派，
         # 設定裡就算藏了 <img onerror=…> 也不會執行；唯一例外是登入頁那一段固定程式，以雜湊列入白名單。
         self.send_header("Content-Security-Policy", CSP)
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")  # 語音對話要用麥克風（只限本站）
         if self.headers.get("X-Forwarded-Proto", "") == "https":
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         for k, v in headers:

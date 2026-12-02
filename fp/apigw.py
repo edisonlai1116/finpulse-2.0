@@ -383,6 +383,7 @@ def public_reply(res, channel, model_on=None, cat=None, ref=None, acfg=None):
            "sources": rp.get("sources", []), "agents": meta.get("agents", []),
            "generated_by": "model" if rp.get("made_by") == "model" else "rules",
            "marketing_paused": bool(rp.get("quiet")),
+           "speech": rp.get("speech", ""),  # 語音對話用：適合唸出來的口語版（App 接自己的語音合成即可）
            # 開場揭露依「這個通路＋目前有沒有接模型」決定，整段對話固定；逐則由誰寫看 generated_by
            "disclosure": (channel.get("disclosure", "") if (model_on if model_on is not None else rp.get("made_by") == "model")
                           else channel.get("disclosure_rules") or channel.get("disclosure", ""))}
@@ -514,7 +515,9 @@ def openapi(version, channels):
                     "messages": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["greeting", "text", "note", "offer"]}, "text": {"type": "string"}}}},
                     "actions": {"type": "array", "items": {"type": "string"}, "description": "建議顯示的按鈕文字"},
                     "action_items": {"type": "array", "items": {"$ref": "#/components/schemas/ActionItem"}, "description": "和 actions 一一對應，多了按下去要做什麼"}, "sources": {"type": "array", "items": {"type": "string"}},
-                    "agents": {"type": "array", "items": {"type": "string"}}, "disclosure": {"type": "string", "description": "這個通路的 AI 揭露文字，對話開場請顯示；依平台目前有沒有接模型而定（沒接模型時說明依核准規則自動產生），同一段對話固定"},
+                    "agents": {"type": "array", "items": {"type": "string"}},
+                    "speech": {"type": "string", "description": "語音對話用的口語版：去掉粗體、條列與來源，金額、百分比、日期改成好唸的寫法，太長只唸前幾句。App 有語音模式時拿它去唸；畫面仍顯示 messages。只做格式整理，不改核准文案的內容"},
+                    "disclosure": {"type": "string", "description": "這個通路的 AI 揭露文字，對話開場請顯示；依平台目前有沒有接模型而定（沒接模型時說明依核准規則自動產生），同一段對話固定"},
                     "marketing_paused": {"type": "boolean", "description": "true＝這段對話處理過盜刷、遺失、客訴或繳款困難等事，之後都不推薦；App 請一併收起首頁的推薦版位"},
                     "generated_by": {"type": "string", "enum": ["model", "rules"], "description": "這一則的文字由誰寫：model＝AI 模型撰寫或潤飾；rules＝依核准規則與系統資料組成（未使用模型）。App 可據此標示"},
                     "recommendation": {"$ref": "#/components/schemas/Recommendation"}, "customer_insight": {"type": "object", "description": "只有行員通路才會出現"}}},
