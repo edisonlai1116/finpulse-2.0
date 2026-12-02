@@ -446,3 +446,15 @@ details.aidisc summary i{font-style:normal;margin-left:auto;color:var(--navy);te
  body.appm #demobar{bottom:calc(64px + env(safe-area-inset-bottom))}
  .appback{display:block;width:100%}
 }
+
+/* ---- 規則模式提示、為什麼推（審查 V2、V4） ---- */
+.dot.n{background:#9FB0C8}
+.g.nomodel{display:flex;flex-direction:column;gap:5px;border-left:4px solid #9FB0C8;background:var(--gray2);padding:9px 11px;margin-bottom:10px;border-radius:6px}.g.nomodel b{color:var(--navy)}.g.nomodel span{font-size:12.5px;color:var(--mut);font-weight:700;line-height:1.55}.g.nomodel button{align-self:flex-start}
+#pfcard.hl{box-shadow:0 0 0 3px var(--goldln);border-radius:6px}
+.rwg{grid-template-columns:1fr 1fr;gap:10px}.rwc{padding:12px;display:flex;flex-direction:column;gap:6px}
+.rwtop{border:1.5px solid var(--gold);background:var(--goldbg);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px}.rwtop b{color:var(--navy)}
+.rwtop.mut{border-style:dashed;border-color:#B8C1CE;background:#fff}
+.rwwhy{font-size:13px;font-weight:800;color:#A3621A}
+.rwh{font-size:12px;font-weight:900;color:var(--mut);margin-top:4px}
+.rwi{display:flex;flex-direction:column;font-size:13px;border-left:3px solid var(--line);padding:2px 0 2px 8px}.rwi b{color:var(--navy)}.rwi span{color:var(--mut);font-weight:700}.rwi.x{border-left-color:var(--bad)}
+.rwd summary{cursor:pointer;font-size:12px;font-weight:800;color:var(--mut);margin-top:4px}.rwd code{font-size:11.5px;word-break:break-all;white-space:normal}

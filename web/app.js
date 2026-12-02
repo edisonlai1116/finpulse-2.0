@@ -566,7 +566,7 @@ function genHtml(u) {
   const tm = `<span class="tag">實測 ${u.latency_ms >= 1000 ? (u.latency_ms / 1000).toFixed(1) + ' 秒' : u.latency_ms + ' 毫秒'}</span>`;
   const tags = u.model_used === false || (u.model_used == null && !u.live) ? `<div class="kv2"><span class="tag m">未使用模型</span>${tm}<span class="tag">0 tokens・NT$0</span>`
     : `<div class="kv2">${tm}<span class="tag">${u.tokens_unreported ? 'tokens 未回報' : u.tokens + ' tokens'}</span><span class="tag">NT$${u.cost.toFixed(2)}</span>`;
-  const L = u.live, est = u.estimate ? `<div class="mut sm">若接上${esc(u.estimate.model)}潤飾，這一則估計約 ${u.estimate.tokens} tokens、NT$${u.estimate.cost.toFixed(2)}（估算，只供容量推算參考）。</div>` : '';
+  const L = u.live, est = u.estimate ? `<div class="mut sm">若接上模型潤飾語氣，這一則估計約 ${u.estimate.tokens} tokens、NT$${u.estimate.cost.toFixed(2)}（依模型清單「${esc(u.estimate.model)}」的單價估算，只供容量推算參考）。</div>` : '';
   if (!L) return tags + `</div><div class="mut">這一則沒有呼叫任何模型，回覆直接使用規則草稿，時間是實際量到的。到管理平台「模型」頁輸入金鑰或啟動地端模型後，會自動改由模型潤飾語氣；事實仍來自工具取得的資料。</div>` + est;
   if (L.planned) return `<div class="kv2"><span class="tag ok">實際呼叫</span><span class="tag p">${esc(L.label)}</span><b class="navy">${esc(L.model)}</b><span class="tag">${(L.ms / 1000).toFixed(1)} 秒</span>${L.tokens ? `<span class="tag">${esc(L.tokens)} tokens</span>` : ''}<span class="tag ok">模型規劃的回答</span></div><div class="mut">回答由模型根據它查到的資料寫成，並通過檢查：數字都在查到的資料裡、提到的卡片與活動都是查到的、無禁用詞、繁體中文。合規說明與核准文案原樣附在後面。</div>`;
   if (L.error) return tags + `<span class="tag bad">模型呼叫失敗</span></div><div class="mut">${esc(L.label)} ${esc(L.model)}：${esc(L.error)}。已自動改用規則草稿，服務不中斷。</div>`;
@@ -765,7 +765,11 @@ async function renderBack() {
   if (seq === renderSeq) { $('main').innerHTML = html; S.page === 'dash' && $('lv') ? LV.mount() : LV.stop(); }
 }
 function llmChip() { const l = S.boot.llm || {source: 'rules'}, c = $('llmchip'); if (!c) return;
-  c.innerHTML = l.source === 'rules' ? '<i class="dot w"></i>模型：未連線' : `<i class="dot"></i>${l.source === 'local' ? '地端' : l.source === 'free' ? '免費' : '金鑰'}：${esc(l.model)}`; }
+  c.innerHTML = l.source === 'rules' ? '<i class="dot n"></i>規則模式' : `<i class="dot"></i>${l.source === 'local' ? '地端' : l.source === 'free' ? '免費' : '金鑰'}：${esc(l.model)}`;
+  c.title = l.source === 'rules' ? '目前沒有接 AI 模型：回覆依核准的規則與資料產生（不是故障）。按這裡填行內模型的網址與金鑰' : '目前使用的模型；按這裡更換或測試連線'; }
+const noModel = () => !S.boot.llm || S.boot.llm.source === 'rules';
+// 沒接模型時，示範哪幾段會不一樣、接上後會變成什麼（審查 V2）
+const MODEL_GAIN = '接上行內模型後：① 回覆語氣更自然（數字與條件仍逐段檢查、不能改）② 複雜問題由模型自己決定查哪些資料、先後順序，執行軌跡寫出每一步的原因 ③ 規則沒有的問法也比較接得住。';
 async function render() {
   llmChip(); if ($('ver')) $('ver').textContent = 'v' + (S.boot.version || '');
   $('front').classList.toggle('on', S.view === 'front'); $('back').classList.toggle('on', S.view === 'back');
@@ -874,8 +878,9 @@ async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.
 async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
 async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); const l = S.msgs[S.msgs.length - 1]; if (l && !l.a && !l.c) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
 const DEMOS = [
-  {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '右邊執行軌跡是第二句「大概 5 萬」：客戶沒重講東京與額度，平台接著上一題比對幣倍卡可用額度、算出還差多少，再建議調額或改刷另一張。往上捲是第一句：它先聽懂「東京＝日本」「划算＝回饋」，查了這位客戶的卡與活動才回答。',
-    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 600); say('看右邊執行軌跡：先聽懂「東京＝日本」「划算＝回饋」，再查林先生的卡、活動與額度'); await wait(2600); await askQ('大概 5 萬'); }},
+  {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '畫面停在第一句的回答：平台先聽懂「東京＝日本」「划算＝回饋」，查了林先生的卡、活動與任務進度——幣倍卡較划算，但要先完成指定任務。往下是第二句「大概 5 萬」：客戶沒重講東京與額度，平台接著上一題比對可用額度、算出還差多少，建議調額或改刷另一張（右邊執行軌跡是這一句）。',
+    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 600); say('看右邊執行軌跡：先聽懂「東京＝日本」「划算＝回饋」，再查林先生的卡、活動與額度'); await wait(2600); await askQ('大概 5 萬');
+      const first = document.querySelector('#ms .m.a'), box = $('ms'); if (first && box) box.scrollTop = Math.max(0, first.offsetTop - box.offsetTop - 8); }},  // 結束時停在主要回答（審查 V4）
   {t: '答得準，答不出來就說不知道', d: '陳小姐問幣倍卡貴賓室（附來源），再問房貸利率（知識庫沒有，不硬答）。', done: '第一題附了來源與查核日；第二題知識庫沒有，平台不給數字，並把問題記成「知識缺口」。在知識庫按「怎麼補」，平台會拆成六個環節，說明要補哪裡、要請業務確認什麼。',
     run: async () => { say('切換到客戶：陳小姐（她沒有幣倍卡）'); await toFront('C002'); await askQ('幣倍卡機場貴賓室可以用幾次', 2200); await askQ('房貸利率現在多少');
       return {btn: '到知識庫看要怎麼補', fn: async () => { await toPage('kb', 'u_pm'); await A.kbDiag('房貸利率現在多少'); }}; }},
@@ -915,15 +920,19 @@ const DEMOS = [
         btn: q && !o.ran.auto ? '採用，回前台再問一次' : '回前台再問一次', fn: async () => { if (q && !o.ran.auto) await api('POST', `/api/learn/${q.id}/accept`, {}); await again(); }}; }},
   {t: '因人而異的推薦', d: '切換陳小姐、王先生，看首頁推薦不同。', done: '兩位客戶的首頁推薦不同：依資產、消費、持卡與行銷同意決定。',
     run: async () => { say('客戶：陳小姐'); await toFront('C002'); await wait(1800); say('客戶：王先生'); await toFront('C003'); await wait(1200);
-      return {btn: '看為什麼推、為什麼不推', fn: () => toPage('reco', 'u_pm')}; }},
+      return {btn: '看為什麼推、為什麼不推', fn: () => A.recoWhy(['C002', 'C003'])}; }},
   {t: '上架新 Agent，不改程式', d: '李分析師把外匯 Agent 改成已上架 → 黃經理核准 → 前台問「可以換日圓嗎」。', done: '外匯 Agent 上架後直接接手換匯問題，沒有改任何程式。',
     run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx'); const ask = async () => { await toFront('C001'); await askQ('可以換日圓嗎'); };
       if (a.status !== '已上架') { say('李分析師：Agent 管理 → 把外匯 Agent 改成「已上架」，送出覆核'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(1000);
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(900); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(900); } }
       else say('外匯 Agent 已經上架，直接到前台問');
       await ask(); }},
-  {t: '接模型', d: '打開模型連線：看目前用哪個模型，可填公司 LiteLLM 的網址與金鑰。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。接上模型後，執行軌跡第 7 步會顯示模型實際改寫了什麼；沒接時標「未使用模型」，用量是 0。',
-    run: async () => { await toFront('C002'); await askQ('這期卡費多少？', 1200); await A.llmQuick(); }},
+  {t: '接模型', d: '看目前用哪個模型、上場前檢查的結論；沒接模型時說明接上行內模型後會變成什麼。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。接上模型後，執行軌跡第 7 步會顯示模型實際改寫了什麼；沒接時標「未使用模型」，用量是 0。',
+    run: async () => { await toFront('C002'); await askQ('這期卡費多少？', 1200);
+      if (noModel()) { say('目前是規則模式：這一則沒有用到 AI 模型（看回覆下方「依核准規則產生」、執行軌跡第 7 步「未使用模型・0 tokens」）'); await wait(1800); await A.toPreflight('u_data');
+        return {say: '目前沒有接 AI 模型（規則模式）。' + MODEL_GAIN + '行內示範時，在這一頁填公司模型的網址與金鑰，按「上場前檢查」約 1–3 分鐘就知道能不能上場（連線、改寫、模型規劃、題庫兩種模式並列、紅隊抽樣、速度與資料去向）。', btn: '打開模型連線', fn: () => A.llmQuick()}; }
+      await A.toPreflight('u_data'); const pf = S.pfLast && S.pfLast.result;
+      return {say: `目前接的是 ${S.boot.llm.model || '模型'}：回覆下方標「AI 產生」的才是模型寫的，執行軌跡第 7 步看得到它改了什麼。${pf ? '上一次上場前檢查的結論：' + ({ok: '可以上場', warn: '要留意', fail: '先不要上場'}[pf.verdict] || pf.verdict) + '。' : '還沒做過上場前檢查，按這一頁的「上場前檢查」約 1–3 分鐘。'}`, btn: '打開模型連線', fn: () => A.llmQuick()}; }},
   {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡 → 王先生打字回「好」，助理帶出確認內容（按同意才執行）→ 轉真人。再看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄、之後可恢復），再轉真人，這則對話也進入回覆審核清單。這段對話也不再推銷，App 上方的「為您推薦」收起來了。',
     run: async () => { say('切換到客戶：王先生'); await toFront('C003'); const lastA = () => [...S.msgs].reverse().find(m => m.a), agree = async (act) => {
         const l = lastA(); if (!l || !l.a.reply.actions.includes(act)) return false; await A.actAsk(l.a.conv_id, act); await wait(1500);
@@ -975,7 +984,7 @@ const DEMOS = [
       const last = [...S.msgs].reverse().find(m => m.a), P = last && last.a.trace && last.a.trace.planner;
       if (P && P.steps && P.steps.length) document.querySelector('.tr .pls') && document.querySelector('.tr .pls').scrollIntoView({block: 'center'});
       const steps = last ? [...last.a.reply.blocks.map(b => b.text).join(' ').matchAll(/\*\*(出發前|到當地)｜([^*]+)\*\*/g)].map(m => m[2]) : [];
-      return {say: !P ? `目前沒有接模型：這一題由規則模式回答${steps.length ? '，先後步驟（' + steps.join(' → ') + '）是情境事先設定好的' : ''}。接上模型後，同一題改由模型自己決定要查哪些資料、先後順序，執行軌跡會多一步「模型規劃」並寫出每一步的原因。`
+      return {say: !P ? `目前沒有接模型：這一題由規則模式回答${steps.length ? '，先後步驟（' + steps.join(' → ') + '）是情境事先設定好的' : ''}。接上行內模型後，同一題改由模型自己決定要查哪些資料（例如先查任務進度、再查額度、再比較兩張卡）、先後順序，執行軌跡會多一步「模型規劃」並寫出每一步的原因；回答要通過檢查才採用，沒通過就退回規則答案。填好金鑰後到「模型」頁按「上場前檢查」，會實際跑一題給你看。`
         : P.used ? `模型自己查了 ${P.steps.filter(x => x.status === 'ok').length} 項資料（${P.steps.map(x => x.title).join('、')}），回答通過檢查後採用。看右邊執行軌跡的「模型規劃」。`
         : `模型規劃了，但${P.error ? '模型這次無法使用（' + P.error.slice(0, 30) + '）' : '回答沒通過檢查（' + (P.why_not || '') + '）'}，這一則用規則模式回答，服務不中斷。`,
         btn: '看模型規劃的設定', fn: async () => { await toPage('models', 'u_data'); const c = $('plcard'); if (c) c.scrollIntoView({block: 'center'}); }}; }},
@@ -1831,6 +1840,19 @@ const A = {
     render().catch(async e => { S.cust = old; toast('找不到客戶 ' + id + '（模擬母體的編號是 S0000001 到 S' + String(S.boot.population).padStart(7, '0') + '）', 'r'); await render(); }); },
   chan(c) { S.chan = c; S.sid = null; S.msgs = []; S.trace = null; guard(render); },
   shell(on) { S.shell = !!on; appClass(); renderFront(); scrollTo(0, 0); $('front').scrollTop = 0; },
+  // 「為什麼推、為什麼不推」：兩位客戶並排，用白話講這位客戶命中哪些條件、哪些被擋下；規則原文收進「詳細」（審查 T12、V4）
+  async recoWhy(ids) { await guard(async () => { await need('rules');
+    const ps = await Promise.all(ids.map(id => api('GET', '/api/customer/' + id)));
+    const plain = r => String(r || '').replace(/^G\d+\s*/, '').replace(/^規則已停用$/, '規則已停用');
+    const ruleOf = name => (D.rules || []).find(r => r.name === name || r.id === name) || {};
+    const col = p => { const f = p.features, l = (p.reco || {}).list || [], ex = (p.reco || {}).excluded || [], top = l[0];
+      return `<div class="card rwc"><div class="h2">${esc(p.profile.name)}<small>${esc(f.segment)}${f.personas.length ? '・' + f.personas.map(esc).join('・') : ''}${f.consent ? '' : '・未同意行銷'}</small></div>
+        ${top ? `<div class="rwtop"><span class="tag ok">首頁推薦</span><b>${esc(top.offer)}</b><div class="sm">${esc(top.text)}</div><div class="rwwhy">為什麼推給${esc(p.profile.name)}：${esc(top.why || ruleOf(top.rule_id).desc || '')}</div></div>` : `<div class="rwtop mut">目前沒有適合的推薦${f.consent ? '' : '（客戶沒有同意行銷，不主動推薦）'}</div>`}
+        ${l.length > 1 ? `<div class="rwh">也符合，但排在後面</div>${l.slice(1).map(x => `<div class="rwi"><b>${esc(x.offer)}</b><span>${esc(x.why || '')}</span></div>`).join('')}` : ''}
+        ${ex.length ? `<div class="rwh">符合條件、但被護欄擋下</div>${ex.map(x => `<div class="rwi x"><b>${esc(x.offer)}</b><span>${esc(plain(x.reason))}</span></div>`).join('')}` : ''}
+        <details class="rwd"><summary>詳細：規則原文（給維護人員看）</summary>${[...l.map(x => ruleOf(x.rule_id)), ...ex.map(x => ruleOf(x.rule))].filter(r => r.id).map(r => `<div class="sm"><b>${esc(r.id)} ${esc(r.name)}</b>　<code>${esc(r.when)}</code></div>`).join('')}</details></div>`; };
+    drawer(closeBtn('為什麼推、為什麼不推') + `<div class="mut sm" style="margin-bottom:8px">同一套推薦規則，依每位客戶自己的資產、消費、持卡與行銷同意算出來；被護欄擋下的也寫出原因。規則改了這裡就跟著變（「推薦規則」頁，改動要覆核）。</div><div class="grid rwg">${ps.map(col).join('')}</div>
+      <div class="syn" style="margin-top:8px"><button class="b l" data-fp="${ONK}" data-onclick="A.open('reco')">到推薦規則頁</button></div>`); }); },
   trOpen(mi) { const a = (S.msgs[mi] || {}).a; if (!a || !a.trace) return; drawer(closeBtn('這一則怎麼產生的') + `<div class="mut sm" style="margin-bottom:8px">Agent 執行軌跡：用了哪些資料、經過哪些護欄（客戶看不到這一頁）。</div><div class="card tr trd"><div class="tb">${traceHtml(a.trace)}</div></div>${a.conv_id ? `<button class="b l" data-fp="${ONK}" data-onclick="A.convo(${a.conv_id})">完整追蹤 #${a.conv_id}</button>` : ''}`); },
   sel(k, v) { S.sel[k] = v; delete S.draft[k]; if (k === 'api_clients') { S.tab.apiKey = null; S.tab.apiOut = ''; } if (k === 'notes') { delete S.tab.kbimport; S.tab.kbnew = ''; }  // 換一篇或按「新增」就不再帶入上次匯入的草稿
     guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
@@ -1987,6 +2009,9 @@ const A = {
       <div class="note ${r.accepted === r.total ? 'b' : ''}">${r.accepted === r.total ? '連線正常，改寫都通過檢查。' : '連線正常，但有幾段改寫沒通過檢查；實際對話時這些段落會保留規則草稿。採用率太低代表這個模型不適合，可以換一個或調低溫度。'}</div>
       ${r.rows.map(x => `<div class="g"><b>${x.accepted ? '<span class="tag ok">採用</span>' : '<span class="tag bad">不採用</span> ' + esc(x.why)}</b><div class="mut sm">草稿</div><div class="diff">${esc(x.draft)}</div><div class="mut sm">模型改寫</div><div class="diff" style="background:var(--goldbg)">${esc(x.output || '（沒有輸出）')}</div></div>`).join('')}`
       : `<div class="note r">${esc(r.error)}</div><div class="mut sm">${r.model ? esc(r.label + ' ' + r.model) : ''}</div>`)); }); },
+  async toPreflight(uid) { await guard(async () => { $('drawer').classList.remove('on'); $('drawer').dataset.k = ''; if (uid) await asUser(uid);
+    S.page = 'models'; S.view = 'back'; setPath(); await render(); S.pfLast = await api('GET', '/api/llm/preflight').catch(() => ({}));
+    const c = $('pfcard'); if (c) { c.scrollIntoView({block: 'center'}); c.classList.add('hl'); } }); },
   async preflightStop() { await guard(async () => { await api('POST', '/api/llm/preflight/cancel', {}); toast('已要求停止，跑完目前這一步就停', 'w'); }); },
   async preflight(view) { await guard(async () => {
     // 上場前檢查：背景執行（真的模型要 1–3 分鐘），每 1.5 秒問一次進度；關掉視窗也會繼續
@@ -2050,6 +2075,7 @@ const A = {
   /* ===== 示範腳本：每一段按「執行」就自動切換身分與客戶、實際發問、實際操作 ===== */
   guide() { if (!demoMode()) { toast('示範腳本只在示範模式提供', 'w'); return; } const d = $('drawer'); if (d.classList.contains('on') && d.dataset.k === 'guide') { d.classList.remove('on'); d.dataset.k = ''; return; } d.dataset.k = 'guide'; if ($('demobar')) $('demobar').className = '';  // 腳本清單打開時收起下方的示範列，才不會擋到按鈕
     drawer(closeBtn('示範腳本') + `<div class="mut sm" style="margin-bottom:8px">每一段按「▶ 執行」，平台會自己切換客戶與身分、實際發問、實際操作，畫面下方會說明現在在做什麼。全部是模擬資料，示範完可按最下面的「重置」。</div>` +
+      (noModel() ? `<div class="g nomodel"><b>目前是規則模式（沒有接 AI 模型）</b><span>每一段都照常可以示範；第 8、13 段會說明接上模型後的差別。要給主管看 AI 的效果，請先在「模型」頁填行內模型的網址與金鑰，按「上場前檢查」確認可以上場。</span><button class="b l s" data-fp="${ONK}" data-onclick="A.toPreflight()">到上場前檢查</button></div>` : '') +
       DEMOS.map((s, i) => `<div class="g dm"><b>${i + 1}　${s.t}</b><span>${s.d}</span><button class="b g s" data-fp="${ONK}" data-onclick="A.demo(${i})">▶ 執行</button></div>`).join('') +
       `<button class="b bad" data-fp="${ONK}" data-onclick="A.reset()">重置所有示範資料</button>`); },
   async demo(i) { if (S.demoing) return toast('上一段還在執行，請稍候', 'w'); S.demoing = true; S.shell = true; appClass(); $('drawer').classList.remove('on'); $('drawer').dataset.k = '';  // 示範要看執行軌跡與模擬事件：手機上改回完整畫面
