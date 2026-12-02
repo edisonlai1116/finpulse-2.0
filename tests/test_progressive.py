@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fake_llm  # noqa: E402
 import server  # noqa: E402
-from fp import llm, planner  # noqa: E402
+from fp import llm, planner, ratelimit  # noqa: E402
 
 
 class ProgressiveTest(unittest.TestCase):
@@ -35,6 +35,9 @@ class ProgressiveTest(unittest.TestCase):
         llm.CONN = cls.old
         cls.fake.shutdown()
         cls.srv.shutdown()
+
+    def setUp(self):
+        ratelimit.reset()  # 同一個伺服器模組被前面的測試連打過：每題從頭算限流
 
     def call(self, method, path, body=None, user="u_pm"):
         req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
@@ -81,6 +84,47 @@ class ProgressiveTest(unittest.TestCase):
         code, r2 = self.call("POST", "/api/chat", {"customer": "C001", "text": "大概 5 萬", "session_id": r["session_id"], "progressive": True})
         self.assertIn("還差", self.text(r2))                             # 承接上一題（對話狀態由背景那一則存好）
         self.wait(r2["pending"])
+
+    def test_follow_up_sent_before_first_finished_still_connects(self):
+        code, r = self.call("POST", "/api/chat", {"customer": "C003", "text": "下週去東京，刷哪張卡最划算？額度夠嗎？", "progressive": True})
+        code, r2 = self.call("POST", "/api/chat", {"customer": "C003", "text": "大概 5 萬", "session_id": r["session_id"], "progressive": True})  # 第一題還沒存好就送第二題
+        self.wait(r["pending"])
+        code, f2 = self.wait(r2["pending"])
+        self.assertIn("50,000", self.text(f2))                           # 同一段對話排隊：第二題等第一題存好狀態才答
+
+    def test_preview_is_kept_and_failure_still_records(self):
+        code, r = self.call("POST", "/api/chat", {"customer": "C002", "text": "上個月刷了多少？", "progressive": True})
+        code, f = self.wait(r["pending"])
+        tr = json.loads(self.s.q("SELECT spans FROM traces WHERE conv_id=?", (f["conv_id"],))[0]["spans"])
+        self.assertTrue(tr["preview"]["text"])                           # 客戶先看過的規則答案留在軌跡裡
+        n0 = self.n()
+        orig = server._chat_final
+        calls = []
+
+        def boom(*a, **k):
+            calls.append(k.get("polish", True))
+            if k.get("polish", True):
+                raise RuntimeError("模型那一則出錯")
+            return orig(*a, **k)
+        server._chat_final = boom
+        try:
+            code, r = self.call("POST", "/api/chat", {"customer": "C002", "text": "這期卡費多少？", "progressive": True})
+            code, f = self.wait(r["pending"])
+        finally:
+            server._chat_final = orig
+        self.assertEqual((f["status"], f.get("fallback")), ("done", True))
+        self.assertEqual(self.n(), n0 + 1)                               # 背景失敗也補記規則版：不會「看過卻沒紀錄」
+        self.assertEqual(calls, [True, False])
+
+    def test_pending_full_falls_back_to_direct_answer(self):
+        old = server.PENDING_MAX
+        server.PENDING_MAX = 0
+        try:
+            code, r = self.call("POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？", "progressive": True})
+        finally:
+            server.PENDING_MAX = old
+        self.assertFalse(r.get("pending"))
+        self.assertTrue(r["conv_id"])
 
     def test_high_risk_is_answered_directly(self):
         code, r = self.call("POST", "/api/chat", {"customer": "C001", "text": "我的卡被盜刷了", "progressive": True})

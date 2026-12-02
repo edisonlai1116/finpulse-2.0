@@ -265,21 +265,24 @@ async function send(t) {
     let r = await api('POST', '/api/chat', {customer: S.cust, text: t, channel: S.chan, session_id: S.sid, nudge: S.nudgeCtx || undefined, seen: S.chan === 'cust' && S.home && S.home.top ? [S.home.top.offer_id] : undefined, progressive: live || undefined}); S.nudgeCtx = null;
     S.sid = r.session_id; S.msgs.push({a: r}); S.trace = r.trace ? r : null;
     if (r.pending) {
-      const mi = S.msgs.length - 1, t0 = Date.now(), first = t0 - tSend; renderFront();
+      const box = S.msgs[S.msgs.length - 1], cust = S.cust, sid = S.sid, t0 = Date.now(), first = t0 - tSend; renderFront();
+      const put = a => { const i = S.msgs.indexOf(box); if (i < 0 || S.cust !== cust || S.sid !== sid) return;  // 等待中換了客戶或對話：結果丟掉，不寫到別人的對話裡
+        S.msgs[i] = {a}; if (a.trace) S.trace = a; };
+      let got = null;
       while (Date.now() - t0 < 90000) {
         await wait(600);
         const f = await api('GET', '/api/chat/pending/' + r.pending).catch(() => ({status: 'error'}));
         if (f.status === 'running') continue;
-        if (f.status === 'done') { f.wait = {first, full: Date.now() - tSend}; S.msgs[mi] = {a: f}; S.trace = f.trace ? f : null; }
-        else { S.msgs[mi] = {a: Object.assign({}, r, {pending: null, failed: true})}; }
-        break;
+        got = f; break;
       }
-      if (S.msgs[mi].a.pending) S.msgs[mi] = {a: Object.assign({}, r, {pending: null, failed: true})};
+      if (got && got.status === 'done') put(Object.assign(got, {wait: {first, full: Date.now() - tSend}}));
+      else put(Object.assign({}, r, {pending: null, failed: true}));
     }
   });
-  const last = S.msgs[S.msgs.length - 1], failed = last && last.u === t;
+  const last = S.msgs[S.msgs.length - 1], failed = last && last.u === t, typed = $('q') ? $('q').value : '';
   if (failed) S.msgs.pop();  // 沒送成功（例如送太快被限流）：問題放回輸入框，不留一個沒有回覆的泡泡
   S.busy = false; renderFront();
+  if (!failed && typed && $('q')) $('q').value = typed;  // 等 AI 版時先打好的下一題不要被重畫清掉
   if (failed && $('q')) $('q').value = t;
   else if (last && last.a && last.a.reply.open_act) await A.actAsk(last.a.conv_id, last.a.reply.open_act);  // 客戶打字回「好」：直接帶出確認卡，仍要按「同意」才辦
 }
@@ -299,7 +302,7 @@ function renderFront() {
     if (r.pending) return `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}<div class="src" id="pending_note"><span class="madeby">依核准規則產生</span><span class="mut sm">先給您這個答案，AI 正在整理更完整的說法…</span></div></div>`;
     let h = `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}${r.failed ? '<div class="mut sm">（AI 整理沒有完成，這是依規則產生的答案；這一則沒有記錄成功，可以再問一次）</div>' : ''}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => `<button class="cta" data-a="${esc(a)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>` : ''}
-      <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}${r.wait ? `<span class="mut sm" title="有接模型時先給依規則的答案，AI 整理好再換上，客戶不用空等">先給答案 ${r.wait.first < 1000 ? r.wait.first + ' 毫秒' : (r.wait.first / 1000).toFixed(1) + ' 秒'}・AI 版 ${(r.wait.full / 1000).toFixed(1)} 秒</span>` : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
+      <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}${r.wait && !frontOnly() ? `<span class="mut sm" title="有接模型時先給依規則的答案，AI 整理好再換上，客戶不用空等（示範用資訊，客戶畫面不顯示）">先給答案 ${r.wait.first < 1000 ? r.wait.first + ' 毫秒' : (r.wait.first / 1000).toFixed(1) + ' 秒'}・${rp.made_by === 'model' ? 'AI 版' : '確認完成（模型這次沒有改寫）'} ${(r.wait.full / 1000).toFixed(1)} 秒</span>` : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
     if (rp.proactive) h += `<div class="m a pr"><span class="lb">${staff ? '可順帶提醒客戶' : '主動提醒'}</span><p>${esc(rp.proactive.text)}</p><div class="ac"><button class="cta" data-a="${esc(rp.proactive.cta)}" data-o="${esc(rp.proactive.offer)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a,this.dataset.o)">${esc(rp.proactive.cta)}</button></div></div>`;
     if (rp.insight) { const i = rp.insight; h += `<div class="m a"><span class="lb" style="background:var(--navy)">客戶重點（僅行員可見）</span><div class="st">${esc(i.segment)}｜資產約 ${i.aum}｜${i.personas.join('・') || '無行為標籤'}</div>${i.top.map((x, n) => `<p class="sm"><b>${n + 1}. ${esc(x.offer)}</b>　<span class="mut">${esc(x.why)}</span></p>`).join('')}${i.market ? `<div class="st"><b>可聊的市場話題</b>　${esc(i.market.title)}<br><span class="mut sm">${esc(i.market.source)}・僅供參考，不構成投資建議</span></div>` : ''}</div>`; }
     return h;

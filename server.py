@@ -690,18 +690,42 @@ def chat(req):
         if sess is not None:
             pre = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=False, seen_offers=seen, log=False, session=sess)
             if pre["meta"]["risk"] != "高" and not pre["meta"]["handoff"] and not pre["reply"].get("open_act"):
-                job = _pending_start(req, lambda: _chat_final(req, cid, text, chan, sid, seen, tp))
-                out = _front_view(req, dict(pre, conv_id=None, traceparent=None))
-                out["reply"] = dict(out["reply"], actions=[], proactive=None, insight=None)  # 按鈕與推薦等真正的那一則回來再顯示（才有對話編號）
-                return dict(out, pending=job, preview=True)
+                ptxt = runtime.reply_text(pre)
+                job = _pending_start(req, lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt),
+                                     lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt, polish=False))
+                if job:
+                    out = _front_view(req, dict(pre, conv_id=None, traceparent=None))
+                    # 按鈕與推薦等真正的那一則回來再顯示（才有對話編號）；提到「按下方按鈕」的句子先不給，免得找不到按鈕
+                    blocks = [b for b in out["reply"]["blocks"] if not re.search(r"按[^。]{0,8}按鈕|下方按鈕", b.get("text", ""))]
+                    out["reply"] = dict(out["reply"], blocks=blocks or out["reply"]["blocks"], actions=[], proactive=None, insight=None)
+                    return dict(out, pending=job, preview=True)
     res = _chat_final(req, cid, text, chan, sid, seen, tp)
     if res.get("traceparent"):
         req.out_headers.append(("traceparent", res["traceparent"]))
     return _front_view(req, res)
 
 
-def _chat_final(req, cid, text, chan, sid, seen, tp):
-    res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=True, seen_offers=seen, traceparent=tp)
+_SESSION_LOCKS, _SESSION_LOCKS_GUARD = {}, threading.Lock()
+
+
+def _session_lock(sid):
+    """同一段對話一次只跑一則（讀對話狀態 → 回答 → 寫回）：背景補回答時連發兩題，後一題要等前一題存好狀態才接得上。"""
+    with _SESSION_LOCKS_GUARD:
+        if len(_SESSION_LOCKS) > 5000:
+            for k in [k for k, v in _SESSION_LOCKS.items() if not v.locked()][:2500]:
+                _SESSION_LOCKS.pop(k, None)
+        return _SESSION_LOCKS.setdefault(sid or "", threading.Lock()) if sid else threading.Lock()
+
+
+def _chat_final(req, cid, text, chan, sid, seen, tp, preview=None, polish=True):
+    with _session_lock(sid):
+        res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=polish, seen_offers=seen, traceparent=tp)
+    if preview and res.get("conv_id"):  # 客戶先看過的規則答案也留在執行軌跡裡，事後查得到他看過什麼
+        row = STORE.q("SELECT spans FROM traces WHERE conv_id=?", (res["conv_id"],))
+        if row:
+            d = json.loads(row[0]["spans"])
+            d["preview"] = {"text": preview}
+            STORE.x("UPDATE traces SET spans=? WHERE conv_id=?", (json.dumps(d, ensure_ascii=False), res["conv_id"]))
     _otlp_push(res["conv_id"])
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
@@ -722,22 +746,30 @@ def _front_view(req, res):
 PENDING, _PENDING_LOCK = {}, threading.Lock()
 
 
-def _pending_start(req, fn):
+PENDING_MAX = 500
+
+
+def _pending_start(req, fn, fallback):
+    """回傳代碼；滿了（同時在跑的超過上限）回 None，呼叫端改成直接回完整答案。只丟過期或已完成的，不擠掉還在跑的。"""
     job = secrets.token_urlsafe(12)
-    owner = (req.user.get("id"),)
     with _PENDING_LOCK:
         cut = time.time() - 300
-        for k in [k for k, v in PENDING.items() if v["at"] < cut] + list(PENDING)[:max(0, len(PENDING) - 499)]:
+        for k in [k for k, v in PENDING.items() if v["at"] < cut or (v["status"] != "running" and len(PENDING) >= PENDING_MAX)]:
             PENDING.pop(k, None)
-        PENDING[job] = {"at": time.time(), "owner": owner, "status": "running", "result": None}
+        if len(PENDING) >= PENDING_MAX:
+            return None
+        j = PENDING[job] = {"at": time.time(), "owner": (req.user.get("id"),), "status": "running", "result": None}
 
     def run():
         try:
-            r = _front_view(req, fn())
-            PENDING[job].update(status="done", result=r)
-        except Exception as e:  # 背景那一則失敗：畫面保留規則回答，並告訴使用者這一則沒記錄成功
+            j.update(status="done", result=_front_view(req, fn()))
+        except Exception as e:  # 背景那一則失敗：至少把客戶看過的規則答案記下來（不能「看過卻沒紀錄」）
             print("背景回覆失敗：", type(e).__name__, str(e)[:120])
-            PENDING[job].update(status="error", result=None)
+            try:
+                j.update(status="done", result=dict(_front_view(req, fallback()), fallback=True))
+            except Exception as e2:
+                print("補記規則答案也失敗：", type(e2).__name__)
+                j.update(status="error", result=None)
     threading.Thread(target=run, daemon=True).start()
     return job
 
