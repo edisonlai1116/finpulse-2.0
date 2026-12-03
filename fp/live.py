@@ -65,6 +65,9 @@ def _row(c, cfg, tr):
     elif reco.get("excluded"):
         x = reco["excluded"][0]
         note = f"不推「{x['offer']}」：{x['reason']}"
+    elif t.get("agent_handoff"):  # 多 Agent 交接：同一段對話換了 Agent 接手
+        h = t["agent_handoff"]
+        note = f"由{h['from']}交接" + ("・沿用" + "、".join(f"{k} {v}" for k, v in h["carried"].items()) if h.get("carried") else "")
     elif reco.get("picked"):
         note = f"推薦「{reco['picked']['offer']}」"
     return {"id": c["id"], "at": c["at"][11:19], "text": _short(c["text"], 40), "channel": cfg["channels"].get(c["channel"], {}).get("name", c["channel"]),
@@ -95,7 +98,9 @@ def focus(store, cfg, conv_id):
         steps.append({"who": "語意層", "k": "sem", "sub": "詞庫・客戶本體", "text": "；".join(filter(None, ["聽懂 " + said if said else "", unk]))})
     sk = route.get("skills") or []
     if sk:
-        steps.append({"who": "路由", "k": "sys", "sub": "Host", "text": "交給 " + "、".join(route.get("agents") or []) + "・" + "、".join(f"{s['name']}（{s['risk']}風險）" for s in sk[:2])})
+        h = t.get("agent_handoff")
+        hx = (f"（由{h['from']}交接" + ("，帶過去：" + "、".join(f"{k} {v}" for k, v in h["carried"].items()) if h.get("carried") else "") + "）") if h else ""
+        steps.append({"who": "路由", "k": "sys", "sub": "Host", "text": "交給 " + "、".join(route.get("agents") or []) + hx + "・" + "、".join(f"{s['name']}（{s['risk']}風險）" for s in sk[:2])})
     for a in (t.get("accesses") or [])[:2]:
         steps.append({"who": "資料", "k": "sys", "sub": a["source"], "text": _short(f"{a['what']} → {a['result']}", 56)})
     texts = [b.get("text") for b in reply.get("blocks", []) if b.get("text") and b.get("kind") not in ("offer",)]

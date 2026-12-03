@@ -85,7 +85,7 @@ rm -f /tmp/fp_e2e.db* && rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault  
 FP_VAULT=/tmp/fp_vault FP_VAULT=/tmp/fp_vault FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定；FP_VAULT 指到暫存資料夾，測試產生的筆記草稿才不會寫進 knowledge/ 被誤提交（踩過兩次）。--reset 不清帳號密碼：重跑 e2e.py 要換一個新的 --db 檔名
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
-python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十七段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
+python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十八段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。端對端測試會把 AI 草稿寫進 `knowledge/`（伺服器用檔案資料庫時會同步知識庫資料夾），跑完先 `git status knowledge/`，測試產生的草稿不要提交（踩過：CI 因此失敗）。
