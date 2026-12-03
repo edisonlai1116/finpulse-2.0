@@ -836,10 +836,10 @@ const tokRow = t => t.mode === 'rs256' ? `<span class="tag ok">公鑰驗章</spa
 // 放進永豐 App（主線 6）：管理畫面用手機框預覽 App 嵌入頁；嵌入頁送給 App 的訊息列在旁邊（正式環境由 App 原生程式接收）
 const EMB = {
   log: [], src: '', cid: '',
-  card(origin) {
+  card(origin, codes) {
     const cs = (S.boot.customers || []).slice(0, 3);
     const be = `curl -X POST ${origin}/v1/embed/sessions \\\n  -H "Authorization: Bearer <App 後端的金鑰>" -H "Content-Type: application/json" \\\n  -d '{"customer_token":"<App 登入系統簽發的客戶身分權杖>"}'\n# 回應：{"ticket":"et_…","expires_in":60,"launch_path":"/embed#t=et_…"}`;
-    const app = `// iOS（WKWebView）\nconfig.userContentController.add(self, name: "finpulse")   // 收嵌入頁的訊息\nwebView.load(URLRequest(url: URL(string: base + launchPath)!))\n\n// Android（WebView）\nwebView.addJavascriptInterface(bridge, "FinPulseAndroid")\nwebView.loadUrl(base + launchPath)`;
+    const app = `// iOS（WKWebView）\nconfig.userContentController.add(self, name: "finpulse")   // 收嵌入頁的訊息\nwebView.load(URLRequest(url: URL(string: base + launchPath)!))\n\n// Android（WebView）\nwebView.addJavascriptInterface(bridge, "FinPulseAndroid")\nwebView.loadUrl(base + launchPath)\n\n// React Native（react-native-webview）\n<WebView source={{uri: base + launchPath}} onMessage={e => {\n  const m = JSON.parse(e.nativeEvent.data);          // {source:"finpulse", type, …}\n  if (m.type === "open_feature") openNative(m.code, m.params);   // 用 code 對應，不要用按鈕文字\n  if (m.type === "handoff") openAgentChat(m.conversation_ref, m.handoff_code);\n}} />`;
     const msgs = [['ready', '對話畫面準備好了'], ['handoff', '客戶要找真人：帶 conversation_ref＋交接代碼，App 開客服對話'], ['open_feature', '開 App 既有功能頁（例如掛失）'], ['open_offer', '客戶點了推薦'], ['open_url', '開官網頁面（外部瀏覽器）'], ['action_done', '代辦完成（例如卡片已暫停），App 可重新整理卡片頁'], ['session_ended／close', '對話結束或客戶按關閉']];
     return `<div class="card" id="embcard"><div class="dt"><div class="h2">放進永豐 App：用 WebView 開對話畫面<small>App 不用自己做聊天畫面；客戶身分沿用 App 登入，平台不經手密碼</small></div></div>
       <div class="grid" style="grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)"><div>
@@ -847,6 +847,8 @@ const EMB = {
           <li><b>App</b> 用 WebView 開 <code>平台網址/embed#t=票</code>。票在「#」後面：不會送到伺服器、不進存取紀錄；頁面一開就從網址拿掉。</li>
           <li><b>嵌入頁</b>拿票換工作階段代碼，之後的對話、代辦（兩段式同意）、回饋都和 <code>/v1</code> 同一套流程與格式。</li></ol>
         <details class="rr"><summary>App 端要寫的程式（示意）</summary><pre class="apipre">${esc(be)}</pre><pre class="apipre">${esc(app)}</pre></details>
+        <details class="rr"><summary>App 要對應的按鈕代號（${(codes || []).length} 個，從現行設定產生）</summary><div class="mut sm">open_feature 訊息與 /v1 的 action_items 都帶 <code>code</code>：業務改按鈕文字不會變。App 照這張表接原生功能頁；完整規格在 /v1/openapi.json 的 x-feature-codes。</div>
+          <table>${(codes || []).map(c => `<tr><td><code>${esc(c.code || '（未對應）')}</code></td><td class="sm">${esc(c.label)}${Object.keys(c.params || {}).length ? ` <span class="mut">${esc(JSON.stringify(c.params))}</span>` : ''}</td><td class="sm">${c.type === 'act' ? '代辦（要同意）' : c.type === 'handoff' ? '轉真人' : '開功能頁'}</td></tr>`).join('')}</table></details>
         <details class="rr"><summary>嵌入頁送給 App 的訊息（${msgs.length} 種）</summary><table>${msgs.map(m => `<tr><td><code>${m[0]}</code></td><td class="sm">${m[1]}</td></tr>`).join('')}</table></details>
         <div class="note b">安全：代碼只放在頁面記憶體（不用 Cookie，別的網站騙不到）；30 分鐘到期、閒置 10 分鐘自動結束（在平台設定 <code>settings/limits.embed</code> 調整）；客戶是誰只看開啟票，嵌入頁送來的客戶代號一律不收；只有本站可以把它放進框裡預覽，其他網站不行。呼叫算進這個 App 用戶端的用量與上限。</div>
       </div><div>
@@ -866,7 +868,7 @@ const EMB = {
 };
 window.addEventListener('message', e => {
   if (e.origin !== location.origin || !e.data || e.data.source !== 'finpulse' || typeof e.data.type !== 'string') return;
-  const d = e.data, extra = d.type === 'handoff' ? `交接代碼 ${d.handoff_code ? '已發（' + String(d.handoff_code).slice(0, 6) + '…）' : '—'}` : d.type === 'open_feature' ? (d.target || d.id || '') : d.type === 'open_offer' ? (d.title || '') : d.type === 'action_done' ? (d.action || '') : '';
+  const d = e.data, extra = d.type === 'handoff' ? `交接代碼 ${d.handoff_code ? '已發（' + String(d.handoff_code).slice(0, 6) + '…）' : '—'}` : d.type === 'open_feature' ? ((d.code || d.target || '') + (d.id ? '（' + d.id + '）' : '')) : d.type === 'open_offer' ? (d.title || '') : d.type === 'action_done' ? (d.action || '') : '';
   EMB.log.push({type: d.type.slice(0, 30), at: String(d.at || new Date().toISOString()), extra: String(extra).slice(0, 60)});
   if ($('emblog')) $('emblog').innerHTML = EMB.logHtml();
 });
@@ -1804,7 +1806,8 @@ const P = {
       ['POST', '/v1/embed/sessions', 'App 用 WebView 直接開對話畫面：換一次性開啟票（60 秒、只能用一次），App 開「平台網址/embed#t=票」即可，不用自己做聊天畫面'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
     const due = ac.items.filter(x => x.has_key && x.key_state && x.key_state !== '有效'), dead = ac.items.filter(x => !x.has_key && (x.keys || []).length);
     const keyNote = due.length || dead.length ? `<div class="note${dead.length ? ' r' : ''}" id="keynote">${due.map(x => `「${esc((byId('api_clients', x.id) || {}).name || x.id)}」金鑰${esc(x.key_state)}${x.key_days_left !== null ? `（剩 ${x.key_days_left} 天）` : ''}`).concat(dead.map(x => `「${esc((byId('api_clients', x.id) || {}).name || x.id)}」金鑰已失效，對方系統呼叫會被拒絕`)).join('；')}。請按用戶端名稱進去「輪替金鑰」。</div>` : '';
-    const embedCard = EMB.card(origin);
+    const spec = await fetch('/v1/openapi.json', {cache: 'no-store'}).then(r => r.json()).catch(() => ({}));
+    const embedCard = EMB.card(origin, spec['x-feature-codes'] || []);
     return head('對外 API', '讓行內的 App 後端、客服系統用程式呼叫 Agent。每個系統一把金鑰、限定通路、有流量上限；和管理畫面的登入分開', `<span class="mut sm">變更風險 ${riskTag('高')}</span><a class="b l" href="/v1/openapi.json" target="_blank" rel="noopener">OpenAPI 規格</a><button class="b g" data-fp="${ONK}" data-onclick="A.sel('api_clients','__new')">＋ 新增用戶端</button>`)
       + keyNote + embedCard + list + `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">端點<small>版本 v1；格式有不相容的變動會出 v2</small></div></div><table>${ep.map(e => `<tr><td><span class="tag ${e[0] === 'GET' ? 'ok' : 'n'}">${e[0]}</span></td><td><code>${e[1]}</code></td><td class="sm">${e[2]}</td></tr>`).join('')}</table></div>
         <div class="card dt"><div class="h2">呼叫範例</div><pre class="apipre">${esc(sample)}</pre>

@@ -328,7 +328,7 @@ def _v1(h, method, path):
     if method == "GET" and path == "/v1/health":
         return 200, {"ok": True, "version": __version__, "api": "v1"}, []
     if method == "GET" and path == "/v1/openapi.json":
-        return 200, apigw.openapi(__version__, list(cfg["channels"])), []
+        return 200, apigw.openapi(__version__, list(cfg["channels"]), cfg), []
     client = None
     try:
         client = apigw.authenticate(STORE, cfg, h.headers.get("Authorization", ""))
@@ -447,7 +447,7 @@ def _api_chat_progressive(h, cfg, client, cid, chan, text, sid, simulated=False)
     job = _pending_start(None, final(True), final(False), owner=f"v1:{client['id']}:{cid}", view=lambda r: r, sid=sid, lock=lk)
     if not job:
         return None, True
-    out = apigw.public_reply(dict(pre, conv_id=None), cfg["channels"][chan], model_on=True, cat=actions.catalog(cfg), acfg=cfg["settings"].get("actions"), ref="")
+    out = apigw.public_reply(dict(pre, conv_id=None), cfg["channels"][chan], model_on=True, cat=actions.catalog(cfg), acfg=cfg["settings"].get("actions"), ref="", cfg=cfg)
     # 按鈕、推薦、交接等真正的那一則回來再給（才有對話編號）；提到「按下方按鈕」的句子先不給
     msgs = [x for x in out["messages"] if not re.search(r"按[^。]{0,8}按鈕|下方按鈕", x["text"])] or out["messages"]
     out.update(messages=msgs, actions=[], action_items=[], conversation_id=None, conversation_ref="", preview=True, generated_by="rules",
@@ -477,7 +477,7 @@ def _api_chat(h, cfg, client, cid, chan, text, sid, simulated=False, polish=True
         learn.maybe_run_async(STORE)
     rollout.maybe_guard(STORE)
     out = apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules",
-                             cat=actions.catalog(cfg), acfg=cfg['settings'].get('actions'), ref=apigw.conv_ref(STORE, res["conv_id"]))
+                             cat=actions.catalog(cfg), acfg=cfg['settings'].get('actions'), ref=apigw.conv_ref(STORE, res["conv_id"]), cfg=cfg)
     if out["handoff"]:
         code = apigw.handoff_issue(STORE, cfg, res["conv_id"], client)
         if code:
@@ -679,7 +679,7 @@ def apiclients_try(req, cid):
     who = {"customer_token": "<App 登入系統簽發的客戶身分權杖>"} if c.get("identity") == "token" else {"customer_id": "C001"}
     return {"request": {"method": "POST", "path": "/v1/chat", "body": dict(who, text=text)}, "status": 200,
             "body": apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules", cat=actions.catalog(cfg), acfg=cfg['settings'].get('actions'),
-                                      ref=apigw.conv_ref(STORE, res["conv_id"]) if res.get("conv_id") else "")}
+                                      ref=apigw.conv_ref(STORE, res["conv_id"]) if res.get("conv_id") else "", cfg=cfg)}
 
 
 @route("POST", "/api/customer-token")

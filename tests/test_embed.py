@@ -189,3 +189,28 @@ class EmbedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FeatureCodeTest(unittest.TestCase):
+    """App 按鈕的穩定代號（獨立審查：open_feature 原本只送中文按鈕字）。"""
+
+    def test_every_button_has_a_stable_code(self):
+        from fp import seed
+        from fp.store import Store
+        s = Store(":memory:")
+        s.reset(seed.CONFIG)
+        cfg = s.snapshot()
+        cat = apigw.feature_catalog(cfg)
+        missing = [c["label"] for c in cat if not c["code"]]
+        self.assertEqual(missing, [], "這些按鈕沒有代號，App 對不上：在 settings/actions.links 或 apigw.LINK_CODES 補")
+        for c in cat:
+            self.assertRegex(c["code"], r"^[a-z_]+\.[a-z_]+$")
+        by = {c["label"]: c for c in cat}
+        self.assertEqual((by["申辦幣倍卡"]["code"], by["申辦幣倍卡"]["params"]), ("card.apply", {"product": "B"}))
+        self.assertEqual(by["先暫停全部卡片"]["params"], {"scope": "all"})
+        items = apigw.action_items(["前往掛失", "先暫停這張卡", "轉接專員"], cfg["settings"]["actions"]["items"], cfg["settings"]["actions"], cfg)
+        self.assertEqual([i["code"] for i in items], ["card.lost", "card.freeze", "handoff.agent"])
+        self.assertEqual(items[0]["target"], "card.lost")  # 舊欄位照舊（只加不改）
+        doc = apigw.openapi("x", ["cust"], cfg)
+        self.assertEqual(len(doc["x-feature-codes"]), len(cat))
+        self.assertIn("open_feature", doc["components"]["schemas"]["EmbedMessage"]["properties"]["type"]["enum"])

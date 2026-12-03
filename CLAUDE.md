@@ -32,6 +32,7 @@
 - Agent、情境、規則、護欄是設定庫裡的 JSON（初始內容在 `fp/seed.py`），不是程式。新能力優先做成「可設定」。
 - 知識放在 `knowledge/`（Markdown，Obsidian 可開），是 notes 集合的初始內容；檢索在 `fp/knowledge.py`。改檢索邏輯後一定要跑題庫，確認「該答的答對、不該答的不答」。
 - Agent 只能透過 `fp/tools.py` 的閘道取得資料。新資料來源＝新工具，不要在情境裡直接讀資料。
+- App 按鈕代號（`fp/apigw.py` 的 `feature_code`）：情境回覆、代辦動作、推薦文案新增按鈕文字時，要有穩定代號（`settings/actions.links` 或 `LINK_CODES`；代辦用工具名對 `ACT_CODES`），`tests/test_embed.py` 的 FeatureCodeTest 會擋沒代號的按鈕。App 只認代號，不認按鈕文字。
 - 核心系統介接（`fp/connectors.py`）：介面規格（`SYSTEMS`、`OPS`）只有這一份，畫面、OpenAPI、合約測試都由它產生；新資料來源先加進規格（路徑、欄位、時間預算、錯誤），MockBank 與 HttpBank 都要實作，`tests/test_connectors.py` 的合約測試要全過。服務客戶的地方用 `connectors.bank(cfg)`（斷線演練只影響它），背景計算（母體索引、擂台）直接用 `MockBank`。查不到一律丟 `Unavailable`，不能回 0 或空清單讓 Agent 當成「沒有」；情境裡被接住後改說查不到（高風險給 24 小時專線）。核心系統的金鑰只放環境變數 `FP_CORE_TOKEN`。
 - 條件與樣板用 `fp/expr.py` 的受限語言，不要用 `eval`。
 - 任何設定變更都走 `fp/governance.py` 的變更單（風險分級、覆核、版本、稽核）。

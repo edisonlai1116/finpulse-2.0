@@ -110,7 +110,7 @@
   function action(a, r, btn) {
     if (!a || !TOKEN) return;
     if (a.type === 'handoff') { btn.disabled = true; handoff(r); return; }
-    if (a.type === 'link') { bridge({type: 'open_feature', id: a.id, target: a.target || ''}); hint('（App 會開啟「' + a.label + '」功能頁）'); return; }
+    if (a.type === 'link') { bridge({type: 'open_feature', code: a.code || a.target || '', params: a.params || {}, id: a.id, target: a.target || ''}); hint('（App 會開啟「' + a.label + '」功能頁，代號 ' + (a.code || '未對應') + '）'); return; }
     btn.disabled = true;
     call('act', {action: a.id, conversation_ref: r.conversation_ref}).then(function (q) {
       var c = add('cf', '<div class="ct">請確認</div>' + md(q.confirm_text) + '<div class="acts"><button type="button" class="pri">同意，幫我辦</button><button type="button">先不要</button></div>');
@@ -119,7 +119,7 @@
         bs[0].disabled = bs[1].disabled = true;
         call('act', {action: a.id, conversation_ref: r.conversation_ref, confirm: true, consent_token: q.consent_token}).then(function (d) {
           add('mb a', '<p>' + md(d.message) + '</p>' + (d.undo ? '<p class="nt">' + md(d.undo) + '</p>' : ''));
-          bridge({type: 'action_done', action: a.id});
+          bridge({type: 'action_done', action: a.id, code: a.code || ''});
         }).catch(function (e) { if (e.message !== 'ended') sys(e.message, true); });
       });
       bs[1].addEventListener('click', function () { bs[0].disabled = bs[1].disabled = true; btn.disabled = false; sys('好的，沒有辦理。'); });

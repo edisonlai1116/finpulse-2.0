@@ -354,32 +354,75 @@ def public_reco(p):
 HANDOFF_ACTIONS = ("轉接專員", "轉接客服")
 
 
-def action_items(names, cat, acfg=None):
-    """按鈕的結構化說明（審查 U3）：App 依 type 決定按下去做什麼。種類由設定決定（settings/actions），不靠比對按鈕文字。
-    act＝代客戶辦理：先呼叫 /v1/act 取確認內容，客戶在 App 按同意後再送一次才執行；
-    handoff＝轉真人（settings/actions.handoff）；link＝開 App 既有的功能頁（settings/actions.links 給頁面代號，沒設定的由 App 依 id 對應）。"""
+# App 按鈕的穩定代號（審查：open_feature 原本只送中文按鈕字，改字 App 就對不上）。
+# 業務改按鈕文字不影響代號；settings/actions.links 可覆蓋或新增，沒列到的照這張表。
+ACT_CODES = {"set_ebill": "ebill.enable", "freeze_card": "card.freeze", "unfreeze_card": "card.unfreeze"}
+LINK_CODES = {"前往掛失": "card.lost", "查看活動入口": "campaign.register", "看兌換商品": "points.redeem", "前往投資理財": "wealth.home",
+              "前往換匯": "fx.exchange", "查看使用方式": "benefit.howto", "申請分期": "installment.apply", "申請臨時調額": "limit.temp_raise",
+              "申請額度調整": "limit.adjust", "看全部信用卡": "card.catalog", "設定自動扣繳": "autopay.setup", "預約機場接送": "benefit.airport_pickup"}
+
+
+def feature_code(n, cat, acfg=None, cfg=None):
+    """一顆按鈕的 (種類, 代號, 參數)。代號是英文小寫與點，App 用它對應原生功能頁；參數帶商品或推薦代號。"""
     acfg = acfg or {}
-    hand = set(acfg.get("handoff") or HANDOFF_ACTIONS)
-    links = acfg.get("links") or {}
+    if n in cat:
+        it = cat[n]
+        code = it.get("code") or ACT_CODES.get(it.get("tool"), "")
+        return "act", code, ({"scope": "all"} if "全部" in n and it.get("tool") in ("freeze_card", "unfreeze_card") else {})
+    if n in set(acfg.get("handoff") or HANDOFF_ACTIONS):
+        return "handoff", "handoff.agent", {}
+    links = dict(LINK_CODES, **(acfg.get("links") or {}))
+    if links.get(n):
+        return "link", str(links[n]), {}
+    cfg = cfg or {}
+    if n.startswith("申辦"):  # 「申辦幣倍卡」：哪一張卡放在參數裡
+        nm = n[2:].strip()
+        pid = next((p["id"] for p in (cfg.get("products") or {}).values() if nm in (p.get("short"), p.get("name"))), "")
+        return "link", "card.apply", ({"product": pid} if pid else {"name": nm})
+    oid = next((o["id"] for o in (cfg.get("offers") or {}).values() if o.get("cta") == n), "")
+    if oid:  # 推薦文案上的按鈕（「了解幣倍卡」）：開推薦的介紹頁
+        return "link", "offer.open", {"offer_id": oid}
+    return "link", "", {}
+
+
+def feature_catalog(cfg):
+    """App 團隊要對應的全部按鈕：從現行設定列出來（情境回覆、代辦動作、轉真人、推薦文案、每張卡的申辦）。"""
+    acfg = (cfg.get("settings") or {}).get("actions") or {}
+    cat = acfg.get("items") or {}
+    names = list(cat) + list(acfg.get("handoff") or HANDOFF_ACTIONS) + list(dict(LINK_CODES, **(acfg.get("links") or {})))
+    for sk in (cfg.get("skills") or {}).values():
+        names += [it["action"] for it in sk.get("reply", []) if it.get("action") and "{" not in it["action"]]
+    names += [o["cta"] for o in (cfg.get("offers") or {}).values() if o.get("cta")]
+    names += ["申辦" + (p.get("short") or p["name"]) for p in (cfg.get("products") or {}).values()]
     out = []
-    for n in names or []:
-        if n in cat:
-            out.append({"id": n, "label": n, "type": "act", "needs_consent": True})
-        elif n in hand:
-            out.append({"id": n, "label": n, "type": "handoff", "needs_consent": False})
-        else:
-            out.append({"id": n, "label": n, "type": "link", "needs_consent": False, "target": str(links.get(n) or "")})
+    for n in dict.fromkeys(names):
+        kind, code, params = feature_code(n, cat, acfg, cfg)
+        out.append({"label": n, "type": kind, "code": code, "params": params, "needs_consent": kind == "act"})
     return out
 
 
-def public_reply(res, channel, model_on=None, cat=None, ref=None, acfg=None):
+def action_items(names, cat, acfg=None, cfg=None):
+    """按鈕的結構化說明（審查 U3）：App 依 type 決定按下去做什麼。種類由設定決定（settings/actions），不靠比對按鈕文字。
+    act＝代客戶辦理：先呼叫 /v1/act 取確認內容，客戶在 App 按同意後再送一次才執行；
+    handoff＝轉真人（settings/actions.handoff）；link＝開 App 既有的功能頁（settings/actions.links 給頁面代號，沒設定的由 App 依 id 對應）。"""
+    out = []
+    for n in names or []:
+        kind, code, params = feature_code(n, cat, acfg, cfg)
+        it = {"id": n, "label": n, "type": kind, "needs_consent": kind == "act", "code": code, "params": params}  # code、params 是後來加的欄位（只加不改）
+        if kind == "link":
+            it["target"] = code
+        out.append(it)
+    return out
+
+
+def public_reply(res, channel, model_on=None, cat=None, ref=None, acfg=None, cfg=None):
     """把內部的回合結果轉成對外格式。內部的執行軌跡、成本、規則代號不外流。"""
     rp, meta = res["reply"], res["meta"]
     cat = cat or {}
     out = {"conversation_id": res["conv_id"], "conversation_ref": ref or "", "session_id": res["session_id"], "answered": bool(meta.get("ok")), "handoff": bool(meta.get("handoff")),
            "risk": meta.get("risk", ""), "format": "markdown",
            "messages": [{"type": KINDS.get(b.get("kind"), "text"), "text": b.get("text", "")} for b in rp.get("blocks", []) if b.get("text")],
-           "actions": rp.get("actions", []), "action_items": action_items(rp.get("actions", []), cat, acfg),
+           "actions": rp.get("actions", []), "action_items": action_items(rp.get("actions", []), cat, acfg, cfg),
            "sources": rp.get("sources", []), "agents": meta.get("agents", []),
            "generated_by": "model" if rp.get("made_by") == "model" else "rules",
            "marketing_paused": bool(rp.get("quiet")),
@@ -441,9 +484,11 @@ def handoff_context(store, cfg, conv_id, client, code=None, customer=None, audit
             "transcript": [{"at": t["at"], "customer": t["text"], "assistant": said(t["reply"]), "handoff": bool(t["handoff"])} for t in turns]}
 
 
-def openapi(version, channels):
+def openapi(version, channels, cfg=None):
     """OpenAPI 3 規格：交給行內的 API 管理平台或開發團隊。"""
     doc = _openapi(version, channels)
+    if cfg is not None:  # App 團隊要對應的全部按鈕代號（從現行設定產生）
+        doc["x-feature-codes"] = feature_catalog(cfg)
     err = {"description": "錯誤", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
     common = {"413": "請求內容太大（too_large）", "500": "伺服器內部錯誤（internal_error，訊息附錯誤代碼，不含細節）",
               "503": "忙碌或行內系統暫時無法回應（core_unavailable 等），回應標頭帶 Retry-After"}
@@ -548,7 +593,19 @@ def _openapi(version, channels):
                     "id": {"type": "string"}, "label": {"type": "string", "description": "按鈕文字"},
                     "type": {"type": "string", "enum": ["act", "handoff", "link"], "description": "act＝代客戶辦理，按下去呼叫 /v1/act；handoff＝轉真人（用 handoff_code 交給客服系統）；link＝開 App 既有的功能頁（掛失、活動登錄、申辦…）"},
                     "target": {"type": "string", "description": "type=link 時 App 內的頁面代號（平台設定 settings/actions.links）；空字串表示由 App 依 id 自行對應"},
-                    "needs_consent": {"type": "boolean", "description": "true＝執行前一定要讓客戶看確認內容並按同意"}}},
+                    "needs_consent": {"type": "boolean", "description": "true＝執行前一定要讓客戶看確認內容並按同意"},
+                    "code": {"type": "string", "description": "穩定代號（英文小寫與點，例如 card.lost、card.apply、card.freeze、handoff.agent）：業務改按鈕文字不會變，App 用它對應原生功能頁。"
+                                                             "完整清單見 x-feature-codes；空字串＝平台沒有對應，App 依 id 自行處理"},
+                    "params": {"type": "object", "description": "代號的參數，例如 card.apply 的 product（商品代號）、offer.open 的 offer_id、card.freeze 的 scope=all（全部卡片）"}}},
+                "EmbedMessage": {"type": "object", "required": ["source", "type", "at"], "description": "嵌入頁用 postMessage 送給 App 的訊息（iOS：webkit.messageHandlers.finpulse；Android：FinPulseAndroid.postMessage 收 JSON 字串；"
+                                                                                                      "React Native：onMessage 收 JSON 字串）。只送事件、不收 App 指令", "properties": {
+                    "source": {"type": "string", "enum": ["finpulse"]}, "at": {"type": "string", "description": "ISO 8601 時間"},
+                    "type": {"type": "string", "enum": ["ready", "handoff", "open_feature", "open_offer", "open_url", "action_done", "session_ended", "close"],
+                             "description": "ready＝畫面好了；handoff＝要轉真人（conversation_ref、handoff_code）；open_feature＝開 App 功能頁（code、params、id、target）；"
+                                            "open_offer＝客戶點了推薦（offer_id、title）；open_url＝開官網（url，只會是本行網域）；action_done＝代辦完成（action、code）；session_ended＝對話結束（reason）；close＝客戶按關閉"},
+                    "conversation_ref": {"type": "string"}, "handoff_code": {"type": "string"}, "code": {"type": "string", "description": "同 ActionItem.code"},
+                    "params": {"type": "object"}, "id": {"type": "string", "description": "按鈕文字（舊欄位，請改用 code）"}, "target": {"type": "string", "description": "同 code（舊欄位）"},
+                    "offer_id": {"type": "string"}, "title": {"type": "string"}, "url": {"type": "string"}, "action": {"type": "string"}, "reason": {"type": "string"}}},
                 "ChatResponse": {"type": "object", "required": ["session_id", "answered", "handoff", "risk", "format", "messages", "actions", "action_items", "sources", "generated_by", "disclosure"], "properties": {
                     "preview": {"type": "boolean", "description": "true＝先回後補的預覽（規則模式答案，沒有按鈕與推薦，conversation_id 為 null）；完整回答請用 pending.poll_url 拿"},
                     "pending": {"type": "object", "description": "先回後補時才有", "properties": {"id": {"type": "string"}, "poll_url": {"type": "string"},
