@@ -528,7 +528,7 @@ function renderFront() {
     ${!staff && S.call ? callHtml() : ''}
     ${!staff && unread.length && !S.pushHidden ? `<div class="push" id="push"><div class="pt2"><b>永豐 App</b><span>主動提醒・${esc(unread[0].event.name || '')}</span><button data-fp="${ONK}" data-onclick="S.pushHidden=1;renderFront()" title="關閉">✕</button></div><p>${esc(unread[0].text)}</p><button class="cta" data-fp="${ONK}" data-onclick="A.nudgeOpen(${unread[0].id})">${esc(unread[0].cta || '看看怎麼辦')}</button></div>` : ''}
     ${p.cards.some(k => k.frozen) ? `<div class="frz">🔒 ${p.cards.filter(k => k.frozen).map(k => esc(k.name)).join('、')}已暫停交易，新的刷卡會被拒絕。${staff ? '' : '要恢復時跟我說「恢復這張卡」。'}</div>` : ''}
-    ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}${frontOnly() ? '' : `<span class="tag m" title="推薦規則名稱（示範用，客戶看不到）">${esc(top.rule)}</span>`}${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">${quiet ? '先處理您的問題，這段對話不推薦商品' : `目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}`}</div></div>`}
+    ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}${frontOnly() ? '' : `<span class="tag m" title="推薦規則名稱（示範用，客戶看不到）">${esc(top.rule)}</span>`}${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">${quiet ? '先處理您的問題，這段對話不推薦商品' : S.home.core_down ? '暫時查不到您的資料，推薦稍後再顯示' : `目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}`}</div></div>`}
     ${discHtml(staff)}${whoMenu(c)}
     <div class="ms" id="ms">${msgs || `<div class="empty">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
     <div class="chips">${c.samples.map(q => `<button data-q="${esc(q)}" data-fp="${ONK}" data-onclick="send(this.dataset.q)">${esc(q)}</button>`).join('')}${staff ? '<button data-q="最近日圓走勢怎麼樣？" data-fp="' + ONK + '" data-onclick="send(this.dataset.q)">最近日圓走勢怎麼樣？</button>' : ''}</div>
@@ -672,9 +672,9 @@ const LV = {
       $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關'], ['nudge', '主動提醒']].map(([id, t]) => `<div class="lvkc ${id}"><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
     const goal = LV.d && LV.d.trend && LV.d.trend.goal;
     LV.num($('lvRate'), k.answer_rate, v => v.toFixed(1) + '%');
-    const ms = k.miss || {}, mtot = (ms.blocked || 0) + (ms.fraud || 0) + (ms.badout || 0) + (ms.unknown || 0) + (ms.nokb || 0);
+    const ms = k.miss || {}, mtot = (ms.blocked || 0) + (ms.fraud || 0) + (ms.badout || 0) + (ms.unknown || 0) + (ms.nokb || 0) + (ms.core || 0);
     $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}${k.sim ? `<span class="tag g lvdemo">${k.sim >= k.n ? '全部是示範資料' : '含示範資料'}</span>` : ''}`
-      + (mtot ? `<br><span class="lvmiss">沒答的 ${mtot} 則：${[[ms.blocked, '正確擋下的攻擊'], [ms.fraud, '詐騙提醒並轉真人'], [ms.unknown, '還不認得的詞（AI 學習會處理）'], [ms.nokb, '答不出來'], [ms.badout, '回覆被護欄攔下']].filter(x => x[0]).map(x => `${esc(x[1])} ${x[0]}`).join('・')}</span>` : '');
+      + (mtot ? `<br><span class="lvmiss">沒答的 ${mtot} 則：${[[ms.blocked, '正確擋下的攻擊'], [ms.fraud, '詐騙提醒並轉真人'], [ms.unknown, '還不認得的詞（AI 學習會處理）'], [ms.nokb, '答不出來'], [ms.core, '行內系統查不到（照實說、不猜）'], [ms.badout, '回覆被護欄攔下']].filter(x => x[0]).map(x => `${esc(x[1])} ${x[0]}`).join('・')}</span>` : '');
     $('lvRate').className = goal && k.n ? (k.answer_rate >= goal ? 'up' : 'dn') : '';
     if (grew > 0) { const e = $('lvNew'); e.textContent = '+' + grew + ' 則'; e.className = 'on'; clearTimeout(LV.nt); LV.nt = setTimeout(() => e.className = '', 2400); }
     $('lvGov').innerHTML = `護欄觸發 ${k.guarded}・攔下 ${k.blocked}<br>抽樣待審 ${k.pending_reviews} 則`;
@@ -1120,6 +1120,15 @@ const DEMOS = [
       const got = EMB.log.find(m => m.type === 'handoff');
       return {say: `App 收到「handoff」訊息${got ? '（附一次性交接代碼）' : ''}：App 帶客戶到客服對話，客服系統用代碼讀整段對話，客戶不用再講一次。App 要寫的只有兩件事：後端呼叫一次 /v1/embed/sessions 換票、用 WebView 開網址；票 60 秒內、只能用一次，網址裡的票不會送到伺服器。`,
         btn: '看 App 端要寫的程式', fn: async () => { const dd = document.querySelector('#embcard details'); if (dd) { dd.open = true; dd.scrollIntoView({block: 'center', behavior: 'smooth'}); } }}; }},
+  {t: '行內系統出事時，Agent 怎麼回', d: 'IT 一定會問：核心系統變慢或掛了，Agent 會不會亂答？先對核心系統介面跑一次合約測試，再讓「權益系統」斷線，回前台讓林先生問貴賓室與年費。', done: '權益系統斷線時，問貴賓室次數：平台照實說查不到、給轉專員，不會把「查不到」當成 0 次；問年費（不需要權益系統）照常回答並附來源。盜刷、遺失這類急事遇到發卡系統查不到，改給 24 小時客服專線。介面規格可以下載給行內核心系統團隊，接好後用同一份合約測試驗收。',
+    run: async () => {
+      say('數據團隊 → 系統架構 →「行內系統怎麼接」：對核心系統介面跑一次合約測試'); await toPage('arch', 'u_data'); const cc = () => $('corecard') && $('corecard').scrollIntoView({block: 'start', behavior: 'smooth'}); cc();
+      const r = await api('POST', '/api/connectors/check', {}); await renderBack(); cc(); await wait(1600);
+      say(`合約測試 ${r.last.passed}／${r.last.total} 通過。接著演練：讓「權益系統」斷線 3 分鐘（只影響這台伺服器，時間到自動恢復）`);
+      await api('POST', '/api/connectors/drill', {system: 'benefits', mode: 'down', minutes: 3}); await renderBack(); cc(); await wait(1800);
+      say('切換到客戶：林先生'); await toFront('C001'); await askQ('機場貴賓室還可以用幾次', 1800); await askQ('幣倍卡年費多少', 1200);
+      return {say: `權益系統斷線中：貴賓室次數照實說「查不到」並給轉專員（不猜、不當成 0 次）；年費不需要權益系統，照常回答。合約測試 ${r.last.passed}／${r.last.total} 通過——行內接好真系統後用同一份測試驗收。`,
+        btn: '結束演練，看介面規格', fn: async () => { await api('POST', '/api/connectors/drill', {system: 'benefits', mode: ''}); await toPage('arch', 'u_data'); const c = $('corecard'); if (c) c.scrollIntoView({block: 'start'}); }}; }},
 ];
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
 const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
@@ -1400,8 +1409,28 @@ const P = {
       <div class="h2" style="margin-top:10px">搬到多台機器之前<small>哪些東西還綁在單一程序、正式環境換成什麼</small></div>
       <table class="kgp"><tr><th>項目</th><th>現在</th><th>正式環境</th><th>狀態</th></tr>${cp.state.map(r => `<tr><td><b>${esc(r.what)}</b></td><td class="sm">${esc(r.now)}</td><td class="sm">${esc(r.prod)}</td><td><span class="tag ${r.ready === 'PoC 專用' ? 'g' : 'ok'}">${esc(r.ready)}</span></td></tr>`).join('')}</table>
       <div class="mut sm" style="margin-top:6px">IT 可以對任一環境自己重跑 HTTP 壓測：<span class="mono">python tools/loadtest.py https://主機/ --key 對外API金鑰 --users 20 --seconds 60</span></div></div>`;
+    const cx = await api('GET', '/api/connectors'), cst = cx.status, cl2 = cx.last, isHttp = cst.mode === 'http', canRunCx = ['data', 'admin', 'manager'].includes((me() || {}).role);
+    const sysState = id => { const d = cst.drills[id], br = cst.breaker[id];
+      return d ? `<span class="tag bad">演練：${d.mode === 'timeout' ? '逾時' : '斷線'}（剩 ${Math.ceil(d.left_s / 60)} 分）</span>` : br ? `<span class="tag bad">斷路中（${br} 秒後再試）</span>` : '<span class="tag ok">正常</span>'; };
+    const coreCard = `<div class="card dt" id="corecard"><div class="h2">行內系統怎麼接：核心系統介面規格<small>Agent 只透過這幾個端點取資料與代辦；IT 照規格接好、合約測試全過就接得上（正式上線另需服務帳號認證、寫入的交易驗證、行內代碼對照）</small><span class="r">${canRunCx ? `<button class="b${cl2 ? ' l' : ''}" data-fp="${ONK}" data-onclick="A.coreCheck()">${cl2 ? '重跑合約測試' : '跑合約測試'}</button> ` : ''}<button class="b l" data-fp="${ONK}" data-onclick="A.coreDl()">下載介面規格（OpenAPI）</button></span></div>
+      <div class="kv2 sm" style="margin-bottom:6px"><span>目前接的是：<b class="navy">${isHttp ? 'HTTP 連接器（照規格呼叫）' : '模擬資料'}</b></span>${isHttp ? `<span class="mono">${esc(cst.url)}</span><span>服務帳號金鑰：${cst.token ? '已設定（只在環境變數）' : '未設定'}</span>` : '<span class="mut">設環境變數 FP_CORE_URL＝行內閘道網址，就改走 HTTP；Agent、情境、工具都不用改</span>'}</div>
+      <table><tr><th>行內系統</th><th>平台要的資料（端點）</th><th>用在哪裡</th><th>時間預算</th><th>這台伺服器實測</th><th>狀態</th>${cx.demo ? '<th>演練</th>' : ''}</tr>
+      ${cx.systems.map(sy => { const ops = cx.ops.filter(o => o.system === sy.id), m = cst.systems[sy.id], dr = cst.drills[sy.id];
+        return `<tr><td><b>${esc(sy.name)}</b><div class="mut sm">${esc(sy.what)}</div></td><td class="sm">${ops.map(o => `<div><span class="tag ${o.kind === 'write' ? 'g' : 'b'}">${o.kind === 'write' ? '寫入' : '查詢'}</span> ${esc(o.title)}<div class="mono mut" style="font-size:11px">${esc(o.method)} ${esc(o.path)}</div></div>`).join('')}</td>
+          <td class="sm">${ops.map(o => `<div>${esc(o.used_by)}</div>`).join('')}</td><td class="sm">${ops.map(o => `<div>${+o.budget_ms || 0} ms</div>`).join('')}</td>
+          <td class="sm">${m ? `${m.n.toLocaleString()} 次${m.p95_ms != null ? `・P95 ${m.p95_ms} ms` : ''}${m.err ? `<div><span class="tag bad">失敗 ${m.err}</span> <span class="mut">${esc(m.last_err)}</span></div>` : ''}` : `<span class="mut">${isHttp ? '還沒呼叫' : '模擬資料不經網路'}</span>`}</td>
+          <td>${sysState(sy.id)}</td>${cx.demo ? `<td><button class="b l s" data-k="${esc(sy.id)}" data-fp="${ONK}" data-onclick="A.coreDrill(this.dataset.k,'${dr ? '' : 'down'}')">${dr ? '結束演練' : '演練斷線'}</button></td>` : ''}</tr>`; }).join('')}</table>
+      <div class="note b" style="margin-top:8px"><b>出事怎麼辦：</b>某個系統查不到（逾時、斷線、回應不合規格），用到它的那一段改說「查不到、請稍後再試或轉專員」——盜刷、遺失改給 24 小時客服專線——<b>不猜數字、不把查不到當成「沒有」</b>；不需要那個系統的問題照常回答。讀取重試一次；連續 5 次失敗就暫停呼叫 30 秒（斷路），不拖垮行內系統；寫入帶 Idempotency-Key，重送只辦一次。${cx.demo ? '按「演練斷線」再到前台問問看（3 分鐘後自動恢復，只影響這台伺服器）。' : ''}</div>
+      ${cl2 ? `<div class="h2" style="margin-top:12px">合約測試結果<small>${esc(cl2.at)}・${esc(cl2.connector)}${cl2.self_check ? '（模擬資料自我檢查、不經網路；接上行內系統後的數字才算驗收）' : ''}・測試客戶 ${cl2.cids.map(esc).join('、')}</small></div>
+        <div class="kv2"><span class="tag ${cl2.ok ? 'ok' : 'bad'}">${cl2.ok ? '全部通過' : '有未通過'}</span><b>${cl2.passed}／${cl2.total}</b><span class="mut sm">欄位與型別・前後一致（帳單與交易的卡是客戶持有的卡、依月份篩選正確…）・查無此人回 404・每個查詢的 P95 在時間預算內</span></div>
+        ${cl2.rows.some(r => !r.ok) ? `<table class="kgp" style="margin-top:6px">${cl2.rows.filter(r => !r.ok).map(r => `<tr><td>${esc(r.system)}・${esc(r.title)}</td><td class="sm">${esc(r.check)}</td><td class="sm"><span class="tag bad">未通過</span> ${esc(r.detail)}</td></tr>`).join('')}</table>` : ''}
+        <details class="sgd"><summary>每一項檢查（${cl2.total}）</summary><table class="kgp">${cl2.rows.map(r => `<tr><td>${esc(r.system)}・${esc(r.title)}</td><td class="sm">${esc(r.check)}</td><td class="sm"><span class="tag ${r.ok ? 'ok' : 'bad'}">${r.ok ? '通過' : '未通過'}</span> ${esc(r.detail)}</td></tr>`).join('')}</table></details>`
+        : `<div class="mut sm" style="margin-top:8px">${canRunCx ? '按右上角「跑合約測試」：對目前接的連接器逐項檢查（只查詢、不寫入）。' : '合約測試由數據團隊或系統管理員執行。'}</div>`}
+      <details class="sgd"><summary>每個端點的欄位與錯誤處理</summary>${cx.ops.map(o => `<div style="margin:8px 0 2px"><b>${esc(o.title)}</b> <span class="mono sm">${esc(o.method)} ${esc(o.path)}</span>${o.consent ? ' <span class="tag g">客戶按同意後才呼叫・帶 Idempotency-Key</span>' : ''}</div><table class="kgp">${o.fields.map(f => `<tr><td class="mono">${esc(f.name)}</td><td class="sm">${esc(f.type)}${f.required ? '' : '（選填）'}</td><td class="sm">${esc(f.desc)}</td></tr>`).join('')}</table>`).join('')}
+        <div style="margin-top:8px"><b>錯誤碼</b></div><table class="kgp">${cx.errors.map(e => `<tr><td>${esc(e.code)}</td><td class="sm">${esc(e.what)}</td><td class="sm">${esc(e.then)}</td></tr>`).join('')}</table></details>
+      <div class="mut sm" style="margin-top:6px">IT 接好真系統後自己跑：<span class="mono">python tools/connector_check.py https://核心系統閘道 --cids 測試客戶代號</span>；也可以先用 <span class="mono">python tools/mock_core.py</span> 起一個照規格的模擬核心系統，平台設 FP_CORE_URL 指過去，整套對話與代辦都經過 HTTP。</div></div>`;
     return head('系統架構', '前台、中台、後台怎麼分工，一則問題怎麼流動，每一種資料放在哪裡。上半部是這套 PoC 目前實際的狀態，下半部是搬進行內的建議')
-      + capCard + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
+      + coreCard + capCard + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
         <div class="lanes">
           <div class="lane"><i>前台</i>${box('① 通路', ['客戶 App／網銀（規劃）', '行員助理（先上線）', '只負責收問題、顯示回覆與按鈕'])}${box('⑨ 回覆', ['文字＋導向既有功能的按鈕', '主動提醒（經核准的文案）', '👍👎 回饋 → 回覆審核'])}</div>
           <div class="lane mid"><i>中台｜Agent Platform</i>
@@ -1416,7 +1445,7 @@ const P = {
           <div class="abox gold"><b>資料庫：SQLite 單一檔案</b><span class="mono sm" style="word-break:break-all">${esc(a.db.path)}</span><span>${a.db.size_kb} KB${a.hosted ? '・雲端主機重啟後會回到初始資料' : ''}</span></div>
           <div class="abox gold"><b>知識庫：Markdown 資料夾</b><span class="mono sm" style="word-break:break-all">${esc(a.vault.path)}</span><span>${a.vault.files} 個檔案；已生效的版本同時存在資料庫</span></div>
           <div class="abox dash"><b>模型：${esc(L.label)} ${esc(L.model)}</b><span>端點：${esc(a.llm.cloud_url || '未設定')}（金鑰${a.llm.key}${a.llm.key_file ? '，記在本機檔案' : '，只在記憶體'}）</span><span>地端：${esc(a.llm.local_url)}（${a.llm.local_ok ? '已連上' : '未偵測到'}）</span></div>
-          <div class="abox dash"><b>行內系統：未連接</b><span>客戶、交易、資產全部是模擬資料（3 位示範客戶＋${(a.population || 0).toLocaleString()} 位模擬母體）</span></div></div>
+          <div class="abox dash"><b>行內系統：${isHttp ? 'HTTP 連接器' : '未連接（模擬資料）'}</b><span>${isHttp ? '照介面規格呼叫 ' + esc(cst.url) : `客戶、交易、資產全部是模擬資料（3 位示範客戶＋${(a.population || 0).toLocaleString()} 位模擬母體）`}</span></div></div>
         <div class="card dt"><div class="h2">三、布建｜搬進行內的建議<small>待與資訊處確認，非現況</small></div>
           <div class="abox"><b>對外區</b><span>App／網銀既有閘道 → 對話 API（只收問題、回覆）</span><span>沿用既有的身分驗證與裝置綁定</span></div>
           <div class="abox"><b>內部應用區</b><span>Agent Platform 執行服務（可水平擴充，無狀態）</span><span>管理平台（接行內單一登入，角色對應行內職務）</span><span>工具閘道 → 各系統的 API 或 MCP Server</span></div>
@@ -2054,6 +2083,9 @@ const A = {
     await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token}); m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; await loadFront(); renderFront();
       if (S.call && await speakText(r.done) && voiceCaps().stt && !S.demoing) listen(); }); },
   async gbRun() { await guard(async () => { toast('比較中…', 'w'); const r = await api('POST', '/api/graph-bench/run', {}); toast('✓ ' + r.last.verdict.split('。')[0]); await renderBack(); $('gbcard') && $('gbcard').scrollIntoView({block: 'start'}); }); },
+  async coreCheck() { await guard(async () => { toast('合約測試中…', 'w'); const r = await api('POST', '/api/connectors/check', {}); toast(r.last.ok ? `✓ 合約測試全部通過（${r.last.passed} 項）` : `合約測試 ${r.last.passed}／${r.last.total} 通過`, r.last.ok ? '' : 'w'); await renderBack(); $('corecard') && $('corecard').scrollIntoView({block: 'start'}); }); },
+  async coreDl() { await guard(async () => { await dl('/api/connectors/openapi.json', 'finpulse-core-api.json'); toast('✓ 已下載核心系統介面規格'); }); },
+  async coreDrill(sys, mode) { await guard(async () => { await api('POST', '/api/connectors/drill', {system: sys, mode: mode, minutes: 3}); toast(mode ? '已開始演練：這個系統 3 分鐘內查不到；到前台問問看' : '已結束演練'); await renderBack(); $('corecard') && $('corecard').scrollIntoView({block: 'start'}); }); },
   async capHttp() { await guard(async () => { toast('HTTP 實測中，大約 30 秒…', 'w'); await api('POST', '/api/capacity/http', {}); toast('✓ HTTP 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
   async capRun() { await guard(async () => { toast('實測中，大約 15 秒…', 'w'); await api('POST', '/api/capacity/run', {}); toast('✓ 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
   async capAssume() { const q = [...document.querySelectorAll('[id^=cap_]')].map(i => i.id.slice(4) + '=' + encodeURIComponent(i.value)).join('&'); S.tab.capq = '?' + q; await guard(renderBack); },
@@ -2216,6 +2248,7 @@ const A = {
       `<button class="b bad" data-fp="${ONK}" data-onclick="A.reset()">重置所有示範資料</button>`); },
   async demo(i) { if (S.demoing) return toast('上一段還在執行，請稍候', 'w'); S.demoing = true; S.shell = true; appClass(); $('drawer').classList.remove('on'); $('drawer').dataset.k = '';  // 示範要看執行軌跡與模擬事件：手機上改回完整畫面
     const s = DEMOS[i]; demoBar(`${i + 1}　${s.t}`, '準備中…');
+    await api('POST', '/api/connectors/drill', {system: '*', mode: ''}).catch(() => {});  // 上一段（第 16 段）的斷線演練沒結束就跳段：先恢復，免得拖垮其他段
     try { const next = await s.run(i); demoBar(`${i + 1}　${s.t}`, (next && next.say) || s.done, next && next.btn, next && next.fn, i); }
     catch (e) { demoBar(`${i + 1}　${s.t}`, '這一段沒有跑完：' + e.message, null, null, i, true); }
     S.demoing = false; },

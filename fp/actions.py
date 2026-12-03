@@ -17,7 +17,7 @@ import secrets
 import time
 
 from . import expr
-from .connectors import MockBank
+from . import connectors
 from .store import now
 
 
@@ -34,7 +34,7 @@ CARD_TOOLS = ("freeze_card", "unfreeze_card")  # 對象是單一張卡（最近�
 
 def _target(store, cfg, cid, conv_id):
     """暫停／恢復的是哪張卡：照提出這個動作的那則回覆記下的卡（客戶點名的、或盜刷那筆的卡）。"""
-    bank = MockBank(cfg)
+    bank = connectors.bank(cfg)
     held = [k["id"] for k in bank.customer(cid)["cards"]]
     row = store.q("SELECT reply FROM conversations WHERE id=?", (conv_id,)) if conv_id not in (None, "") else []
     try:
@@ -47,7 +47,7 @@ def _target(store, cfg, cid, conv_id):
 
 
 def _card(cfg, cid, tool="", card=None):
-    bank = MockBank(cfg)
+    bank = connectors.bank(cfg)
     if tool in CARD_TOOLS:
         if card == "*":
             held = [k["id"] for k in bank.customer(cid)["cards"]]
@@ -146,6 +146,9 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
     c = cfg.get("mock_customers", {}).get(cid)
     if not c:
         raise ActionError("PoC 只開放三位示範客戶代為辦理")
+    bank = connectors.bank(cfg)
+    if bank.remote:  # 設了 FP_CORE_URL：照介面規格呼叫行內系統辦理，狀態以行內系統為準
+        return _perform_remote(store, cfg, user, cid, name, channel, a, asked, agents, bank)
     before, after = dict(c), dict(c)
     card = None
     if a["tool"] == "set_ebill":
@@ -184,6 +187,74 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
     store.audit(user, "代客戶辦理", f"{cid}：{name}",
                 f"客戶當下同意（{channel}，對話 #{asked['conv_id']}）；顯示確認 {asked['at']}、按同意 {now()}；確認文字：{asked['shown']}；結果：完成")
     return {"done": done, "undo": a.get("undo", ""), "agent": agents[0]["name"], "changed": {k: after[k] for k in after if before.get(k) != after.get(k)}}
+
+
+def _perform_remote(store, cfg, user, cid, name, channel, a, asked, agents, bank):
+    """寫入走行內系統：Idempotency-Key 由這次同意產生（同一次同意重送只會辦一次）；行內回錯照實告訴客戶，不記成完成。"""
+    tool = a["tool"]
+    try:
+        if tool == "set_ebill":
+            ops = [("ebill", None)]
+        else:
+            card = _target(store, cfg, cid, asked["conv_id"])
+            fz = bank.frozen(cid)
+            held = [k["id"] for k in bank.cards(cid)]
+            if card == "*":
+                ids = [k for k in held if k not in fz] if tool == "freeze_card" else [k for k in held if k in fz]
+                if not ids:
+                    raise ActionError("這些卡都已經暫停了" if tool == "freeze_card" else "目前沒有暫停中的卡")
+            else:
+                ids = [card]
+            ops = [("freeze" if tool == "freeze_card" else "unfreeze", k) for k in ids]
+    except connectors.Unavailable as e:
+        raise ActionError(f"{connectors.SYSTEMS.get(e.system, {}).get('name', '行內系統')}暫時查不到，這次沒有辦理，請稍後再試或轉接專員")
+    if not _consume(store, asked["id"]):
+        store.audit(user, "代辦同意驗證失敗", f"{cid}：{name}", "已經用過（同時送出）")
+        raise ActionError(BAD)
+    done_ids, err, unsure = [], "", False
+    for op, card in ops:
+        # 冪等鍵：客戶代號＋這次同意（隨機代碼的雜湊）＋動作＋卡片。同一次同意重送只辦一次；換資料庫、多個環境接同一個閘道也不會撞號
+        key = f"fp-{cid}-{asked['hash'][:32]}-{op}-{card or ''}"
+        try:
+            r = bank.write(op, cid, card, key=key)
+            done_ids.append(r.get("request_id", ""))
+        except connectors.Unavailable as e:
+            # 逾時或回應壞掉：行內系統可能其實已經辦好了。重查一次狀態，照實記錄（審查：不能把「不知道」記成「未完成」）
+            got = _verify(cfg, cid, op, card)
+            if got is True:
+                done_ids.append("（逾時後查證已完成）")
+                continue
+            err = f"{connectors.SYSTEMS.get(e.system, {}).get('name', '行內系統')}沒有回應"
+            unsure = got is None
+            break
+        except connectors.ConnectorError as e:
+            err = str(e)[:60]
+            break
+    result = "完成" if not err else ("結果未確認：" if unsure else "部分完成：" if done_ids else "未完成：") + err
+    store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (now(), cid, name, tool, asked["shown"], channel, asked["conv_id"], user.get("id", ""), result, asked["at"], asked["id"]))
+    store.audit(user, "代客戶辦理", f"{cid}：{name}",
+                f"客戶當下同意（{channel}，對話 #{asked['conv_id']}）；顯示確認 {asked['at']}、按同意 {now()}；確認文字：{asked['shown']}；"
+                f"行內系統交易序號：{'、'.join(x for x in done_ids if x) or '無'}；結果：{result}")
+    if err and unsure:
+        raise ActionError(f"行內系統回應逾時，還在確認是否已經辦好（{err}）。請先不要重複操作，稍後再問我一次狀態，或按「轉接客服」由專員確認")
+    if err:
+        raise ActionError(f"這次沒有辦理完成（{err}），請稍後再試或轉接專員；已經辦好的部分不會重複辦理")
+    card = ops[0][1] if len(ops) == 1 else ("*" if ops and ops[0][1] else None)
+    done = a["done"].replace("{card}", _card(cfg, cid, tool, card if tool in CARD_TOOLS else None))
+    return {"done": done, "undo": a.get("undo", ""), "agent": agents[0]["name"], "changed": {"core_request_ids": [x for x in done_ids if x]}}
+
+
+def _verify(cfg, cid, op, card):
+    """寫入逾時後重查狀態：True＝其實已經辦好、False＝確定沒辦、None＝還是查不到。"""
+    try:
+        b = connectors.bank(cfg)
+        if op == "ebill":
+            return bool(b.customer(cid).get("ebill"))
+        fz = b.frozen(cid)
+        return (card in fz) if op == "freeze" else (card not in fz)
+    except connectors.ConnectorError:
+        return None
 
 
 def recent(store, limit=20):

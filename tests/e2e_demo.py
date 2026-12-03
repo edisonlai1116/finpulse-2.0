@@ -88,6 +88,7 @@ async def main():
         await run(15, ["放進永豐 App", "App 收到「handoff」訊息", "附一次性交接代碼"], "看 App 端要寫的程式", ["/v1/embed/sessions", "FinPulseAndroid"])
         fr = pg.frame_locator("#embfr")
         assert "幣倍卡" in await fr.locator("#emsg").inner_text()  # 嵌入頁裡真的回答了
+        await run(16, ["合約測試", "查不到您的權益系統資料", "免年費", "權益系統斷線中"], "結束演練，看介面規格", ["行內系統怎麼接", "合約測試結果", "全部通過"])
         await run(4, ["影響評估", "原本通過、改完不通過"], "退回，請陳專員改好再送", ["這次沒有題目退步"], more=[("核准，回前台再問一次", ["NT$1,000"])])  # 第 13 段把上限復原了：再跑一次第 4 段要重新走變更單
         await run(4, ["NT$1,000", "之前示範時核准"])  # 再按一次不會壞：已經改過就直接問
         await b.close()

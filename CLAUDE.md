@@ -32,6 +32,7 @@
 - Agent、情境、規則、護欄是設定庫裡的 JSON（初始內容在 `fp/seed.py`），不是程式。新能力優先做成「可設定」。
 - 知識放在 `knowledge/`（Markdown，Obsidian 可開），是 notes 集合的初始內容；檢索在 `fp/knowledge.py`。改檢索邏輯後一定要跑題庫，確認「該答的答對、不該答的不答」。
 - Agent 只能透過 `fp/tools.py` 的閘道取得資料。新資料來源＝新工具，不要在情境裡直接讀資料。
+- 核心系統介接（`fp/connectors.py`）：介面規格（`SYSTEMS`、`OPS`）只有這一份，畫面、OpenAPI、合約測試都由它產生；新資料來源先加進規格（路徑、欄位、時間預算、錯誤），MockBank 與 HttpBank 都要實作，`tests/test_connectors.py` 的合約測試要全過。服務客戶的地方用 `connectors.bank(cfg)`（斷線演練只影響它），背景計算（母體索引、擂台）直接用 `MockBank`。查不到一律丟 `Unavailable`，不能回 0 或空清單讓 Agent 當成「沒有」；情境裡被接住後改說查不到（高風險給 24 小時專線）。核心系統的金鑰只放環境變數 `FP_CORE_TOKEN`。
 - 條件與樣板用 `fp/expr.py` 的受限語言，不要用 `eval`。
 - 任何設定變更都走 `fp/governance.py` 的變更單（風險分級、覆核、版本、稽核）。
 - AI 學習（`fp/learn.py`）分兩個迴圈：外迴圈（接收訊號 → 整理背景 → 背景足夠才派工，不夠的留在「還在累積」）、內迴圈（重現 → 提出改法 → 獨立驗證 → 沒過換一個改法再試，最多三次 → 帶著證據回報）。每件建議的 `evidence.trail` 要記下走過的步驟；新增訊號或建議種類時兩圈都要接上，驗證不能由提出改法的模型自己說了算，換過改法才通過的一律請人確認。
@@ -80,7 +81,7 @@ rm -f /tmp/fp_e2e.db* && rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault  
 FP_VAULT=/tmp/fp_vault FP_VAULT=/tmp/fp_vault FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定；FP_VAULT 指到暫存資料夾，測試產生的筆記草稿才不會寫進 knowledge/ 被誤提交（踩過兩次）。--reset 不清帳號密碼：重跑 e2e.py 要換一個新的 --db 檔名
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
-python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十五段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
+python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十六段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。端對端測試會把 AI 草稿寫進 `knowledge/`（伺服器用檔案資料庫時會同步知識庫資料夾），跑完先 `git status knowledge/`，測試產生的草稿不要提交（踩過：CI 因此失敗）。

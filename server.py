@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
+from fp import connectors, contract
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -379,6 +380,8 @@ def _v1(h, method, path):
         if e.status not in (401, 429):
             apigw.failed(STORE, client)
         return e.status, e.body(), ([("Retry-After", str(e.retry_after))] if e.retry_after else [])
+    except connectors.Unavailable:  # 行內系統查不到：App 收到 503＋Retry-After，可以請客戶稍後再試
+        return 503, {"error": {"code": "core_unavailable", "message": "行內系統暫時無法回應，請稍後再試"}}, [("Retry-After", "30")]
     except Exception:
         import traceback
         traceback.print_exc()
@@ -523,6 +526,8 @@ def _embed_api(h, method, path):
         return e.status, e.body(), []
     except apigw.ApiError as e:
         return e.status, e.body(), ([("Retry-After", str(e.retry_after))] if e.retry_after else [])
+    except connectors.Unavailable:
+        return 503, {"error": {"code": "core_unavailable", "message": "行內系統暫時無法回應，請稍後再試"}}, [("Retry-After", "30")]
     except Exception:
         import traceback
         import uuid
@@ -1314,6 +1319,76 @@ def capacity_run(req):
     return {"last": c}
 
 
+# ---------------------------------------------------------------- 核心系統介接（介面規格、合約測試、斷線演練）
+
+CORE_CHECK = {}  # 最近一次合約測試（這個程序的記憶體）
+
+
+@route("GET", "/api/connectors")
+def connectors_get(req):
+    """畫面「核心系統介接」：介面規格、目前接的是模擬資料還是 HTTP、各系統實測、最近一次合約測試、演練狀態。"""
+    return {"systems": [{"id": k, "name": v["name"], "what": v["what"]} for k, v in connectors.SYSTEMS.items()],
+            "ops": [dict({k: o.get(k) for k in ("id", "system", "kind", "method", "path", "title", "budget_ms", "used_by", "consent", "query")},
+                         fields=[{"name": n, "type": f["type"], "required": f["required"], "desc": f["desc"]} for n, f in o["returns"]["fields"].items()])
+                    for o in connectors.OPS],
+            "errors": [{"code": c, "what": w, "then": t} for c, w, t in connectors.ERRORS],
+            "status": connectors.status(), "last": CORE_CHECK.get("last"), "demo": accounts.mode(STORE) == "demo"}
+
+
+@route("GET", "/api/connectors/openapi.json")
+def connectors_openapi(req):
+    """下載給行內核心系統（或 API 閘道）團隊的介面規格。"""
+    return Raw(json.dumps(connectors.openapi(), ensure_ascii=False, indent=2).encode("utf-8"), "application/json; charset=utf-8", "finpulse-core-api.json")
+
+
+@route("POST", "/api/connectors/check")
+def connectors_check(req):
+    """對目前接的連接器跑合約測試（只測查詢，不寫入）。HTTP 版就是真的去打行內系統。"""
+    if req.user["role"] not in ("data", "admin", "manager"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能執行合約測試")
+    cfg = STORE.snapshot()
+    b = connectors.bank(cfg, drill=False)
+    # 測試客戶：接行內系統時用 FP_CORE_TEST_CIDS（行內測試環境的去識別化客戶，逗號分隔）；模擬資料用三位示範客戶＋一位模擬母體
+    env_cids = [x.strip() for x in os.environ.get("FP_CORE_TEST_CIDS", "").split(",") if x.strip()]
+    cids = env_cids or (sorted(cfg.get("mock_customers", {}))[:3] + [x for x in (population.norm("1"),) if x])
+    biz = cfg["settings"]["business"]
+    r = contract.run(b, cids, month=biz.get("last_month"), since=biz.get("recent_since"), repeat=5)
+    r["connector"] = "HTTP（" + connectors.status()["url"] + "）" if b.remote else "模擬資料"
+    r["self_check"] = not b.remote
+    CORE_CHECK["last"] = r
+    STORE.audit(req.user, "執行核心系統合約測試", r["connector"], f"通過 {r['passed']}／{r['total']}" + ("" if r["ok"] else "；未通過：" + "、".join(
+        dict.fromkeys(x["title"] + x["check"].split("：")[-1] for x in r["rows"] if not x["ok"]))[:200]))
+    return {"last": r}
+
+
+@route("POST", "/api/connectors/drill")
+def connectors_drill(req):
+    """示範：讓某個行內系統「斷線」幾分鐘，看 Agent 怎麼回（只影響這個程序、時間到自動恢復）。"""
+    demo_only("行內系統斷線演練")
+    sysid, mode = str(req.body.get("system", "")), str(req.body.get("mode", ""))
+    if sysid == "*" and not mode:  # 全部結束（示範腳本換段時呼叫；結束是安全的，任何角色都可以）
+        had = list(connectors.drills())
+        for k in had:
+            connectors.drill(k, "")
+        if had:
+            STORE.audit(req.user, "行內系統斷線演練", "、".join(connectors.SYSTEMS[k]["name"] for k in had), "結束")
+        return {"drills": connectors.drills()}
+    if mode and req.user["role"] not in ("data", "admin", "manager"):  # 一開就影響整台伺服器的所有人
+        raise governance.Forbidden(f"{req.user['role_name']}不能開始斷線演練")
+    if sysid not in connectors.SYSTEMS:
+        raise Http(400, "沒有這個系統")
+    try:
+        minutes = float(req.body.get("minutes", 3) or 3)
+    except (TypeError, ValueError):
+        raise Http(400, "minutes 要是數字（分鐘）")
+    try:
+        d = connectors.drill(sysid, mode, min(minutes, 10))
+    except ValueError:
+        raise Http(400, "演練方式只有 down（斷線）與 timeout（逾時）")
+    STORE.audit(req.user, "行內系統斷線演練", connectors.SYSTEMS[sysid]["name"], {"down": "開始：斷線", "timeout": "開始：逾時"}.get(mode, "結束"))
+    return {"drills": d}
+
+
 # ---------------------------------------------------------------- 關聯圖
 
 @route("GET", "/api/graph")
@@ -1350,7 +1425,7 @@ def customer(req, cid):
     if fo and cid not in cfg.get("mock_customers", {}):
         raise Http(403, "試用帳號只能查看示範客戶")
     limit(req, "customer_view")
-    bank = MockBank(cfg)
+    bank = connectors.bank(cfg, drill=False)
     c = bank.customer(cid)
     _viewed(req, c["id"])
     _view_alert(req, c["id"])
@@ -2249,6 +2324,9 @@ class Handler(BaseHTTPRequestHandler):
                        headers=[("Retry-After", str(e.retry_after))] if e.retry_after else ())
         except governance.Forbidden as e:
             self._send(403, {"error": str(e)})
+        except connectors.Unavailable as e:  # 行內系統查不到（逾時、斷線）：回 503 讓畫面說「稍後再試」，不是 500
+            self._send(503, {"error": f"{connectors.SYSTEMS.get(e.system, {}).get('name', '行內系統')}暫時查不到，請稍後再試", "code": "core_unavailable"},
+                       headers=[("Retry-After", "30")])
         except governance.Invalid as e:
             self._send(422, {"error": str(e)})
         except KeyError as e:

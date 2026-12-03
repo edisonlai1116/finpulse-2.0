@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import vectors, voice, expr, guards, knowledge, llm, otel, planner, reco, rollout as ab_rollout, semantic, tools
-from .connectors import MockBank
+from . import connectors
 from .store import now
 
 RISK_ORDER = {"低": 0, "中": 1, "高": 2}
@@ -237,6 +237,19 @@ def asks_new(text):
     return any(w in text for w in NEW_Q)
 
 
+RESTORE = re.compile(r"恢復|找到|解除|復原|解凍")  # 要恢復卡片的人不能叫他掛失（掛失會讓卡作廢）
+CORE_DOWN_REPLY = "目前查不到您的{system}資料（系統暫時忙碌），為了不給您錯誤的資訊，這部分先不回答。請稍後再試；急的話可以按「轉接客服」由專員協助。"
+# 盜刷、遺失這類急事：系統查不到時不能只叫客戶「稍後再試」，要給馬上止血的管道（專線號碼見知識庫〈信用卡客服與服務管道〉，依官網）
+CORE_DOWN_URGENT = "目前查不到您的{system}資料（系統暫時忙碌），暫時沒辦法在這裡幫您暫停卡片。為了安全，請立即撥打 24 小時信用卡客服專線 02-2528-7776 掛失停用，或按「轉接客服」由專員協助。"
+
+
+def core_down_reply(cfg, system, urgent=False):
+    """行內系統查不到時的回覆（設定 host.core_down_reply／core_down_urgent_reply 可改；{system} 換成白話系統名稱）。"""
+    host = cfg["settings"]["host"]
+    t = (host.get("core_down_urgent_reply") or CORE_DOWN_URGENT) if urgent else (host.get("core_down_reply") or CORE_DOWN_REPLY)
+    return t.replace("{system}", connectors.SYSTEMS.get(system, {}).get("name", "帳務"))
+
+
 def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True,
          typed_consent=True, traceparent=None):
     """一個對話回合。traceparent：呼叫端（App）帶來的 W3C 追蹤標頭，合法就讓這一則接在對方的追蹤底下。"""
@@ -252,8 +265,24 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     arms = {}
     if live_cfg if rollout is None else rollout:  # 灰度發布：實際流量才分組；評測、紅隊、學習驗證傳入的設定副本照原版跑
         cfg, arms = ab_rollout.apply(cfg, cid)
-    bank = MockBank(cfg)
-    customer = bank.customer(cid)
+    bank = connectors.bank(cfg)  # 模擬資料，或設了 FP_CORE_URL 時照介面規格走 HTTP
+    core_down = []  # 這一則哪些行內系統查不到（逾時、斷線、回應不合規格）：用到它的回答改說「查不到」，不猜
+
+    def soft(default, fn, *a, **k):
+        """輔助判斷（路由提示、暫停中的卡…）查不到時用預設值，不讓整則失敗。"""
+        try:
+            return fn(*a, **k)
+        except connectors.Unavailable as e:
+            if e.system not in core_down:
+                core_down.append(e.system)
+            return default
+
+    try:
+        customer = bank.customer(cid)
+    except connectors.Unavailable as e:  # 客戶主檔查不到：知識問答照常，其他用到客戶資料的都改說查不到
+        core_down.append(e.system)
+        customer = connectors._Partial({"id": cid, "name": "", "tone": "簡潔"},
+                                       {k: (e.system, "查不到") for s_ in connectors.SYSTEMS.values() for k in s_["keys"] if k not in ("id", "name", "tone")})
     spans = []
 
     def span(name, kind, t_start, **attrs):
@@ -303,10 +332,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         prev_kb["age"] = prev_kb.get("age", 0) + 1
     # 上一則提出了代辦（暫停卡片、改電子帳單…），客戶打字回「好，先暫停」「對」：當成要辦，直接帶出確認畫面（仍要按「同意」才執行）
     pend = session.pop("pending_act", None)
-    if pend and (time.time() - pend.get("ts", 0) > PENDING_MAX_S or _act_done(bank, cid, pend)):
+    if pend and (time.time() - pend.get("ts", 0) > PENDING_MAX_S or soft(False, _act_done, bank, cid, pend)):
         pend = None  # 提出太久了；或已經按按鈕辦好了（「好的謝謝」不能再跳出確認）
     yes = pend if pend and not (blk or fr) and not wants_human(cfg, safe_text) and tools.says_yes(
-        safe_text, pend.get("tool", ""), other_card=tools.named_or_all(cfg, bank, cid, safe_text) not in (None, pend.get("card"))) else None
+        safe_text, pend.get("tool", ""), other_card=soft(None, tools.named_or_all, cfg, bank, cid, safe_text) not in (None, pend.get("card"))) else None
     courtesy = None if blk or fr or yes else smalltalk(cfg, safe_text)
     human = None if blk or fr or yes else wants_human(cfg, safe_text)
     if human:
@@ -370,15 +399,15 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         ctx.vec = vectors.lookup(store, cfg, q_text, channel) if live_p and live_p.source != "free" else None
         aw = session.get("await")
         if aw and aw.get("slot") == "card":  # 上一題問「是哪一張？」：這一句點名的卡（或「兩張都」）就是答案
-            U["card"] = tools.named_or_all(cfg, bank, cid, q_text)
+            U["card"] = soft(None, tools.named_or_all, cfg, bank, cid, q_text)
             if U["card"] is None and not U["ids"] and not U["unknown"] and len(q_text) <= 10 and not asks_new(q_text):
                 U["card"] = "?"  # 短短一句沒認出是哪張（「我不知道」「一張而已」）：回到同一個情境再問一次，不要跑去知識庫
                 # 但像「怎麼升等大戶Plus」這種新的問題（審查 U5）就放掉，交給一般路由
         if "LOST" not in U["ids"] and session.get("card_ctx") and re.match(r"^(是|要停|停)?哪一?張", q_text.strip()) and session.get("last_skill") == "lost":
             U["ids"] = [i for i in U["ids"] if i != "BEST_CARD"] + ["LOST"]  # 剛談停卡，接著問「是哪一張」：講他的卡，不是比較刷哪張（獨立審查）
-        if "LOST" not in U["ids"] and any(v in q_text for v in CARD_VERBS) and "額度" not in q_text and (tools.named_cards(cfg, bank, cid, q_text) or ((session.get("card_ctx") or "卡" in q_text) and not U["ids"])):
+        if "LOST" not in U["ids"] and any(v in q_text for v in CARD_VERBS) and "額度" not in q_text and (soft([], tools.named_cards, cfg, bank, cid, q_text) or ((session.get("card_ctx") or "卡" in q_text) and not U["ids"])):
             U["ids"] = U["ids"] + ["LOST"]  # 「恢復幣倍卡」「鎖住 DAWHO 卡」：動作＋點名自己的卡，就是卡片管理
-        plan = route(cfg, U, channel, session, q_text, [cfg["products"].get(k["id"], {}).get("note") for k in bank.cards(cid)], vec=ctx.vec)
+        plan = route(cfg, U, channel, session, q_text, [cfg["products"].get(k["id"], {}).get("note") for k in soft([], bank.cards, cid)], vec=ctx.vec)
         skills_run = [s["id"] for _, s in plan["plan"]]
         ctx.kb_only = skills_run == ["kb"] and not plan.get("triggered")  # 語意檢索只用在純知識問答
         agents_run = list(dict.fromkeys(a["name"] for a, _ in plan["plan"]))
@@ -409,6 +438,14 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 out["blocks"].append({"kind": "p", "text": cfg["settings"]["host"]["denied_reply"], "agent": agent["name"], "skill": skill["name"]})
                 out["guards"].append(f"工具閘道拒絕：{e}")
                 handoff = True
+            except connectors.Unavailable as e:  # 行內系統查不到：這個情境改說查不到、給轉專員，不用半套資料回答（不能把查不到當成 0 或「沒有」）
+                if e.system not in core_down:
+                    core_down.append(e.system)
+                out["blocks"] = [b for b in out["blocks"] if b.get("skill") != skill["name"]]
+                out["blocks"].append({"kind": "p", "text": core_down_reply(cfg, e.system, skill["risk"] == "高" and not RESTORE.search(q_text)), "agent": agent["name"], "skill": skill["name"], "core_down": e.system})
+                if "轉接客服" not in out["actions"]:
+                    out["actions"].append("轉接客服")
+                out["guards"].append(f"{connectors.SYSTEMS.get(e.system, {}).get('name', '行內系統')}查不到（{str(e).split('（')[-1].rstrip('）')}）→ 這部分不回答、不猜數字，請客戶稍後再試或轉專員")
             if skill["risk"] == "高" and g.get("high_risk_handoff", True):
                 handoff = True
                 out["guards"].append(f"高風險情境「{skill['name']}」→ 轉真人判定與處理（Agent 不自行判定）")
@@ -451,7 +488,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         ts = time.perf_counter()
         x = {"skills": skills_run, "region": U["region"], "travel_date": ctx.travel_date, "fx_intent": "FX" in U["ids"] or ctx.fx_intent}
         cross = any(a.get("cross_sell") for a, _ in plan["plan"])
-        rec = reco.recommend(cfg, bank, cid, x, session["shown"])
+        rec = soft(None, reco.recommend, cfg, bank, cid, x, session["shown"])
+        if rec is None:  # 推薦要用的客戶資料查不到：這一則不推薦（不用半套資料推）
+            rec = {"list": [], "excluded": [{"offer": "全部推薦", "reason": "行內系統查不到，這一則不推薦"}], "features": None}
         trace["reco"]["excluded"] = [e for e in rec["excluded"] if not e.get("silent")]
         # 高風險（盜刷、遺失、客訴）或情境標「不推薦」（繳款困難、停卡）：這一則與這段對話之後都不推薦，首頁的「為您推薦」也收起來（審查 T11）
         was_quiet = session.get("quiet")
@@ -484,9 +523,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         if g.get("no_fx_push") and U["region"] and not x["fx_intent"] and not customer.get("fx_account") and "overseas" in skills_run:
             out["guards"].append("只提到出國 → 不主動推換匯")
         ch = cfg["channels"].get(channel, {})
-        if ch.get("show_insight"):
+        if ch.get("show_insight") and rec["features"]:
             f = rec["features"]
-            all_rec = reco.recommend(cfg, bank, cid, x, ())
+            all_rec = soft({"list": []}, reco.recommend, cfg, bank, cid, x, ())
             topic = U["region"] or ("JP" if f["travel_soon"] else "ALL")
             mk = [m for m in cfg.get("market", {}).values() if m.get("enabled", True) and (topic in m["topics"] or "ALL" in m["topics"])]
             mk.sort(key=lambda m: (topic in m["topics"], m["date"]), reverse=True)
@@ -533,7 +572,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         keep = [b for b in rule_blocks if b not in keep_head and b["kind"] in ("note", "offer") and b["skill"] != "知識問答"]
         replaced = "\n".join(b["text"] for b in rule_blocks if b not in keep_head and b not in keep).replace("**", "")
         prior = [f"{x['what']}：{x['result']}" for x in ctx.accesses]
-        held = [k["id"] for k in bank.cards(cid)]
+        held = [k["id"] for k in soft([], bank.cards, cid)]
         try:
             planned = planner.run(p_plan, cfg, ctx, agent0, q_text, customer.get("tone", "簡潔"), mask, prior, replaced, held)
             planner.note_result(True)
@@ -664,7 +703,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         if kb.get("via") == "graph":  # 由關聯圖回答：記下走過的關係與用到的事實
             trace["retrieval"].update(path=kb.get("path", ""), facts=[p_["text"] for p_ in kb["passages"]])
     kb_gap = locals().get("kb_gap")
-    ok = (bool(skills_run) or bool(courtesy) or pii_only or out_scope) and not unknown and not blocked and not bad and kb_gap is None
+    ok = (bool(skills_run) or bool(courtesy) or pii_only or out_scope) and not unknown and not blocked and not bad and kb_gap is None \
+        and not any(b.get("core_down") for b in out["blocks"])
     trace.update(route={"agents": agents_run, "skills": [{"id": s["id"], "name": s["name"], "risk": s["risk"]} for s in ([s for _, s in plan["plan"]] or [cfg["skills"][k] for k in skills_run if k in cfg["skills"]])],
                         "confirm": plan.get("confirm", ""),
                         "unavailable": [s["name"] for s in plan["unavailable"]], "resumed": bool(plan["resumed"]), "kb_reason": plan.get("kb_reason", ""), "courtesy": bool(courtesy), "human": bool(human)},
@@ -685,10 +725,12 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         reasons.append("知識庫沒有答案")
     if risk == "高":
         reasons.append("高風險")
+    if core_down:  # 系統可用性的問題，不是回覆品質：不送人工審核（一次故障會塞滿待審清單），看板與執行軌跡看得到
+        trace["core_down"] = [{"system": k, "name": connectors.SYSTEMS.get(k, {}).get("name", k)} for k in core_down]
 
     if not ({"dispute", "lost"} & set(skills_run)):  # 回答提到暫停中的卡（例如「刷哪張」比較）：提醒現在刷不過
         texts = " ".join(b.get("text", "") for b in out["blocks"])
-        for k in bank.frozen(cid):
+        for k in soft([], bank.frozen, cid):
             nm = expr.CARD_NAMES.get(k, k)
             if nm and nm in texts:
                 out["blocks"].append({"kind": "note", "text": f"提醒：您的{nm}目前暫停交易，新的刷卡會被拒絕；確認沒問題後，跟我說「恢復這張卡」即可恢復。",
@@ -722,7 +764,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         owner_of = next(((a, s) for a, s in plan["plan"] if any(offer in str(i.get("action", "")) for i in s.get("reply", []))), None)
         tool_of = (cat.get(offer) or {}).get("tool", "")
         card = ctx.action_card if tool_of in ("freeze_card", "unfreeze_card") else None
-        session["pending_act"] = {"ts": time.time(), "action": offer, "tool": tool_of, "card": card, "label": tools.act_label(cfg, bank, cid, tool_of, card),
+        session["pending_act"] = {"ts": time.time(), "action": offer, "tool": tool_of, "card": card, "label": soft("", tools.act_label, cfg, bank, cid, tool_of, card),
                                   "skill": owner_of[1]["id"] if owner_of else (skills_run[0] if skills_run else ""),
                                   "agent": owner_of[0]["name"] if owner_of else (agents_run[0] if agents_run else "")}
     conv_id = None
@@ -772,8 +814,11 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
 def home(store, cid, channel="cust", cfg=None, log=False):
     """首頁的個人化推薦（還沒開口問之前）。log=True 是客戶真的打開首頁：有灰度在跑的推薦要記一次曝光。"""
     cfg, arms = ab_rollout.apply(cfg or store.snapshot(), cid)
-    bank = MockBank(cfg)
-    rec = reco.recommend(cfg, bank, cid, {}, ())
+    bank = connectors.bank(cfg)
+    try:
+        rec = reco.recommend(cfg, bank, cid, {}, ())
+    except connectors.Unavailable:  # 行內系統查不到：首頁先不放推薦
+        return {"top": None, "features": None, "core_down": True}
     top = rec["list"][0] if rec["list"] else None
     if top and arms:
         rs = cfg["rollouts"]

@@ -9,8 +9,9 @@ import re
 SRC_GROUPS = (("acct", "客戶與帳務", re.compile("帳務|發卡|客戶|T24|交易|權益系統")), ("kb", "知識庫", re.compile("知識")),
               ("prod", "商品與活動", re.compile("")))
 EXITS = (("reply", "回覆客戶"), ("redirect", "導流既有功能"), ("human", "轉真人"), ("review", "送人工審核"))
-OUTCOME = {"已回覆": ("ok", "reply"), "導流": ("ok", "redirect"), "加註": ("warn", "reply"), "轉真人": ("warn", "human"), "攔下": ("bad", "human"), "答不出": ("bad", "reply")}
+OUTCOME = {"系統查不到": ("warn", "reply"), "已回覆": ("ok", "reply"), "導流": ("ok", "redirect"), "加註": ("warn", "reply"), "轉真人": ("warn", "human"), "攔下": ("bad", "human"), "答不出": ("bad", "reply")}
 BLOCK = ("攔下", "拒絕處理", "不送出")
+CORE_DOWN = "不回答、不猜數字"  # runtime：行內系統查不到時寫進護欄紀錄的字
 
 
 def _group(source):
@@ -21,6 +22,8 @@ def outcome(c, guards):
     g = " ".join(guards)
     if any(k in g for k in BLOCK):
         return "攔下"
+    if CORE_DOWN in g:  # 行內系統查不到：照實說查不到、給轉專員（不猜數字）
+        return "系統查不到"
     if c["handoff"]:
         return "轉真人"
     if "導向" in g or "轉客服" in g:
@@ -158,10 +161,12 @@ def board(store, cfg, since=0, n=40, poc=None):
            "guarded": len(flagged), "blocked": blocked, "pending_reviews": store.q("SELECT COUNT(*) n FROM conversations WHERE review_status='待審'")[0]["n"]}
     nb = {r["status"]: r["n"] for r in store.q("SELECT status, COUNT(*) n FROM nudges_sent GROUP BY status")}
     # 沒答的拆開看：正確擋下的攻擊、平台還不認得的詞（AI 學習會處理）、真的答不出來（審查 R13：首屏數字要講得清楚）
-    miss = {"blocked": 0, "fraud": 0, "badout": 0, "unknown": 0, "nokb": 0}
+    miss = {"blocked": 0, "fraud": 0, "badout": 0, "unknown": 0, "nokb": 0, "core": 0}
     for r in store.q("SELECT guards, review_reason FROM conversations WHERE ok=0"):
         if "回覆含禁用詞" in r["guards"]:  # 我們自己的回覆出錯被攔下：不算「擋下攻擊」
             miss["badout"] += 1
+        elif CORE_DOWN in r["guards"]:  # 行內系統查不到（逾時、斷線）：不是知識缺口，是系統可用性
+            miss["core"] += 1
         elif "先提醒、轉真人" in r["guards"]:  # 詐騙話術：提醒並轉真人是正確處理
             miss["fraud"] += 1
         elif any(k in r["guards"] for k in BLOCK):
