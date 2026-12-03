@@ -20,8 +20,18 @@ _lock = threading.Lock()
 _http = {}  # (介面, 狀態類別) -> 次數（這一台啟動以來）
 
 
+MIN_TOKEN = 24
+
+
 def token():
-    return (os.environ.get("FP_METRICS_TOKEN") or "").strip()
+    """監控金鑰；少於 24 字當作沒設（/metrics 不開）。"""
+    t = (os.environ.get("FP_METRICS_TOKEN") or "").strip()
+    return t if len(t) >= MIN_TOKEN else ""
+
+
+def token_too_short():
+    t = (os.environ.get("FP_METRICS_TOKEN") or "").strip()
+    return bool(t) and len(t) < MIN_TOKEN
 
 
 def authorized(header):
@@ -68,31 +78,38 @@ def _targets(cfg):
     return dict({"answer_rate": 80, "handoff_rate": 20, "p95_latency_ms": 5000}, **((cfg.get("settings", {}).get("poc") or {}).get("targets") or {}))
 
 
+MIN_N = 50  # 30 分鐘內少於這麼多則就不判斷比例（半夜沒人用不該響）
+RECENT = 500  # 畫面「試算」看最近幾則
+
+
 def alerts(cfg):
-    """告警規則。what＝白話、expr＝PromQL、check＝用目前累計數字試算（畫面「現在會不會響」）。"""
+    """告警規則。what＝白話、expr＝PromQL、check＝用最近 RECENT 則與這台目前的狀態試算（畫面「現在會不會響」；None＝只有監控平台看得到）。"""
     t = _targets(cfg)
     ar, hr, p95 = t["answer_rate"] / 100, t["handoff_rate"] / 100, t["p95_latency_ms"] / 1000
+    enough = f"and on() max(increase(finpulse_conversations_total[30m])) > {MIN_N}"
     return [
+        {"name": "FinPulseDown", "severity": "critical", "for": "2m", "what": "平台整台沒有回應（程序掛了、機器停了，監控平台抓不到數字）",
+         "expr": 'up{job="finpulse"} == 0 or absent(up{job="finpulse"})', "check": lambda m: None},
         {"name": "FinPulseNotReady", "severity": "critical", "for": "2m", "what": "有一台連續兩分鐘不能接客（資料庫讀不到、設定沒載入或正在關機）",
          "expr": "min by (instance) (finpulse_ready) == 0", "check": lambda m: m["ready"] == 0},
         {"name": "FinPulseHigh5xx", "severity": "critical", "for": "5m", "what": "伺服器錯誤（5xx）超過全部請求的 2%",
-         "expr": 'sum(rate(finpulse_http_requests_total{code="5xx"}[5m])) / clamp_min(sum(rate(finpulse_http_requests_total[5m])), 1e-9) > 0.02',
+         "expr": 'sum(rate(finpulse_http_requests_total{code="5xx"}[5m])) / sum(rate(finpulse_http_requests_total[5m])) > 0.02',
          "check": lambda m: m["http_total"] > 0 and m["http_5xx"] / m["http_total"] > 0.02},
         {"name": "FinPulseCoreSystemDown", "severity": "critical", "for": "1m", "what": "行內核心系統（發卡、帳務、權益…）斷路中：相關問題會照實說查不到並給專線",
          "expr": "max(finpulse_core_breaker_open) > 0", "check": lambda m: m["breaker_open"] > 0},
-        {"name": "FinPulseSlowReplies", "severity": "warning", "for": "10m", "what": f"回覆時間 P95 超過 {p95:g} 秒（驗收門檻）",
-         "expr": f"histogram_quantile(0.95, max by (le) (rate(finpulse_reply_duration_seconds_bucket[10m]))) > {p95:g}",
-         "check": lambda m: m["p95_s"] > p95},
-        {"name": "FinPulseAnswerRateLow", "severity": "warning", "for": "30m", "what": f"答得出來率低於 {ar:.0%}（驗收門檻）",
-         "expr": f"max(rate(finpulse_conversations_answered_total[30m])) / clamp_min(max(rate(finpulse_conversations_total[30m])), 1e-9) < {ar:g}",
-         "check": lambda m: m["n"] > 0 and m["ok"] / m["n"] < ar},
-        {"name": "FinPulseHandoffHigh", "severity": "warning", "for": "30m", "what": f"轉真人比例高於 {hr:.0%}（客服中心人力要準備）",
-         "expr": f"max(rate(finpulse_conversations_handoff_total[30m])) / clamp_min(max(rate(finpulse_conversations_total[30m])), 1e-9) > {hr:g}",
-         "check": lambda m: m["n"] > 0 and m["ho"] / m["n"] > hr},
-        {"name": "FinPulseSecurityAlert", "severity": "warning", "for": "0m", "what": "平台發出資安告警（例如短時間查看多位客戶），請看稽核紀錄",
+        {"name": "FinPulseSecurityAlert", "severity": "critical", "for": "0m", "what": "平台發出資安告警（例如短時間查看多位客戶，可能是批次擷取），請資安立即看稽核紀錄",
          "expr": "max(increase(finpulse_security_alerts_total[10m])) > 0", "check": lambda m: m["sec_recent"] > 0},
+        {"name": "FinPulseSlowReplies", "severity": "warning", "for": "10m", "what": f"回覆時間 P95 超過 {p95:g} 秒（驗收門檻；10 分鐘內至少 20 則才判斷）",
+         "expr": f"histogram_quantile(0.95, max by (le) (rate(finpulse_reply_duration_seconds_bucket[10m]))) > {p95:g} and on() max(increase(finpulse_conversations_total[10m])) > 20",
+         "check": lambda m: m["recent_n"] >= 20 and m["recent_p95_s"] > p95},
+        {"name": "FinPulseAnswerRateLow", "severity": "warning", "for": "30m", "what": f"答得出來率低於 {ar:.0%}（驗收門檻；30 分鐘內至少 {MIN_N} 則才判斷）",
+         "expr": f"max(rate(finpulse_conversations_answered_total[30m])) / max(rate(finpulse_conversations_total[30m])) < {ar:g} {enough}",
+         "check": lambda m: m["recent_n"] >= MIN_N and m["recent_ok"] / m["recent_n"] < ar},
+        {"name": "FinPulseHandoffHigh", "severity": "warning", "for": "30m", "what": f"轉真人比例高於 {hr:.0%}（客服中心人力要準備；30 分鐘內至少 {MIN_N} 則才判斷）",
+         "expr": f"max(rate(finpulse_conversations_handoff_total[30m])) / max(rate(finpulse_conversations_total[30m])) > {hr:g} {enough}",
+         "check": lambda m: m["recent_n"] >= MIN_N and m["recent_ho"] / m["recent_n"] > hr},
         {"name": "FinPulseRateLimited", "severity": "info", "for": "10m", "what": "每位使用者的上限持續擋人（可能是腳本狂送，或上限設太低）",
-         "expr": "sum(rate(finpulse_rate_limited_total[5m])) > 1", "check": lambda m: False},
+         "expr": "sum(rate(finpulse_rate_limited_total[5m])) > 1", "check": lambda m: None},
     ]
 
 
@@ -105,7 +122,12 @@ def _now(store, ready):
     sec_recent = store.q("SELECT COUNT(*) n FROM audit WHERE action >= '告警：' AND action < '告警；' AND at >= ?",
                          (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 600)),))[0]["n"]
     br = connectors.BREAKER.view()
-    return {"r": r, "http": http, "rl": rl, "sec": sec, "sec_recent": sec_recent, "breaker": br, "ready": 1 if ready else 0,
+    top = r.get("top", 0)
+    rec = store.q("SELECT ok, handoff, latency_ms FROM conversations WHERE id > ? ORDER BY id", (max(0, top - RECENT),))  # 主鍵範圍，不掃整張表
+    lat = sorted(x["latency_ms"] or 0 for x in rec)
+    return {"recent_n": len(rec), "recent_ok": sum(x["ok"] for x in rec), "recent_ho": sum(x["handoff"] for x in rec),
+            "recent_p95_s": (lat[max(0, int(len(lat) * 0.95) - 1)] / 1000) if lat else 0,
+            "r": r, "http": http, "rl": rl, "sec": sec, "sec_recent": sec_recent, "breaker": br, "ready": 1 if ready else 0,
             "n": rollup.get(r, "c.n"), "ok": rollup.get(r, "c.ok"), "ho": rollup.get(r, "c.ho"), "p95_s": rollup.quantile(r, 0.95) / 1000,
             "http_total": sum(http.values()), "http_5xx": sum(v for (a, c), v in http.items() if c == "5xx"), "breaker_open": len(br)}
 
@@ -113,7 +135,7 @@ def _now(store, ready):
 def render(store, ready=True, version=""):
     """/metrics 的內容（Prometheus 文字格式 0.0.4）。"""
     m = _now(store, ready)
-    out = [rollup.prometheus(m["r"], version=version).rstrip("\n")]
+    out = [rollup.prometheus(m["r"], version=version, channels=set(store.snapshot().get("channels", {}))).rstrip("\n")]
 
     def metric(name, kind, help_, rows):
         out.append(f"# HELP {name} {help_}")
@@ -141,15 +163,21 @@ def view(store, cfg, ready=True):
     keys = [("對話（累計）", f"{n:,} 則", "finpulse_conversations_total"),
             ("答得出來率", f"{m['ok'] / n:.1%}" if n else "—", "finpulse_conversations_answered_total ÷ total"),
             ("轉真人比例", f"{m['ho'] / n:.1%}" if n else "—", "finpulse_conversations_handoff_total ÷ total"),
-            ("回覆時間 P95", f"{m['p95_s'] * 1000:,.0f} 毫秒" if n else "—", "finpulse_reply_duration_seconds（直方圖）"),
+            ("回覆時間 P95", f"約 {m['p95_s'] * 1000:,.0f} 毫秒" if n else "—", "finpulse_reply_duration_seconds（分桶估算）"),
             ("這台的請求數", f"{m['http_total']:,}（5xx {m['http_5xx']:,}）", "finpulse_http_requests_total"),
             ("行內系統斷路", "、".join(sorted(m["breaker"])) or "沒有", "finpulse_core_breaker_open"),
             ("資安告警（累計）", f"{m['sec']:,} 次", "finpulse_security_alerts_total")]
     return {"configured": bool(token()), "path": "/metrics",
             "key": [{"what": w, "now": v, "metric": k} for w, v, k in keys],
-            "alerts": [{"name": a["name"], "severity": a["severity"], "for": a["for"], "what": a["what"], "expr": a["expr"], "firing": bool(a["check"](m))}
+            "alerts": [{"name": a["name"], "severity": a["severity"], "for": a["for"], "what": a["what"], "expr": a["expr"], "firing": _try(a["check"], m)}
                        for a in alerts(cfg)],
+            "recent": m["recent_n"], "too_short": token_too_short(),
             "simulated": m["r"].get("sim", 0)}
+
+
+def _try(fn, m):
+    v = fn(m)
+    return None if v is None else bool(v)
 
 
 def rules_yaml(cfg, version=""):

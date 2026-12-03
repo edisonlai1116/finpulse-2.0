@@ -148,7 +148,7 @@ def monitor(cfg, n=10000, seed=7):
     ]
     res = {"n": total, "full_ms": full, "summary_ms": summ, "poll_ms": poll, "incr_ms": incr, "proj_ms": round(proj),
            "steps": [{"what": w, "how": h, "result": r} for w, h, r in steps], "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-           "note": f"每 {rollup.BATCH:,} 則放開一次資料庫鎖：升級後或還原備份後的第一次補算，也不會讓發問卡住。回覆時間 P95 改用分桶直方圖（與 Prometheus 同算法）。"}
+           "note": f"記憶體副本比檔案資料庫快，推算偏樂觀（IT 用下面的工具在檔案資料庫量更準）。每 {rollup.BATCH:,} 則放開一次資料庫鎖：升級後或還原備份後的第一次補算，也不會讓發問卡住。回覆時間 P95 改用分桶直方圖（與 Prometheus 同算法）。"}
     LAST["monitor"] = res
     return res
 

@@ -68,6 +68,8 @@ def _channel(req, ch):
     ch = str(ch or "cust")
     role = STORE.snapshot().get("roles", {}).get(req.user.get("role", ""), {}) if getattr(req, "user", None) else {}
     allowed = role.get("channels")
+    if ch not in STORE.snapshot().get("channels", {}):  # 不認得的通路不收（獨立審查：任意文字會變成紀錄裡的通路、監控標籤）
+        raise Http(400, "沒有這個通路")
     if allowed and ch not in allowed:
         names = {"cust": "客戶 App", "staff": "行員助理"}
         raise Http(403, f"這個身分不能使用「{names.get(ch, ch)}」通路")

@@ -123,6 +123,43 @@ class RollupTest(unittest.TestCase):
             rollup.BATCH = old
         self.check_equal()
 
+    def test_two_connections_same_file_do_not_double_count(self):
+        import tempfile
+        from fp.store import Store
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "t.db")
+        a = server.make_store(path, reset=True)
+        for i, q in enumerate(QS * 3):
+            runtime.turn(a, ("C001", "C002", "C003")[i % 3], q, channel="cust")
+        b = Store(path)  # 另一條連線＝另一台機器
+        old = rollup.BATCH
+        rollup.BATCH = 2
+        try:
+            ths = [threading.Thread(target=rollup.refresh, args=(x,)) for x in (a, b, a, b)]
+            for t in ths:
+                t.start()
+            for t in ths:
+                t.join(60)
+        finally:
+            rollup.BATCH = old
+        self.assertEqual(rollup.get(rollup.read(a), "c.n"), len(QS) * 3)
+        a.close()
+        b.close()
+
+    def test_deleted_conversations_trigger_rebuild(self):
+        self.ask()
+        rollup.refresh(self.s)
+        self.s.x("DELETE FROM conversations WHERE id <= 3")  # 保存期限到期刪除（對話與軌跡一起）
+        self.s.x("DELETE FROM traces WHERE conv_id <= 3")
+        rollup._checked.clear()
+        self.check_equal()
+
+    def test_prometheus_channel_labels_only_known(self):
+        r = {"ch.cust": 2, "ch.C001 王小明": 1}
+        t = rollup.prometheus(r, channels={"cust", "staff"})
+        self.assertNotIn("王小明", t)
+        self.assertIn('channel="other"} 1', t)
+
     def test_quantile_and_prometheus(self):
         r = {}
         for ms in [8] * 90 + [180] * 9 + [4000]:

@@ -306,11 +306,12 @@ spec:
       securityContext: {{runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {{type: RuntimeDefault}}}}
       containers:
         # 單一登入：行內認證代理（例如 oauth2-proxy 接行內 IdP）驗完員工身分，帶 X-Forwarded-User 轉給 127.0.0.1:8080。
-        # /v1、/embed、/healthz、/readyz、/metrics 不經員工登入（/v1 驗 API 金鑰、/embed 驗開啟票、/metrics 驗監控金鑰），請在代理設定跳過這些路徑。
+        # /v1、/embed、/healthz、/readyz 不經員工登入（/v1 驗 API 金鑰、/embed 驗開啟票），請在代理設定跳過這些路徑。
+        # /metrics 不放行：Prometheus 在叢集內直接抓 8080（prometheus-scrape.yml），外部入口（Ingress）也不要轉送 /metrics。
         - name: sso-proxy
           image: <行內認證代理映像檔>
           ports: [{{containerPort: 4180}}]
-          args: ["--upstream=http://127.0.0.1:8080", "--pass-user-headers=true", "--skip-auth-route=^/(v1|embed|healthz|readyz|metrics)"]
+          args: ["--upstream=http://127.0.0.1:8080", "--pass-user-headers=true", "--skip-auth-route=^/(v1|embed|healthz|readyz)"]
         - name: finpulse
           image: <行內映像檔倉庫>/finpulse:{version}
           ports: [{{containerPort: 8080}}]

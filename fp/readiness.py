@@ -176,7 +176,7 @@ def checks(store, cfg, boot=None, env=None):
     mt_ok = len(mt) >= 24 and not placeholder(mt)
     add(_item("維運", "metrics", "營運數字給行內監控平台抓、設告警（/metrics）", SHOULD, mt_ok,
               "已開（要帶金鑰）" if mt_ok else "金鑰是佔位字或少於 24 字" if mt else "沒開（只在平台畫面看得到）",
-              "Prometheus 每 30 秒抓一次；答得出來率、轉真人、P95、5xx、行內系統斷路有告警", "設 FP_METRICS_TOKEN（至少 24 字、放金鑰管理系統），照交接包 03_部署範本/prometheus-*.yml 設定抓取與告警"))
+              "Prometheus 每 30 秒抓一次；答得出來率、轉真人、P95、5xx、行內系統斷路有告警", "設 FP_METRICS_TOKEN（至少 24 字，少於 24 字 /metrics 不開；放金鑰管理系統），照交接包 03_部署範本/prometheus-*.yml 設定抓取與告警"))
     return out
 
 

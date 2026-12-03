@@ -12,16 +12,18 @@
 計數器是由對話紀錄導出的，不是另一份資料：清空對話（--reset）、還原備份、改了計算方式（VERSION）時整份重算。
 """
 import json
+import sqlite3
 import time
 
 from . import live
 
-VERSION = 1  # 計數器的定義改了就加一，下次讀的時候整份重算
+VERSION = 2  # 計數器的定義改了就加一，下次讀的時候整份重算
 BATCH = 5000
 SETTLE_S = 120
 # 回覆時間的桶子上緣（毫秒）。規則模式多在 5–100 毫秒、接模型在 1–10 秒；最後一桶是「更久」
-BUCKETS = (5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 3000, 4000, 5000,
-           7500, 10000, 15000, 20000, 30000, 60000)
+# 驗收門檻（5 秒）附近切細，P95 估得準；畫面一律標「約」
+BUCKETS = (5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000,
+           5250, 5500, 6000, 6500, 7000, 8000, 9000, 10000, 12500, 15000, 20000, 30000, 45000, 60000, 90000, 120000)
 
 
 def _bucket(ms):
@@ -113,15 +115,24 @@ def _save(store, acc, mark, old, new):
     """加進計數器並推進水位線，同一個交易裡做完。水位線不是 old 了（另一個執行緒或另一台已經算過這一批）就整批不加——
     多台共用一個資料庫時也不會重複計算（比對後再寫，compare-and-set）。"""
     with store.lock:
-        cur = store.db.execute("SELECT v FROM rollup WHERE k=?", (mark,)).fetchone()
-        if int(cur["v"] if cur else 0) != old:
-            return False
-        for k, v in acc.items():
-            store.db.execute("INSERT OR IGNORE INTO rollup(k, v) VALUES(?, 0)", (k,))
-            store.db.execute("UPDATE rollup SET v = v + ? WHERE k=?", (v, k))
-        store.db.execute("INSERT OR REPLACE INTO rollup(k, v) VALUES(?, ?)", (mark, new))
-        store.db.commit()
-        return True
+        db = store.db
+        if db.in_transaction:
+            db.commit()
+        db.execute("BEGIN IMMEDIATE")  # 先拿寫入鎖再比對：另一個程序（多台共用資料庫）不能在比對與寫入之間插進來（獨立審查）
+        try:
+            cur = db.execute("SELECT v FROM rollup WHERE k=?", (mark,)).fetchone()
+            if int(cur["v"] if cur else 0) != old:
+                db.rollback()
+                return False
+            for k, v in acc.items():
+                db.execute("INSERT OR IGNORE INTO rollup(k, v) VALUES(?, 0)", (k,))
+                db.execute("UPDATE rollup SET v = v + ? WHERE k=?", (v, k))
+            db.execute("INSERT OR REPLACE INTO rollup(k, v) VALUES(?, ?)", (mark, new))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
 
 
 def invalidate(store):
@@ -129,11 +140,25 @@ def invalidate(store):
     store.x("DELETE FROM rollup")
 
 
+_checked = {}  # id(store) -> 上次核對「計數器則數＝資料表則數」的時間
+CHECK_EVERY_S = 60
+
+
+def _deleted(store, marks):
+    """有對話被刪掉了嗎（保存期限到期刪除、手動清理）：每分鐘最多核對一次，用索引數，不讀整張表。"""
+    t = time.time()
+    if t - _checked.get(id(store), 0) < CHECK_EVERY_S or not marks.get("@c"):
+        return False
+    _checked[id(store)] = t
+    have = store.q("SELECT COUNT(*) n FROM conversations INDEXED BY conv_sim WHERE id <= ?", (int(marks["@c"]),))[0]["n"]
+    return have < marks.get("c.n", 0)
+
+
 def refresh(store, max_batches=None):
     """把水位線之後、已經寫完的新對話與新事件加進計數器。回傳這次處理了幾則對話。"""
     marks = _load(store)
     top = store.q("SELECT COALESCE(MAX(id), 0) m FROM conversations")[0]["m"]
-    if marks.get("@v") != VERSION or top < marks.get("@c", 0):  # 改了計算方式，或對話被清掉（重置）：整份重算
+    if marks.get("@v") != VERSION or top < marks.get("@c", 0) or _deleted(store, marks):  # 改了計算方式、對話被清掉或刪掉：整份重算
         invalidate(store)
         marks = {}
         store.x("INSERT OR REPLACE INTO rollup(k, v) VALUES('@v', ?)", (VERSION,))
@@ -179,7 +204,10 @@ def refresh(store, max_batches=None):
 
 def read(store):
     """先補算新的，再回傳全部計數器（dict）。另外即時數：模擬幾則、待審幾則（會變動，用索引數）。"""
-    refresh(store)
+    try:
+        refresh(store)
+    except sqlite3.OperationalError:  # 另一台正拿著寫入鎖（多台共用資料庫）：這次先回目前的數字，下次再補
+        pass
     r = _load(store)
     r["sim"] = store.q("SELECT COUNT(*) n FROM conversations WHERE simulated=1")[0]["n"]
     r["pending_reviews"] = store.q("SELECT COUNT(*) n FROM conversations WHERE review_status='待審'")[0]["n"]
@@ -219,7 +247,7 @@ def quantile(r, q):
     return BUCKETS[-1]
 
 
-def prometheus(r, version=""):
+def prometheus(r, version="", channels=None):
     """Prometheus 文字格式（也可被 OpenTelemetry Collector 的 prometheus receiver 讀）。只有數字，不含客戶內容。"""
     out = []
 
@@ -237,7 +265,11 @@ def prometheus(r, version=""):
     metric("finpulse_conversations_blocked_total", "counter", "Turns blocked by guardrails", [({}, get(r, "c.blocked"))])
     metric("finpulse_conversations_unanswered_total", "counter", "Unanswered turns by reason",
            [({"reason": k}, v) for k, v in sorted(prefixed(r, "m.").items())])
-    metric("finpulse_conversations_by_channel_total", "counter", "Turns by channel", [({"channel": k}, v) for k, v in sorted(prefixed(r, "ch.").items())])
+    by_ch = {}
+    for k, v in prefixed(r, "ch.").items():  # 標籤只用設定裡有的通路代號，其他一律 other（數量固定、不會把任意文字送出去）
+        key = k if channels is None or k in channels else "other"
+        by_ch[key] = by_ch.get(key, 0) + v
+    metric("finpulse_conversations_by_channel_total", "counter", "Turns by channel", [({"channel": k}, v) for k, v in sorted(by_ch.items())])
     metric("finpulse_skill_turns_total", "counter", "Turns per skill", [({"skill": k}, v) for k, v in sorted(prefixed(r, "s.n.").items())])
     metric("finpulse_gen_ai_tokens_total", "counter", "Model tokens used (0 in rule mode)", [({}, get(r, "c.tok"))])
     metric("finpulse_conversations_simulated", "gauge", "Turns marked as simulated/demo traffic", [({}, r.get("sim", 0))])

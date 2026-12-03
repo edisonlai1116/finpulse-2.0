@@ -46,6 +46,8 @@ class MetricsEndpointTest(unittest.TestCase):
 
     def test_closed_without_token(self):
         self.assertEqual(self.req("GET", "/metrics")[0], 404)
+        os.environ["FP_METRICS_TOKEN"] = "short-token"  # 少於 24 字當作沒設
+        self.assertEqual(self.req("GET", "/metrics", {"Authorization": "Bearer short-token"})[0], 404)
         self.assertEqual(self.req("GET", "/metrics", {"Authorization": "Bearer x"})[0], 404)
 
     def test_needs_bearer_and_only_numbers(self):
@@ -73,13 +75,27 @@ class MetricsEndpointTest(unittest.TestCase):
             if line and not line.startswith("#"):
                 float(line.rsplit(" ", 1)[1])
 
+    def test_unknown_channel_rejected(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/api/chat", body=json.dumps({"customer": "C001", "text": "這期卡費多少", "channel": "C001 王小明 0912"}),
+                  headers={"X-User": "u_admin", "Content-Type": "application/json", "Origin": "http://127.0.0.1:%d" % self.port})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 400)
+        self.assertFalse(server.STORE.q("SELECT 1 FROM conversations WHERE channel LIKE 'C001%'"))
+
     def test_arch_view_lists_alerts(self):
         a = json.loads(self.req("GET", "/api/arch", {"X-User": "u_admin"})[2])
         ob = a["observe"]
         self.assertFalse(ob["configured"])
         names = {x["name"] for x in ob["alerts"]}
         self.assertTrue({"FinPulseNotReady", "FinPulseHigh5xx", "FinPulseCoreSystemDown", "FinPulseSlowReplies", "FinPulseAnswerRateLow"} <= names)
-        self.assertTrue(all(isinstance(x["firing"], bool) for x in ob["alerts"]))
+        self.assertTrue(all(x["firing"] in (True, False, None) for x in ob["alerts"]))
+        self.assertTrue({"FinPulseDown"} <= names)
+        quiet = {x["name"]: x["firing"] for x in ob["alerts"]}  # 幾乎沒有流量：比例類告警不響
+        self.assertFalse(quiet["FinPulseAnswerRateLow"])
+        self.assertFalse(quiet["FinPulseHandoffHigh"])
 
 
     def test_handoff_has_rules_and_scrape(self):
@@ -90,7 +106,7 @@ class MetricsEndpointTest(unittest.TestCase):
         self.assertIn("FinPulseCoreSystemDown", z.read(next(n for n in names if n.endswith("prometheus-alerts.yml"))).decode("utf-8"))
         self.assertTrue(any(n.endswith("prometheus-scrape.yml") for n in names))
         k8s = z.read(next(n for n in names if n.endswith("k8s.yaml"))).decode("utf-8")
-        self.assertIn("metrics)", k8s)
+        self.assertNotIn("readyz|metrics)", k8s)  # 認證代理不放行 /metrics（只在叢集內直接抓 8080）
         self.assertIn("FP_METRICS_TOKEN", k8s)
 
 
