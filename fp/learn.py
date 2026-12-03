@@ -580,5 +580,8 @@ def overview(store):
 
 
 def pending_count(store):
-    o = overview(store)
-    return len(o["queue"])
+    """導覽列的待審件數＝overview()["queue"] 的長度，但只數兩個數字（每換一頁都會問，不能讀全部訊號）。"""
+    st = settings(store.snapshot())
+    pend = store.q("SELECT COUNT(*) n FROM suggestions WHERE status=?", (PENDING,))[0]["n"]
+    done = store.q("SELECT COUNT(*) n FROM suggestions WHERE status IN (?,?) AND decided_at >= ?", (ACCEPTED, REJECTED, _week_start()))[0]["n"]
+    return min(pend, max(0, int(st["review_cap"]) - done))

@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff
+from fp import connectors, contract, readiness, handoff, rollup
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -1441,7 +1441,7 @@ def capacity_get(req):
     last = capacity.LAST.get("curve")
     assume = {k: v for k, v in req.query.items() if k in capacity.ASSUME and v not in ("", None)}
     return {"last": last, "estimate": capacity.estimate(last["best"], assume) if last else None, "assume": dict(capacity.ASSUME, **{k: float(v) for k, v in assume.items()}),
-            "names": capacity.ASSUME_NAMES, "state": capacity.statefulness(), "cores": os.cpu_count(), "http": httpbench.LAST.get("http"),
+            "names": capacity.ASSUME_NAMES, "state": capacity.statefulness(), "cores": os.cpu_count(), "http": httpbench.LAST.get("http"), "monitor": capacity.LAST.get("monitor"),
             "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH},
             "limits": ratelimit.status(STORE.snapshot())}
 
@@ -1459,6 +1459,16 @@ def capacity_http(req):
     STORE.audit(req.user, "執行 HTTP 實測", f"攻擊手法擋下 {passed}／{len(h['checks'])}",
                 "；".join(f"{r['users']} 人：{r['rps']} 則／秒、P95 {r['p95_ms']} ms、錯誤 {r['error_rate_pct']}%" for r in h["rows"]))
     return {"http": h}
+
+
+@route("POST", "/api/capacity/monitor")
+def capacity_monitor(req):
+    """監控查詢實測（審查 V9）：記憶體副本放大到一萬則對話，量「全部讀一遍」與「預先彙總」各花多久（約 2 秒）。"""
+    if req.user["role"] not in ("data", "admin", "manager"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能執行容量實測")
+    m = capacity.monitor(STORE.snapshot())
+    STORE.audit(req.user, "執行監控查詢實測", f"{m['n']:,} 則對話", f"全部讀一遍 {m['full_ms']} ms、預先彙總 {m['summary_ms']} ms、看板輪詢 {m['poll_ms']} ms")
+    return {"monitor": m}
 
 
 @route("POST", "/api/capacity/run")
@@ -2809,6 +2819,7 @@ def main():
     if not prod_env() and connectors.mode() == "mock":  # 模擬客戶母體只給示範與測試；正式環境、接了行內系統都不建
         _later(90, lambda: population.index_async(STORE))  # 另開程序（最低優先）建立模擬客戶的索引，不擋住啟動
     _later(30, lambda: knowledge.health(STORE.snapshot()))  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
+    threading.Thread(target=lambda: rollup.refresh(STORE), daemon=True).start()  # 舊資料庫升級後第一次：在背景把監控計數器補算好（每批放開鎖，不擋發問）
     vectors.sync_async(STORE)
     p0 = llm.CONN.resolve()
     if p0 and p0.source == "free":  # 用到免費線上模型時，啟動後先自我測試一次，/healthz 看得到結果

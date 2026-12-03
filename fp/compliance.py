@@ -14,7 +14,7 @@
 import html
 import json
 
-from . import accounts, guards as guard_mod, identity, otel, planner, ratelimit
+from . import accounts, guards as guard_mod, identity, otel, planner, ratelimit, rollup
 from .store import now
 
 OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
@@ -153,6 +153,7 @@ def evidence(store, cfg, active=None, facts=None):
     live = [c for c in cards if c["status"] == "已上架"]
     chain = store.audit_verify()
     chans = [c for c in cfg["channels"].values() if c.get("external", c["id"] == "cust")]
+    ro = rollup.read(store)
     return {
         "rollouts": len(cfg.get("rollouts") or {}), "rollouts_live": sum(1 for r in (cfg.get("rollouts") or {}).values() if r.get("status") == "灰度中"),
         "changes": _n(store, "SELECT COUNT(*) n FROM changes"), "changes_pending": _n(store, "SELECT COUNT(*) n FROM changes WHERE status='待覆核'"),
@@ -162,11 +163,9 @@ def evidence(store, cfg, active=None, facts=None):
         "audit": chain, "audit_views": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='查看客戶資料'"),
         "agents": len(cards), "agents_live": len(live), "agents_owner": len([c for c in cards if c["owner"]]), "cards_incomplete": [c["name"] for c in cards if c["missing"]],
         "levels": [[c["name"], c["risk"]["name"], c["status"]] for c in cards],
-        "conversations": _n(store, "SELECT COUNT(*) n FROM conversations"), "handoffs": _n(store, "SELECT COUNT(*) n FROM conversations WHERE handoff=1"),
-        "traces": _n(store, "SELECT COUNT(*) n FROM traces"),
-        "reviews_pending": _n(store, "SELECT COUNT(*) n FROM conversations WHERE review_status='待審'"),
-        "reviews_done": _n(store, "SELECT COUNT(*) n FROM conversations WHERE review_status NOT IN ('','待審')"),
-        "guard_hits": _n(store, "SELECT COUNT(*) n FROM conversations WHERE guards NOT IN ('', '[]')"),
+        # 對話相關的數字走預先彙總的計數器（fp/rollup.py：由對話紀錄即時補算，不是另一份資料），大量對話時合規頁不會拖慢客戶發問
+        "conversations": rollup.get(ro, "c.n"), "handoffs": rollup.get(ro, "c.ho"), "traces": rollup.get(ro, "c.tr"),
+        "reviews_pending": ro["pending_reviews"], "reviews_done": ro["reviews_done"], "guard_hits": rollup.get(ro, "c.guarded"),
         "pii": bool(on("input_pii")), "inject": bool(on("input_block")), "banned": sum(len(x.get("words", [])) for x in on("output_banned")),
         "nudge": dict((cfg["settings"].get("nudge") or {}), rules=len([r for r in cfg.get("nudges", {}).values() if r.get("status") == "已上架"]),
                       blocked=_n(store, "SELECT COUNT(*) n FROM nudges_sent WHERE status='被擋下'"), sent=_n(store, "SELECT COUNT(*) n FROM nudges_sent WHERE status IN ('已送出','已點開')")),

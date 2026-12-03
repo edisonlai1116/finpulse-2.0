@@ -13,7 +13,7 @@ import random
 import threading
 import time
 
-from . import population, runtime
+from . import live, metrics, population, rollup, runtime
 from .store import Store
 
 QUESTIONS = ["這期卡費多少？", "上個月刷了多少？", "額度還剩多少？可以調高嗎？", "有沒有更適合我的卡？", "下週去東京，刷哪張卡最划算？",
@@ -84,6 +84,75 @@ def curve(cfg, levels=(1, 4, 8), seconds=4.0):
     return LAST["curve"]
 
 
+def grow(store, n):
+    """把現有的對話（含執行軌跡、事件）整批複製，直到 n 則（複製品標成模擬）。只給實測用：監控查詢在大量對話下的速度。"""
+    have = store.q("SELECT COUNT(*) c FROM conversations")[0]["c"]
+    cols = "session_id,at,channel,customer_id,text,reply,agents,skills,ok,risk,handoff,latency_ms,tokens,cost,guards,review_reason,review_status,simulated,ab,usage_kind"
+    while 0 < have < n:
+        top = store.q("SELECT MAX(id) m FROM conversations")[0]["m"]
+        lo = store.q("SELECT MIN(id) m FROM conversations")[0]["m"]
+        take = min(have, n - have)
+        with store.lock:
+            db = store.db
+            first = db.execute(f"INSERT INTO conversations({cols}) SELECT {cols.replace('simulated', '1')} FROM conversations ORDER BY id LIMIT ?", (take,)).lastrowid - take + 1
+            # 編號連續時，第 k 則複製品＝原本第 k 則＋位移
+            off = first - lo
+            db.execute("INSERT INTO traces SELECT conv_id + ?, spans FROM traces WHERE conv_id IN (SELECT id FROM conversations WHERE id<=? ORDER BY id LIMIT ?)", (off, top, take))
+            db.execute("INSERT INTO events(at,conv_id,type,data) SELECT at, conv_id + ?, type, data FROM events WHERE conv_id IN (SELECT id FROM conversations WHERE id<=? ORDER BY id LIMIT ?)",
+                       (off, top, take))
+            db.commit()
+        have += take
+    return have
+
+
+def _ms(fn, k=3):
+    out = []
+    for _ in range(k):
+        t0 = time.perf_counter()
+        fn()
+        out.append((time.perf_counter() - t0) * 1000)
+    out.sort()
+    return round(out[len(out) // 2], 1)
+
+
+def monitor(cfg, n=10000, seed=7):
+    """監控查詢實測（審查 V9）：在記憶體副本放大到 n 則對話，量「全部讀一遍」與「預先彙總只補新的」各花多久，
+    再依「全部讀一遍與則數成正比」推算到正式規模。不寫進營運資料庫。"""
+    s = _copy_store(cfg)
+    demo = list(cfg.get("mock_customers", {}))
+    rnd = random.Random(seed)
+    for _ in range(60):
+        runtime.turn(s, rnd.choice(demo), rnd.choice(QUESTIONS), channel="cust" if rnd.random() < 0.6 else "staff", simulated=True)
+    total = grow(s, n)
+    rollup.invalidate(s)
+    full = _ms(lambda: (rollup.invalidate(s), rollup.refresh(s)), 1)  # 全部讀一遍＝舊做法每次打開總覽都要做的事
+    poc = (cfg.get("settings", {}).get("poc") or {}).get("targets")
+    top = s.q("SELECT MAX(id) m FROM conversations")[0]["m"]
+    summ = _ms(lambda: metrics.summary(s))
+    poll = _ms(lambda: live.board(s, cfg, since=top, poc=poc))
+    for _ in range(20):
+        runtime.turn(s, rnd.choice(demo), rnd.choice(QUESTIONS), channel="cust", simulated=True)
+    t0 = time.perf_counter()
+    metrics.summary(s)
+    incr = round((time.perf_counter() - t0) * 1000, 1)
+    s.close()
+    per_k = full / max(1, total) * 1000
+    target = 1000000
+    proj = per_k * target / 1000
+    steps = [
+        ("不預先彙總時：把全部對話讀一遍（每次打開總覽、看板每次輪詢都要做）", f"實測 {total:,} 則", f"{full:,} 毫秒"),
+        ("推算到 100 萬則對話", f"{full:,} ÷ {total:,} × 1,000,000（與則數成正比）", f"約 {proj / 1000:,.1f} 秒／次，期間其他人發問要排隊"),
+        ("總覽（預先彙總）", f"實測 {total:,} 則・讀計數器＋索引", f"{summ:,} 毫秒"),
+        ("即時看板輪詢（沒有新對話）", "只回數字，不讀對話與軌跡", f"{poll:,} 毫秒"),
+        ("新進 20 則後再看總覽", "只補算這 20 則", f"{incr:,} 毫秒"),
+    ]
+    res = {"n": total, "full_ms": full, "summary_ms": summ, "poll_ms": poll, "incr_ms": incr, "proj_ms": round(proj),
+           "steps": [{"what": w, "how": h, "result": r} for w, h, r in steps], "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "note": f"每 {rollup.BATCH:,} 則放開一次資料庫鎖：升級後或還原備份後的第一次補算，也不會讓發問卡住。回覆時間 P95 改用分桶直方圖（與 Prometheus 同算法）。"}
+    LAST["monitor"] = res
+    return res
+
+
 def estimate(measured, assume=None):
     """把實測數字推算到正式規模。回傳每一步的算式，讓 IT 看得懂、可以改假設重算。"""
     a = dict(ASSUME, **{k: float(v) for k, v in (assume or {}).items() if k in ASSUME})
@@ -125,5 +194,6 @@ def statefulness():
         {"what": "使用者層限流計數", "now": "各程序自己的記憶體（fp/ratelimit.py，權杖桶）", "prod": "多台時改共用快取（Redis INCR＋EXPIRE），或交給 API 閘道；依來源 IP 的總量與連線數一律放前端閘道／WAF", "ready": "介面已集中"},
         {"what": "先回後補的背景回答", "now": "資料庫的 pending_replies 表（5 分鐘到期）；背景那一則在收到請求的那台跑", "prod": "同左（任何一台都拿得到結果）；量大時移到 Redis 並設到期", "ready": "已無狀態"},
         {"what": "行內核心系統連線（發卡、帳務、權益…）", "now": "連接器（fp/connectors.py）：模擬資料，或設 FP_CORE_URL 照介面規格走 HTTP；斷路器與呼叫統計在各程序記憶體", "prod": "同左：每台各自斷路（業界常見做法，不需共用）；統計改送監控平台；斷線演練只在示範模式", "ready": "介面已集中"},
+        {"what": "監控數字（總覽、即時看板、合規舉證）", "now": "資料庫 rollup 表的累計計數器（fp/rollup.py）：只補算新的對話，比對水位線後才寫，多台共用一個資料庫也不會重複算", "prod": "同左；或另送 Prometheus／OpenTelemetry metrics 給行內監控平台", "ready": "已無狀態"},
         {"what": "模型呼叫", "now": "直接呼叫設定的端點", "prod": "經行內 AI 閘道（LiteLLM 等），由閘道做限流、計費、稽核", "ready": "已可替換"},
     ]

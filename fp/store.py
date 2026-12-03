@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS ab_conv(conv_id INTEGER, exp TEXT, arm TEXT);
 CREATE INDEX IF NOT EXISTS ab_conv_exp ON ab_conv(exp, conv_id);
 CREATE INDEX IF NOT EXISTS events_conv ON events(conv_id, type);
 CREATE TABLE IF NOT EXISTS evalruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, rows TEXT);
+CREATE TABLE IF NOT EXISTS rollup(k TEXT PRIMARY KEY, v REAL);  -- 監控的累計計數器（fp/rollup.py），由對話紀錄導出、可整份重算
+CREATE INDEX IF NOT EXISTS conv_sim ON conversations(simulated);
+CREATE INDEX IF NOT EXISTS conv_review ON conversations(review_status);
+CREATE INDEX IF NOT EXISTS events_type ON events(type);
 """
 
 
@@ -105,7 +109,7 @@ class Store:
     def reset(self, config, wipe=True):
         """載入初始設定。wipe=True 會清掉所有營運資料（對話、變更、稽核）。"""
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv", "conv_refs"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv", "conv_refs", "rollup"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

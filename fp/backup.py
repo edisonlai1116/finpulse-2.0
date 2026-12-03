@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import rollup
 from .store import now
 
 FORMAT = 1
@@ -101,6 +102,7 @@ def load(store, data):
                 n += cur.rowcount
             counts[t] = n
         store.db.commit()
+    rollup.invalidate(store)  # 還原的對話編號可能比監控計數器的水位線小：整份重算
     return counts
 
 

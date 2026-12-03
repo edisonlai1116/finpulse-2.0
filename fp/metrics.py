@@ -3,62 +3,43 @@ import json
 import random
 import time
 
-from . import runtime
+from . import rollup, runtime
 from .store import now
 
 
 def summary(store):
+    """總覽數字。從預先彙總的計數器讀（fp/rollup.py，審查 V9）：只補算上次之後的新對話，不再每次讀整張對話表。"""
     cfg = store.snapshot()
-    conv = store.q("SELECT * FROM conversations")
-    n = len(conv)
+    r = rollup.read(store)
+    n = rollup.get(r, "c.n")
     pct = lambda k: round(k / n * 100, 1) if n else 0
     skill_names = {s["id"]: s["name"] for s in cfg["skills"].values()}
-    by_skill, by_agent, by_channel, guards = {}, {}, {}, {}
-    for c in conv:
-        for s in filter(None, c["skills"].split("、")):
-            d = by_skill.setdefault(s, {"skill": skill_names.get(s, s), "n": 0, "ok": 0})
-            d["n"] += 1
-            d["ok"] += c["ok"]
-        for a in filter(None, c["agents"].split("、")):
-            by_agent[a] = by_agent.get(a, 0) + 1
-        by_channel[c["channel"]] = by_channel.get(c["channel"], 0) + 1
-        for g in json.loads(c["guards"] or "[]"):
-            key = g.split(" → ")[0][:22]
-            guards[key] = guards.get(key, 0) + 1
-    ev = store.q("SELECT type,data FROM events")
-    shown, clicked, up, down = {}, {}, 0, 0
-    for e in ev:
-        d = json.loads(e["data"])
-        if e["type"] == "reco_shown":
-            shown[d["offer"]] = shown.get(d["offer"], 0) + 1
-        elif e["type"] == "cta_click" and d.get("offer"):
-            clicked[d["offer"]] = clicked.get(d["offer"], 0) + 1
-        elif e["type"] == "feedback":
-            up += d.get("value") == "up"
-            down += d.get("value") == "down"
+    ok_by = rollup.prefixed(r, "s.ok.")
+    by_skill = [{"skill": skill_names.get(k, k), "n": v, "ok": ok_by.get(k, 0)} for k, v in rollup.prefixed(r, "s.n.").items()]
+    shown, clicked = rollup.prefixed(r, "e.shown."), rollup.prefixed(r, "e.click.")
     offers = [{"offer": k, "shown": v, "clicked": clicked.get(k, 0), "ctr": round(clicked.get(k, 0) / v * 100, 1)} for k, v in sorted(shown.items(), key=lambda e: -e[1])]
     ch_names = {c["id"]: c["name"] for c in cfg["channels"].values()}
-    lat = sorted(c["latency_ms"] for c in conv)
     last_eval = store.q("SELECT passed,total,at FROM evalruns ORDER BY id DESC LIMIT 1")
     return {
-        "conversations": n, "simulated": sum(c["simulated"] for c in conv),
-        "answer_rate": pct(sum(c["ok"] for c in conv)),
-        "fallback_rate": pct(sum(1 for c in conv if not c["skills"])),
-        "handoff_rate": pct(sum(c["handoff"] for c in conv)),
-        "avg_latency_ms": round(sum(lat) / n) if n else 0, "p95_latency_ms": lat[int(n * 0.95) - 1] if n else 0,
-        "tokens": sum(c["tokens"] for c in conv), "cost": round(sum(c["cost"] for c in conv), 2),
-        "by_skill": sorted(by_skill.values(), key=lambda d: -d["n"]),
-        "by_agent": [{"agent": k, "n": v} for k, v in sorted(by_agent.items(), key=lambda e: -e[1])],
-        "by_channel": [{"channel": ch_names.get(k, k), "n": v} for k, v in by_channel.items()],
-        "guards": [{"guard": k, "n": v} for k, v in sorted(guards.items(), key=lambda e: -e[1])],
+        "conversations": n, "simulated": r["sim"],
+        "answer_rate": pct(rollup.get(r, "c.ok")),
+        "fallback_rate": pct(rollup.get(r, "c.fb")),
+        "handoff_rate": pct(rollup.get(r, "c.ho")),
+        "avg_latency_ms": round(rollup.get(r, "c.lat") / n) if n else 0, "p95_latency_ms": rollup.quantile(r, 0.95),
+        "tokens": rollup.get(r, "c.tok"), "cost": round(rollup.get(r, "c.cost"), 2),
+        "by_skill": sorted(by_skill, key=lambda d: -d["n"]),
+        "by_agent": [{"agent": k, "n": v} for k, v in sorted(rollup.prefixed(r, "a.").items(), key=lambda e: -e[1])],
+        "by_channel": [{"channel": ch_names.get(k, k), "n": v} for k, v in rollup.prefixed(r, "ch.").items()],
+        "guards": [{"guard": k, "n": v} for k, v in sorted(rollup.prefixed(r, "g.").items(), key=lambda e: -e[1])],
         "offers": offers, "reco_shown": sum(shown.values()), "reco_clicked": sum(clicked.values()),
-        "feedback_up": up, "feedback_down": down,
-        "unmatched": len(store.q("SELECT 1 FROM unmatched")),
-        "kb_gaps": len(store.q("SELECT 1 FROM kb_gaps WHERE status='待處理'")),
-        "pending_changes": len(store.q("SELECT 1 FROM changes WHERE status='待覆核'")),
-        "pending_reviews": len(store.q("SELECT 1 FROM conversations WHERE review_status='待審'")),
+        "feedback_up": rollup.get(r, "e.up"), "feedback_down": rollup.get(r, "e.down"),
+        "unmatched": store.q("SELECT COUNT(*) n FROM unmatched")[0]["n"],
+        "kb_gaps": store.q("SELECT COUNT(*) n FROM kb_gaps WHERE status='待處理'")[0]["n"],
+        "pending_changes": store.q("SELECT COUNT(*) n FROM changes WHERE status='待覆核'")[0]["n"],
+        "pending_reviews": r["pending_reviews"],
         "last_eval": last_eval[0] if last_eval else None,
         "agents": {"published": sum(1 for a in cfg["agents"].values() if a["status"] == "已上架"), "total": len(cfg["agents"])},
+        "p95_how": "分桶直方圖內插（與 Prometheus 相同算法）",
     }
 
 

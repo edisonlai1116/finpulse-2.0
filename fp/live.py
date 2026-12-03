@@ -1,6 +1,6 @@
 """即時看板：把最近的對話整理成「現在發生了什麼」——每一則經過哪些資料、哪個 Agent 回答、治理怎麼判、最後怎麼收尾。
 
-全部從對話紀錄與執行軌跡算出來，不另外存東西；畫面每幾秒來問一次，只拿比 since 新的部分。
+全部從對話紀錄與執行軌跡算出來；總數走預先彙總的計數器（fp/rollup.py，由對話紀錄導出、可整份重算）；畫面每幾秒來問一次，只拿比 since 新的部分。
 """
 import json
 import re
@@ -154,37 +154,25 @@ def _diff(before, after, n=6):
 
 def board(store, cfg, since=0, n=40, poc=None):
     """看板要的全部東西。since＝畫面上最新那則的編號；沒有新對話時只回數字，畫面就不必重畫。"""
-    agg = store.q("SELECT COUNT(*) n, COALESCE(SUM(ok),0) ok, COALESCE(SUM(handoff),0) ho, COALESCE(MAX(id),0) top, COALESCE(SUM(simulated),0) sim FROM conversations")[0]
-    flagged = store.q("SELECT guards FROM conversations WHERE guards!='[]'")
-    blocked = sum(1 for r in flagged if any(k in r["guards"] for k in BLOCK))
-    kpi = {"n": agg["n"], "sim": agg["sim"], "answer_rate": round(agg["ok"] / agg["n"] * 100, 1) if agg["n"] else 0, "handoff": agg["ho"],
-           "guarded": len(flagged), "blocked": blocked, "pending_reviews": store.q("SELECT COUNT(*) n FROM conversations WHERE review_status='待審'")[0]["n"]}
-    nb = {r["status"]: r["n"] for r in store.q("SELECT status, COUNT(*) n FROM nudges_sent GROUP BY status")}
+    from . import rollup  # 預先彙總的計數器（審查 V9：不再每次輪詢都把整張對話表與軌跡讀一遍）
+    r = rollup.read(store)
+    total, ok = rollup.get(r, "c.n"), rollup.get(r, "c.ok")
+    agg = {"top": r["top"]}
+    kpi = {"n": total, "sim": r["sim"], "answer_rate": round(ok / total * 100, 1) if total else 0, "handoff": rollup.get(r, "c.ho"),
+           "guarded": rollup.get(r, "c.guarded"), "blocked": rollup.get(r, "c.blocked"), "pending_reviews": r["pending_reviews"]}
+    nb = {x["status"]: x["n"] for x in store.q("SELECT status, COUNT(*) n FROM nudges_sent GROUP BY status")}
     # 沒答的拆開看：正確擋下的攻擊、平台還不認得的詞（AI 學習會處理）、真的答不出來（審查 R13：首屏數字要講得清楚）
-    miss = {"blocked": 0, "fraud": 0, "badout": 0, "unknown": 0, "nokb": 0, "core": 0}
-    for r in store.q("SELECT guards, review_reason FROM conversations WHERE ok=0"):
-        if "回覆含禁用詞" in r["guards"]:  # 我們自己的回覆出錯被攔下：不算「擋下攻擊」
-            miss["badout"] += 1
-        elif CORE_DOWN in r["guards"]:  # 行內系統查不到（逾時、斷線）：不是知識缺口，是系統可用性
-            miss["core"] += 1
-        elif "先提醒、轉真人" in r["guards"]:  # 詐騙話術：提醒並轉真人是正確處理
-            miss["fraud"] += 1
-        elif any(k in r["guards"] for k in BLOCK):
-            miss["blocked"] += 1
-        elif "有對不到的詞" in (r["review_reason"] or ""):
-            miss["unknown"] += 1
-        else:
-            miss["nokb"] += 1
+    miss = {k: rollup.get(r, "m." + k) for k in ("blocked", "fraud", "badout", "unknown", "nokb", "core")}
     kpi["miss"] = miss
     kpi.update(nudge_sent=nb.get("已送出", 0) + nb.get("已點開", 0), nudge_open=nb.get("已點開", 0), nudge_blocked=nb.get("被擋下", 0))
     res = {"top": agg["top"], "kpi": kpi}
-    rows = store.q("SELECT * FROM conversations ORDER BY id DESC LIMIT ?", (n,))
-    traces = {r["conv_id"]: json.loads(r["spans"]) for r in store.q(
-        f"SELECT conv_id,spans FROM traces WHERE conv_id IN ({','.join('?' * len(rows))})", [r["id"] for r in rows])} if rows else {}
-    recent = [_row(c, cfg, traces.get(c["id"])) for c in rows]
-    kpi["excluded"] = store.q("""SELECT COUNT(*) n FROM traces WHERE spans LIKE '%"excluded": [{%'""")[0]["n"]
-    if since and since >= agg["top"]:
+    kpi["excluded"] = rollup.get(r, "c.excl")
+    if since and since >= agg["top"]:  # 沒有新對話：只回數字（最常見的輪詢），不讀對話與軌跡
         return res
+    rows = store.q("SELECT * FROM conversations ORDER BY id DESC LIMIT ?", (n,))
+    traces = {t["conv_id"]: json.loads(t["spans"]) for t in store.q(
+        f"SELECT conv_id,spans FROM traces WHERE conv_id IN ({','.join('?' * len(rows))})", [c["id"] for c in rows])} if rows else {}
+    recent = [_row(c, cfg, traces.get(c["id"])) for c in rows]
     res["recent"] = recent
     res["new"] = [focus(store, cfg, r["id"]) for r in recent if r["id"] > since][:5][::-1] if since else ([focus(store, cfg, recent[0]["id"])] if recent else [])
     # 答得出來率隨對話累積的走勢（最近 n 則）＋驗收門檻
