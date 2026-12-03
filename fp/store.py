@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS rollup(k TEXT PRIMARY KEY, v REAL);  -- 監控的累�
 CREATE INDEX IF NOT EXISTS conv_sim ON conversations(simulated);
 CREATE INDEX IF NOT EXISTS conv_review ON conversations(review_status);
 CREATE INDEX IF NOT EXISTS events_type ON events(type);
+CREATE INDEX IF NOT EXISTS audit_action ON audit(action);
 """
 
 

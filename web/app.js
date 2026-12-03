@@ -1136,7 +1136,7 @@ const DEMOS = [
       say('系統管理員 → 系統架構 →「正式上線檢查」'); await toPage('arch', 'u_admin'); const pc = $('prodcard'); if (pc) pc.scrollIntoView({block: 'start', behavior: 'smooth'}); await wait(1400);
       const a = await api('GET', '/api/arch'), rd = a.readiness;
       const fixN = rd.items.filter(i => !i.ok && !i.demo_ok).length;
-      return {say: `設錯就不開機：正式環境啟動時自動檢查 ${rd.must_total + rd.should_total} 項，必要的有一項沒過就拒絕啟動。這台示範機有 ${fixN} 項是部署時要補的（例如稽核紀錄簽章金鑰），其他是示範本來就這樣（示範模式、模擬資料）。系統合格之後，還有人工確認 ${a.manual.length} 項要資訊處、資安、法遵勾選。卡片右邊「下載交接包」：IT 要的文件與部署範本一次帶走。`,
+      return {say: `設錯就不開機：正式環境啟動時自動檢查 ${rd.must_total + rd.should_total} 項，必要的有一項沒過就拒絕啟動。這台示範機有 ${fixN} 項是部署時要補的（例如稽核紀錄簽章金鑰），其他是示範本來就這樣（示範模式、模擬資料）。系統合格之後，還有人工確認 ${a.manual.length} 項要資訊處、資安、法遵勾選。卡片右邊「下載交接包」：IT 要的文件與部署範本一次帶走。下一張「接行內監控」：營運數字給行內監控平台抓，行內系統斷路、錯誤變多、答得出來率掉下來會通知值班（告警規則也在交接包）。`,
         btn: '看人工確認與交接包內容', fn: async () => { const m = $('mandet'), d = $('hodet'); if (m) m.open = true; if (d) d.open = true; if (m) m.scrollIntoView({block: 'start', behavior: 'smooth'}); }}; }},
 ];
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
@@ -1454,8 +1454,15 @@ const P = {
       <details class="sgd" id="mandet"><summary>人工確認的 ${a.manual.length} 項（列在交接包的上線檢查表）</summary><table class="kgp"><tr><th>分類</th><th>項目</th><th>建議負責</th></tr>${a.manual.map(m => `<tr><td class="sm">${esc(m.group)}</td><td class="sm">${esc(m.what)}</td><td class="sm">${esc(m.owner)}</td></tr>`).join('')}</table></details>
       <details class="sgd" id="hodet"><summary>交接包裡有什麼（${a.handoff.length} 項，全部由現行設定與程式即時產生、不含任何金鑰${a.can_handoff ? '' : '；系統管理員、數據團隊、風控法遵、稽核可下載'}）</summary><table class="kgp">${a.handoff.map(f => `<tr><td class="mono">${esc(f.file)}</td><td class="sm">${esc(f.what)}</td></tr>`).join('')}</table></details>
       <div class="note b" style="margin-top:8px"><b>負載平衡器與容器平台怎麼接：</b><span class="mono">/healthz</span> 存活（不碰資料庫；正式環境不回版本與模型）・<span class="mono">/readyz</span> 就緒（資料庫、設定、是否正在關機；不合格回 503）・兩者都支援 HEAD。收到關機訊號先讓 <span class="mono">/readyz</span> 回 503（FP_DRAIN_SECONDS），再關閉監聽、等進行中的請求做完。每個回應帶 <span class="mono">X-Request-Id</span>（只沿用信任的閘道帶來的），錯誤代碼就是這個代號；FP_ACCESS_LOG=json 時每個請求一行 JSON 存取紀錄（路徑裡的編號一律遮掉，不記內容與金鑰）。</div></div>`;
+    const ob = a.observe, sev = {critical: ['bad', '緊急・叫醒值班'], warning: ['g', '上班時間處理'], info: ['', '參考']};
+    const obsCard = `<div class="card dt" id="obscard"><div class="h2">接行內監控：出事時誰會被通知<small>營運數字開成 Prometheus 格式給行內監控平台抓（Azure Monitor、Grafana 也吃同一種）；告警規則在交接包，門檻取驗收設定</small></div>
+      <div class="kv2" style="margin-bottom:6px"><span class="tag ${ob.configured ? 'ok' : 'g'}">${ob.configured ? '已開：' + esc(ob.path) + '（要帶監控金鑰）' : '還沒開'}</span><span class="mut sm">${ob.configured ? '只有數字，不含客戶原話、客戶代號與金鑰。' : '部署時設環境變數 FP_METRICS_TOKEN 就開；沒設時 ' + esc(ob.path) + ' 一律回「找不到」，不露任何數字。'}</span></div>
+      <div class="grid" style="grid-template-columns:1fr 1.4fr;gap:14px"><div><table class="kgp"><tr><th>監控看到的數字</th><th>現在</th></tr>${ob.key.map(k => `<tr><td><b>${esc(k.what)}</b><div class="mut sm mono">${esc(k.metric)}</div></td><td class="sm">${esc(k.now)}</td></tr>`).join('')}</table>
+          <div class="mut sm" style="margin-top:4px">${ob.simulated ? '目前的數字含示範資料。' : ''}對話類數字來自資料庫的累計計數器（多台每台一樣）；請求數、斷路是每台各自的。</div></div>
+        <div><table class="kgp"><tr><th>告警</th><th>通知</th><th>用目前數字試算</th></tr>${ob.alerts.map(x => `<tr><td><b>${esc(x.what)}</b><div class="mut sm">${x.for === '0m' ? '立即' : '持續 ' + esc(x.for)}・${esc(x.name)}</div></td><td><span class="tag ${sev[x.severity][0]}">${sev[x.severity][1]}</span></td><td><span class="tag ${x.firing ? 'bad' : 'ok'}">${x.firing ? '會響' : '正常'}</span></td></tr>`).join('')}</table>
+          <div class="mut sm" style="margin-top:4px">「試算」用啟動以來的累計數字；正式告警看最近 5–30 分鐘的變化（規則檔裡的 PromQL）。</div></div></div></div>`;
     return head('系統架構', '前台、中台、後台怎麼分工，一則問題怎麼流動，每一種資料放在哪裡。上半部是這套 PoC 目前實際的狀態，下半部是搬進行內的建議')
-      + prodCard + coreCard + capCard + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
+      + prodCard + obsCard + coreCard + capCard + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
         <div class="lanes">
           <div class="lane"><i>前台</i>${box('① 通路', ['客戶 App／網銀（規劃）', '行員助理（先上線）', '只負責收問題、顯示回覆與按鈕'])}${box('⑨ 回覆', ['文字＋導向既有功能的按鈕', '主動提醒（經核准的文案）', '👍👎 回饋 → 回覆審核'])}</div>
           <div class="lane mid"><i>中台｜Agent Platform</i>

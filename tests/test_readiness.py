@@ -16,10 +16,11 @@ from fp import llm, readiness  # noqa: E402
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 PROD_ENV = {"FP_ENV": "prod", "FP_AUTH": "sso", "FP_CUSTOMER_TOKEN_JWKS": '{"keys": [{"kty": "RSA", "kid": "t"}]}', "FP_AUDIT_KEY": "k" * 40, "FP_TRUSTED_PROXY_CIDRS": "10.0.0.0/8",
             "FP_LLM_ALLOW": "ai.bank.local", "FP_CORE_URL": "https://core.bank.local", "FP_CORE_TOKEN": "t",
-            "FP_ACCESS_LOG": "json", "FP_CLIENT_IP_HEADER": "X-Real-IP", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.bank.local"}
+            "FP_ACCESS_LOG": "json", "FP_CLIENT_IP_HEADER": "X-Real-IP", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.bank.local",
+            "FP_METRICS_TOKEN": "m" * 32}
 CLEAR = ("FP_TRUSTED_PROXY_CIDRS", "FP_VOICE_BROWSER", "FP_ENV", "FP_AUTH", "FP_CUSTOMER_TOKEN_JWKS", "FP_CUSTOMER_TOKEN_SECRET", "FP_AUDIT_KEY", "FP_LLM_ALLOW", "FP_CORE_URL", "FP_CORE_TOKEN", "FP_ACCESS_LOG",
          "FP_CLIENT_IP_HEADER", "FP_TRUSTED_PROXIES", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "FP_HOSTED", "RENDER",
-         "FP_BACKUP_REPO", "FP_BACKUP_TOKEN", "FP_RATE_LIMIT")
+         "FP_BACKUP_REPO", "FP_BACKUP_TOKEN", "FP_RATE_LIMIT", "FP_METRICS_TOKEN")
 
 
 def _env(**over):
@@ -259,7 +260,7 @@ class HandoffTest(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
-        with mock.patch.dict(os.environ, {"FP_AUDIT_KEY": "super-secret-audit-key", "FP_CORE_TOKEN": "core-secret-token"}):
+        with mock.patch.dict(os.environ, {"FP_AUDIT_KEY": "super-secret-audit-key", "FP_CORE_TOKEN": "core-secret-token", "FP_METRICS_TOKEN": "metrics-secret-token-0123456789"}):
             c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=30)
             c.request("GET", "/api/handoff", headers={"X-User": "u_data"})
             r = c.getresponse()
@@ -272,7 +273,7 @@ class HandoffTest(unittest.TestCase):
                      "04_介面規格/對外API-openapi.json", "04_介面規格/核心系統-openapi.json", "05_資料與個資盤點.md", "06_Agent與工具.md"):
             self.assertIn(need, names)
         blob = b"".join(z.read(n) for n in z.namelist()).decode("utf-8")
-        for secret in ("super-secret-audit-key", "core-secret-token"):
+        for secret in ("super-secret-audit-key", "core-secret-token", "metrics-secret-token-0123456789"):
             self.assertNotIn(secret, blob)
         self.assertIn("/readyz", z.read([n for n in z.namelist() if n.endswith("k8s.yaml")][0]).decode())
         json.loads(z.read([n for n in z.namelist() if n.endswith("對外API-openapi.json")][0]))

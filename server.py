@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup
+from fp import connectors, contract, readiness, handoff, rollup, observe
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -1414,7 +1414,8 @@ def arch(req):
             "population": population.stats()["total"],
             "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")},
             "readiness": readiness.report(STORE, cfg, START_ARGS), "handoff": [{"file": f, "what": w} for f, w in handoff.INDEX],
-            "manual": [{"group": g, "what": w, "owner": o} for g, w, o in handoff.MANUAL], "can_handoff": req.user.get("role") in HANDOFF_ROLES}
+            "manual": [{"group": g, "what": w, "owner": o} for g, w, o in handoff.MANUAL], "can_handoff": req.user.get("role") in HANDOFF_ROLES,
+            "observe": observe.view(STORE, cfg, ready=_ready()[0])}
 
 
 HANDOFF_ROLES = ("admin", "data", "risk", "auditor")
@@ -2319,10 +2320,11 @@ class Handler(BaseHTTPRequestHandler):
         """存取紀錄（審查 S5／V12）：FP_ACCESS_LOG=json 時一行一筆 JSON，送行內日誌平台。
         只記方法、路徑（網址參數不記；編號類路徑段換成 :id，不留客戶代號）、狀態、耗時、來源、請求代號、登入的員工代號。
         不記請求與回應內容、Cookie、金鑰、權杖。"""
+        path = urlparse(getattr(self, "path", "") or "").path
+        observe.count_http(path, code)  # /metrics 的請求數與 5xx 比例（只記介面類別與狀態類別）
         m = access_log_mode()
         if not m:
             return
-        path = urlparse(getattr(self, "path", "") or "").path
         if m == "text":
             sys.stderr.write("%s - %s %s %s\n" % (self._client() if hasattr(self, "headers") and self.headers else self.address_string(), getattr(self, "command", "-"), _log_path(path), code))
             return
@@ -2456,6 +2458,16 @@ class Handler(BaseHTTPRequestHandler):
             pop = population.state()
             self._send(200, {"ok": True, "status": "alive", "version": __version__, "llm": dict(pub["active"], health=pub["health"]),
                              "population": {"target": population.N, "ready": pop["ready"], "building": pop["building"], "done": pop["done"], "seconds": pop["seconds"]}})
+            return True
+        if path == "/metrics":  # 給行內監控平台（Prometheus）抓：設了 FP_METRICS_TOKEN 才開、要帶 Bearer 金鑰；只有數字（審查 V12）
+            if not observe.token():
+                self._send(404, {"error": "找不到"})
+            elif not observe.authorized(self.headers.get("Authorization")):
+                self._send(401, {"error": "需要監控金鑰"}, headers=(("WWW-Authenticate", 'Bearer realm="finpulse-metrics"'),))
+            else:
+                ok, _ = _ready()
+                body = observe.render(STORE, ready=ok, version="" if prod_env() else __version__).encode("utf-8")
+                self._send(200, body, ctype="text/plain; version=0.0.4; charset=utf-8")
             return True
         if path == "/readyz":  # 就緒：可以接客了嗎（資料庫、設定、是不是正在關機）；不合格回 503，負載平衡器先不送請求過來
             ok, checks = _ready()

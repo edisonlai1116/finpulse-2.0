@@ -1,0 +1,188 @@
+"""接行內監控（審查 V12）：Prometheus 格式的 /metrics＋告警規則範本。
+
+- /metrics 只有設了 FP_METRICS_TOKEN 才開，要帶 `Authorization: Bearer <token>`；沒設就是 404（不對外露任何數字）。
+- 內容只有數字：不含客戶原話、回覆、客戶代號、員工代號、金鑰。
+- 兩種數字：
+  1. 對話類（finpulse_conversations_*、回覆時間直方圖）：來自資料庫的累計計數器（fp/rollup.py），多台共用同一個資料庫時每台回的值一樣，
+     告警規則用 max() 彙總，不要 sum()。
+  2. 這一台的（finpulse_http_*、限流、行內系統斷路、就緒）：每台各自計數，用 sum() 彙總。
+- 告警規則（ALERTS）是唯一來源：交接包的 prometheus-alerts.yml 與畫面上的告警清單都由這裡產生；門檻取 settings/poc，不寫死。
+"""
+import hmac
+import os
+import threading
+import time
+
+from . import connectors, ratelimit, rollup
+
+START = time.time()
+_lock = threading.Lock()
+_http = {}  # (介面, 狀態類別) -> 次數（這一台啟動以來）
+
+
+def token():
+    return (os.environ.get("FP_METRICS_TOKEN") or "").strip()
+
+
+def authorized(header):
+    """Authorization 標頭是不是正確的 Bearer 金鑰（固定時間比對）。沒設金鑰一律 False。"""
+    t = token()
+    if not t:
+        return False
+    h = (header or "").strip()
+    if not h.lower().startswith("bearer "):
+        return False
+    return hmac.compare_digest(h[7:].strip().encode("utf-8"), t.encode("utf-8"))
+
+
+def _api(path):
+    p = path or "/"
+    if p.startswith("/v1/"):
+        return "v1"
+    if p.startswith("/api/"):
+        return "api"
+    if p.startswith("/embed"):
+        return "embed"
+    if p in ("/healthz", "/readyz", "/metrics"):
+        return "probe"
+    return "web"
+
+
+def count_http(path, code):
+    """每個回應記一次（server.Handler.log_request 呼叫）。只記介面類別與狀態類別，數量固定、不會爆。"""
+    try:
+        cls = "%dxx" % (int(code) // 100)
+    except (TypeError, ValueError):
+        cls = "other"
+    k = (_api(path), cls)
+    with _lock:
+        _http[k] = _http.get(k, 0) + 1
+
+
+def reset():
+    with _lock:
+        _http.clear()
+
+
+def _targets(cfg):
+    return dict({"answer_rate": 80, "handoff_rate": 20, "p95_latency_ms": 5000}, **((cfg.get("settings", {}).get("poc") or {}).get("targets") or {}))
+
+
+def alerts(cfg):
+    """告警規則。what＝白話、expr＝PromQL、check＝用目前累計數字試算（畫面「現在會不會響」）。"""
+    t = _targets(cfg)
+    ar, hr, p95 = t["answer_rate"] / 100, t["handoff_rate"] / 100, t["p95_latency_ms"] / 1000
+    return [
+        {"name": "FinPulseNotReady", "severity": "critical", "for": "2m", "what": "有一台連續兩分鐘不能接客（資料庫讀不到、設定沒載入或正在關機）",
+         "expr": "min by (instance) (finpulse_ready) == 0", "check": lambda m: m["ready"] == 0},
+        {"name": "FinPulseHigh5xx", "severity": "critical", "for": "5m", "what": "伺服器錯誤（5xx）超過全部請求的 2%",
+         "expr": 'sum(rate(finpulse_http_requests_total{code="5xx"}[5m])) / clamp_min(sum(rate(finpulse_http_requests_total[5m])), 1e-9) > 0.02',
+         "check": lambda m: m["http_total"] > 0 and m["http_5xx"] / m["http_total"] > 0.02},
+        {"name": "FinPulseCoreSystemDown", "severity": "critical", "for": "1m", "what": "行內核心系統（發卡、帳務、權益…）斷路中：相關問題會照實說查不到並給專線",
+         "expr": "max(finpulse_core_breaker_open) > 0", "check": lambda m: m["breaker_open"] > 0},
+        {"name": "FinPulseSlowReplies", "severity": "warning", "for": "10m", "what": f"回覆時間 P95 超過 {p95:g} 秒（驗收門檻）",
+         "expr": f"histogram_quantile(0.95, max by (le) (rate(finpulse_reply_duration_seconds_bucket[10m]))) > {p95:g}",
+         "check": lambda m: m["p95_s"] > p95},
+        {"name": "FinPulseAnswerRateLow", "severity": "warning", "for": "30m", "what": f"答得出來率低於 {ar:.0%}（驗收門檻）",
+         "expr": f"max(rate(finpulse_conversations_answered_total[30m])) / clamp_min(max(rate(finpulse_conversations_total[30m])), 1e-9) < {ar:g}",
+         "check": lambda m: m["n"] > 0 and m["ok"] / m["n"] < ar},
+        {"name": "FinPulseHandoffHigh", "severity": "warning", "for": "30m", "what": f"轉真人比例高於 {hr:.0%}（客服中心人力要準備）",
+         "expr": f"max(rate(finpulse_conversations_handoff_total[30m])) / clamp_min(max(rate(finpulse_conversations_total[30m])), 1e-9) > {hr:g}",
+         "check": lambda m: m["n"] > 0 and m["ho"] / m["n"] > hr},
+        {"name": "FinPulseSecurityAlert", "severity": "warning", "for": "0m", "what": "平台發出資安告警（例如短時間查看多位客戶），請看稽核紀錄",
+         "expr": "max(increase(finpulse_security_alerts_total[10m])) > 0", "check": lambda m: m["sec_recent"] > 0},
+        {"name": "FinPulseRateLimited", "severity": "info", "for": "10m", "what": "每位使用者的上限持續擋人（可能是腳本狂送，或上限設太低）",
+         "expr": "sum(rate(finpulse_rate_limited_total[5m])) > 1", "check": lambda m: False},
+    ]
+
+
+def _now(store, ready):
+    r = rollup.read(store)
+    with _lock:
+        http = dict(_http)
+    rl = ratelimit.status(store.snapshot())
+    sec = store.q("SELECT COUNT(*) n FROM audit WHERE action >= '告警：' AND action < '告警；'")[0]["n"]
+    sec_recent = store.q("SELECT COUNT(*) n FROM audit WHERE action >= '告警：' AND action < '告警；' AND at >= ?",
+                         (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 600)),))[0]["n"]
+    br = connectors.BREAKER.view()
+    return {"r": r, "http": http, "rl": rl, "sec": sec, "sec_recent": sec_recent, "breaker": br, "ready": 1 if ready else 0,
+            "n": rollup.get(r, "c.n"), "ok": rollup.get(r, "c.ok"), "ho": rollup.get(r, "c.ho"), "p95_s": rollup.quantile(r, 0.95) / 1000,
+            "http_total": sum(http.values()), "http_5xx": sum(v for (a, c), v in http.items() if c == "5xx"), "breaker_open": len(br)}
+
+
+def render(store, ready=True, version=""):
+    """/metrics 的內容（Prometheus 文字格式 0.0.4）。"""
+    m = _now(store, ready)
+    out = [rollup.prometheus(m["r"], version=version).rstrip("\n")]
+
+    def metric(name, kind, help_, rows):
+        out.append(f"# HELP {name} {help_}")
+        out.append(f"# TYPE {name} {kind}")
+        for labels, v in rows:
+            lab = ",".join(f'{k}="{v2}"' for k, v2 in labels.items())
+            out.append(f"{name}{{{lab}}} {v}" if lab else f"{name} {v}")
+
+    metric("finpulse_security_alerts_total", "counter", "Security alerts raised by the platform (see audit log)", [({}, m["sec"])])
+    metric("finpulse_http_requests_total", "counter", "HTTP responses of this instance by interface and status class",
+           [({"api": a, "code": c}, v) for (a, c), v in sorted(m["http"].items())] or [({"api": "web", "code": "2xx"}, 0)])
+    metric("finpulse_rate_limited_total", "counter", "Requests rejected by per-user rate limits on this instance",
+           [({"kind": x["kind"]}, x["limited"]) for x in m["rl"]["items"]])
+    metric("finpulse_core_breaker_open", "gauge", "1 if the circuit breaker to a core banking system is open on this instance",
+           [({"system": s}, 1) for s in sorted(m["breaker"])] or [({"system": "none"}, 0)])
+    metric("finpulse_ready", "gauge", "1 if this instance is ready to serve (same as /readyz)", [({}, m["ready"])])
+    metric("finpulse_process_start_time_seconds", "gauge", "Start time of this instance (unix seconds)", [({}, round(START, 3))])
+    return "\n".join(out) + "\n"
+
+
+def view(store, cfg, ready=True):
+    """畫面「接行內監控」：設定狀態、幾個關鍵數字、告警規則與用目前累計數字試算會不會響。"""
+    m = _now(store, ready)
+    n = m["n"]
+    keys = [("對話（累計）", f"{n:,} 則", "finpulse_conversations_total"),
+            ("答得出來率", f"{m['ok'] / n:.1%}" if n else "—", "finpulse_conversations_answered_total ÷ total"),
+            ("轉真人比例", f"{m['ho'] / n:.1%}" if n else "—", "finpulse_conversations_handoff_total ÷ total"),
+            ("回覆時間 P95", f"{m['p95_s'] * 1000:,.0f} 毫秒" if n else "—", "finpulse_reply_duration_seconds（直方圖）"),
+            ("這台的請求數", f"{m['http_total']:,}（5xx {m['http_5xx']:,}）", "finpulse_http_requests_total"),
+            ("行內系統斷路", "、".join(sorted(m["breaker"])) or "沒有", "finpulse_core_breaker_open"),
+            ("資安告警（累計）", f"{m['sec']:,} 次", "finpulse_security_alerts_total")]
+    return {"configured": bool(token()), "path": "/metrics",
+            "key": [{"what": w, "now": v, "metric": k} for w, v, k in keys],
+            "alerts": [{"name": a["name"], "severity": a["severity"], "for": a["for"], "what": a["what"], "expr": a["expr"], "firing": bool(a["check"](m))}
+                       for a in alerts(cfg)],
+            "simulated": m["r"].get("sim", 0)}
+
+
+def rules_yaml(cfg, version=""):
+    """Prometheus 告警規則檔（Alertmanager 依 severity 決定通知誰）。Azure Monitor managed Prometheus、Grafana 也吃同一份。"""
+    L = [f"# FinPulse 告警規則（v{version}，由交接包自動產生；門檻取平台設定 settings/poc）",
+         "# 對話類數字是資料庫的累計計數器，每台一樣 → 用 max()；這一台的數字（http、限流、斷路）→ 用 sum()／by instance。",
+         "groups:", "  - name: finpulse", "    rules:"]
+    for a in alerts(cfg):
+        L += [f"      - alert: {a['name']}", f"        expr: {_q(a['expr'])}", f"        for: {a['for']}",
+              f"        labels: {{severity: {a['severity']}, service: finpulse}}",
+              f"        annotations: {{summary: {_q(a['what'])}}}"]
+    return "\n".join(L) + "\n"
+
+
+SCRAPE = """# Prometheus 抓取設定（片段）：放進 prometheus.yml 的 scrape_configs
+# 平台設 FP_METRICS_TOKEN（放金鑰管理系統），這裡讀同一把金鑰的檔案。/metrics 不經員工單一登入。
+- job_name: finpulse
+  metrics_path: /metrics
+  scheme: http            # 行內服務之間走 mTLS 時改 https
+  authorization:
+    type: Bearer
+    credentials_file: /etc/prometheus/secrets/finpulse-metrics-token
+  kubernetes_sd_configs:
+    - role: pod
+  relabel_configs:
+    - source_labels: [__meta_kubernetes_pod_label_app]
+      regex: finpulse
+      action: keep
+    - source_labels: [__meta_kubernetes_pod_container_port_number]
+      regex: "8080"            # 直接抓平台本身（不經 sso-proxy）
+      action: keep
+"""
+
+
+def _q(s):
+    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'

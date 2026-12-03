@@ -15,7 +15,7 @@ import re
 import time
 import zipfile
 
-from . import capacity, compliance, connectors, readiness, redteam, evals
+from . import capacity, compliance, connectors, observe, readiness, redteam, evals
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -57,6 +57,7 @@ ENV = [
     ("OTEL_EXPORTER_OTLP_ENDPOINT", "OpenTelemetry Collector 位址（執行軌跡推送）", "建議", False),
     ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "只推軌跡時的完整位址（優先於上一項）", "選用", False),
     ("OTEL_EXPORTER_OTLP_HEADERS", "推送時帶的標頭（例如認證）", "選用", True),
+    ("FP_METRICS_TOKEN", "行內監控平台（Prometheus）抓 /metrics 用的金鑰（至少 24 字）；沒設 /metrics 就不開", "建議", True),
     ("FP_RATE_LIMIT", "設 0 會關掉每位使用者的上限（只給壓測子程序用）", "不要設", False),
     ("FP_MAX_CONN", "同時處理的連線上限（預設 256）", "選用", False),
     ("FP_BACKLOG", "等待佇列長度（預設 512）", "選用", False),
@@ -122,7 +123,7 @@ INDEX = [
     ("00_先讀我.md", "這份交接包怎麼來的、產生當下的環境狀態、檔案清單"),
     ("01_上線檢查表.md", "系統自動檢查的結果（與 --check-prod 同一份）＋要人工確認的項目"),
     ("02_環境變數.md", "每個環境變數：用途、正式環境要不要設、是不是機密"),
-    ("03_部署範本/", "正式環境容器、Kubernetes（健康檢查接 /healthz、/readyz）、試跑用 compose、環境變數範本"),
+    ("03_部署範本/", "正式環境容器、Kubernetes（健康檢查接 /healthz、/readyz）、試跑用 compose、環境變數範本、Prometheus 抓取與告警規則"),
     ("04_介面規格/", "對外 API（App、客服系統）與核心系統介面的 OpenAPI，以及 App 按鈕代號"),
     ("05_資料與個資盤點.md", "每張資料表放什麼、含不含個資、目前筆數、保存建議"),
     ("06_Agent與工具.md", "每個 Agent 能用哪些工具、每個工具讀什麼資料、會不會寫入、要不要客戶同意"),
@@ -181,8 +182,8 @@ MANUAL = [
     ("金鑰", "FP_AUDIT_KEY、FP_CORE_TOKEN、模型金鑰放金鑰管理系統，定期輪替", "資安"),
     ("資料", "正式資料庫的備份、還原演練與保存年限（對話、同意紀錄、稽核）", "資訊處"),
     ("資料", "對話與軌跡的保存期限與到期刪除（見 05_資料與個資盤點）", "法遵"),
-    ("監控", "存取紀錄（FP_ACCESS_LOG=json）與執行軌跡（OTLP）接進行內日誌與監控平台，設告警", "資訊處"),
-    ("監控", "/readyz 連續失敗、5xx 比例、P95 回覆時間、行內系統斷路的告警門檻", "資訊處"),
+    ("監控", "存取紀錄（FP_ACCESS_LOG=json）與執行軌跡（OTLP）接進行內日誌與監控平台", "資訊處"),
+    ("監控", "Prometheus 抓 /metrics、載入 03_部署範本/prometheus-alerts.yml，Alertmanager 依嚴重度通知值班（critical 叫醒人、warning 上班時間處理）", "資訊處"),
     ("資安", "弱點掃描與滲透測試（含 /v1 與 /embed）", "資安"),
     ("資安", "紅隊測試全過（管理平台「評測題庫」頁可再跑一次；改護欄、加工具後都要重跑）", "數據團隊"),
     ("內容", "對客知識、文案、推薦規則經業務與法遵覆核（變更單紀錄可查）", "業務 PM／法遵"),
@@ -275,6 +276,7 @@ stringData:            # 正式請改用行內金鑰管理系統（External Secr
   FP_AUDIT_KEY: "<請填入>"
   FP_CORE_TOKEN: "<請填入>"
   FP_LLM_API_KEY: "<請填入>"
+  FP_METRICS_TOKEN: "<請填入>"   # Prometheus 抓 /metrics 用（prometheus-scrape.yml 讀同一把）
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -304,11 +306,11 @@ spec:
       securityContext: {{runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {{type: RuntimeDefault}}}}
       containers:
         # 單一登入：行內認證代理（例如 oauth2-proxy 接行內 IdP）驗完員工身分，帶 X-Forwarded-User 轉給 127.0.0.1:8080。
-        # /v1、/embed、/healthz、/readyz 不經員工登入（/v1 驗 API 金鑰、/embed 驗開啟票），請在代理設定跳過這些路徑。
+        # /v1、/embed、/healthz、/readyz、/metrics 不經員工登入（/v1 驗 API 金鑰、/embed 驗開啟票、/metrics 驗監控金鑰），請在代理設定跳過這些路徑。
         - name: sso-proxy
           image: <行內認證代理映像檔>
           ports: [{{containerPort: 4180}}]
-          args: ["--upstream=http://127.0.0.1:8080", "--pass-user-headers=true", "--skip-auth-route=^/(v1|embed|healthz|readyz)"]
+          args: ["--upstream=http://127.0.0.1:8080", "--pass-user-headers=true", "--skip-auth-route=^/(v1|embed|healthz|readyz|metrics)"]
         - name: finpulse
           image: <行內映像檔倉庫>/finpulse:{version}
           ports: [{{containerPort: 8080}}]
@@ -484,6 +486,8 @@ def build(store, cfg, ctx):
         "03_部署範本/k8s.yaml": _k8s(ctx["version"]),
         "03_部署範本/compose.試跑.yml": COMPOSE,
         "03_部署範本/env.範本": _env_template(),
+        "03_部署範本/prometheus-alerts.yml": observe.rules_yaml(cfg, ctx["version"]),
+        "03_部署範本/prometheus-scrape.yml": observe.SCRAPE,
         "04_介面規格/對外API-openapi.json": json.dumps(ctx["openapi_v1"], ensure_ascii=False, indent=2),
         "04_介面規格/核心系統-openapi.json": json.dumps(connectors.openapi(), ensure_ascii=False, indent=2),
         "05_資料與個資盤點.md": _data(store, cfg),
