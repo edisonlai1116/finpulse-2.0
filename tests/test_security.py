@@ -865,7 +865,10 @@ class ApiGatewayTest(unittest.TestCase):
             self.assertEqual(server.Handler._client(fake), "198.51.100.9")
             server.GATE.hosted = False
             os.environ.pop("RENDER")
-            self.assertEqual(server.Handler._client(fake), "6.6.6.6")  # 公司電腦版放在行內閘道後面、有設可信任代理層數（2）：照樣認來源（審查 T2）
+            self.assertEqual(server.Handler._client(fake), "10.9.8.7")  # 公司電腦版：沒設信任的閘道位址，標頭一律不採用（獨立審查 M1）
+            os.environ["FP_TRUSTED_PROXY_CIDRS"] = "10.0.0.0/8"
+            self.assertEqual(server.Handler._client(fake), "6.6.6.6")  # 連線來自信任的閘道、可信任代理層數 2：照樣認來源（審查 T2）
+            os.environ.pop("FP_TRUSTED_PROXY_CIDRS")
             os.environ.pop("FP_TRUSTED_PROXIES")
             self.assertEqual(server.Handler._client(fake), "10.9.8.7")  # 本機直接連線（沒設代理相關變數）：不看任何標頭
         finally:

@@ -14,10 +14,10 @@ import server  # noqa: E402
 from fp import llm, readiness  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-PROD_ENV = {"FP_ENV": "prod", "FP_AUTH": "sso", "FP_CUSTOMER_TOKEN_JWKS": '{"keys": []}', "FP_AUDIT_KEY": "k",
+PROD_ENV = {"FP_ENV": "prod", "FP_AUTH": "sso", "FP_CUSTOMER_TOKEN_JWKS": '{"keys": [{"kty": "RSA", "kid": "t"}]}', "FP_AUDIT_KEY": "k" * 40, "FP_TRUSTED_PROXY_CIDRS": "10.0.0.0/8",
             "FP_LLM_ALLOW": "ai.bank.local", "FP_CORE_URL": "https://core.bank.local", "FP_CORE_TOKEN": "t",
             "FP_ACCESS_LOG": "json", "FP_CLIENT_IP_HEADER": "X-Real-IP", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.bank.local"}
-CLEAR = ("FP_ENV", "FP_AUTH", "FP_CUSTOMER_TOKEN_JWKS", "FP_CUSTOMER_TOKEN_SECRET", "FP_AUDIT_KEY", "FP_LLM_ALLOW", "FP_CORE_URL", "FP_CORE_TOKEN", "FP_ACCESS_LOG",
+CLEAR = ("FP_TRUSTED_PROXY_CIDRS", "FP_VOICE_BROWSER", "FP_ENV", "FP_AUTH", "FP_CUSTOMER_TOKEN_JWKS", "FP_CUSTOMER_TOKEN_SECRET", "FP_AUDIT_KEY", "FP_LLM_ALLOW", "FP_CORE_URL", "FP_CORE_TOKEN", "FP_ACCESS_LOG",
          "FP_CLIENT_IP_HEADER", "FP_TRUSTED_PROXIES", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "FP_HOSTED", "RENDER",
          "FP_BACKUP_REPO", "FP_BACKUP_TOKEN", "FP_RATE_LIMIT")
 
@@ -65,6 +65,20 @@ class ChecklistTest(unittest.TestCase):
         env.pop("FP_AUDIT_KEY")
         self.assertFalse(self.rep(env)["ok"])
 
+    def test_template_placeholders_and_weak_values_do_not_pass(self):
+        """獨立審查 M2：k8s 範本的佔位字原封不動放進來、太短的金鑰、http 的核心系統，都不能算通過。"""
+        for k, v in (("FP_AUDIT_KEY", "<請填入>"), ("FP_AUDIT_KEY", "x"), ("FP_LLM_ALLOW", "<行內 AI 閘道主機>"),
+                     ("FP_CORE_URL", "https://<行內核心系統閘道>"), ("FP_CORE_URL", "http://core.bank.local"),
+                     ("FP_CUSTOMER_TOKEN_JWKS", "https://<行內 IdP>/.well-known/jwks.json"), ("FP_CUSTOMER_TOKEN_JWKS", "/no/such/file.json")):
+            env = _env(**PROD_ENV)
+            env[k] = v
+            self.assertFalse(self.rep(env)["ok"], (k, v))
+        env = _env(**PROD_ENV)
+        env["FP_TRUSTED_PROXY_CIDRS"] = ""
+        r = self.rep(env)
+        self.assertTrue(r["ok"])
+        self.assertIn("client_ip", [i["id"] for i in r["items"] if not i["ok"]])  # 設了標頭但沒設信任的閘道：建議項不過
+
     def test_customer_channel_trusting_caller_id_is_blocked(self):
         cfg = self.s.snapshot()
         c = dict(cfg["api_clients"]["app_backend"], identity="trusted")
@@ -76,6 +90,8 @@ class ChecklistTest(unittest.TestCase):
     def test_log_path_hides_ids(self):
         self.assertEqual(server._log_path("/api/customers/C001"), "/api/customers/:id")
         self.assertEqual(server._log_path("/v1/chat/pending/3f9a2b77c1"), "/v1/chat/pending/:id")
+        self.assertEqual(server._log_path("/api/chat/pending/AbCdEfGhIjKlMnOp"), "/api/chat/pending/:id")  # 沒有數字的代號也要遮
+        self.assertEqual(server._log_path("/api/customer/WANGXIAOMING"), "/api/customer/:id")
         self.assertEqual(server._log_path("/app.js"), "/app.js")
         self.assertEqual(server._log_path("/healthz"), "/healthz")
 
@@ -120,11 +136,54 @@ class EndpointTest(unittest.TestCase):
             b = json.loads(self.req("GET", "/healthz")[2])
         self.assertEqual(b, {"ok": True, "status": "alive"})
 
-    def test_request_id_reused_or_generated(self):
+    def test_request_id_only_reused_from_trusted_gateway(self):
         _, h, _ = self.req("GET", "/healthz", {"X-Request-Id": "gw-20261203-abcdef"})
-        self.assertEqual(h["X-Request-Id"], "gw-20261203-abcdef")
-        _, h, _ = self.req("GET", "/healthz", {"X-Request-Id": "<script>"})
-        self.assertRegex(h["X-Request-Id"], r"^[0-9a-f]{16}$")
+        self.assertNotEqual(h["X-Request-Id"], "gw-20261203-abcdef")  # 沒設信任的閘道：用戶端不能自己決定代號
+        with mock.patch.dict(os.environ, {"FP_TRUSTED_PROXY_CIDRS": "127.0.0.0/8", "FP_CLIENT_IP_HEADER": "X-Real-IP"}):
+            _, h, _ = self.req("GET", "/healthz", {"X-Request-Id": "gw-20261203-abcdef"})
+            self.assertEqual(h["X-Request-Id"], "gw-20261203-abcdef")
+            _, h, _ = self.req("GET", "/healthz", {"X-Request-Id": "<script>"})
+            self.assertRegex(h["X-Request-Id"], r"^[0-9a-f]{16}$")
+
+    def test_client_ip_header_only_from_trusted_gateway(self):
+        """獨立審查 M1：直接連進來的人換 X-Real-IP 不能繞過限流、也不能把亂碼寫進稽核。"""
+        fake = type("H", (), {})()
+        with mock.patch.dict(os.environ, {"FP_CLIENT_IP_HEADER": "X-Real-IP"}):
+            fake.client_address, fake.headers = ("203.0.113.9", 1), {"X-Real-IP": "1.2.3.4"}
+            self.assertEqual(server.Handler._client(fake), "203.0.113.9")  # 沒設信任的閘道
+            os.environ["FP_TRUSTED_PROXY_CIDRS"] = "10.0.0.0/8"
+            self.assertEqual(server.Handler._client(fake), "203.0.113.9")  # 連線不是從閘道來
+            fake.client_address = ("10.1.2.3", 1)
+            self.assertEqual(server.Handler._client(fake), "1.2.3.4")
+            fake.headers = {"X-Real-IP": '不是IP"}<b>x</b>'}
+            self.assertEqual(server.Handler._client(fake), "10.1.2.3")  # 值不是 IP：用連線位址
+
+    def test_prod_blocks_sending_content_outside_at_runtime(self):
+        """獨立審查 M3：正式環境啟動後也不能在畫面上打開免費線上模型、瀏覽器語音、記住金鑰；模型呼叫每次比對允許清單。"""
+        with mock.patch.dict(os.environ, {"FP_ENV": "prod", "FP_LLM_ALLOW": "ai.bank.local"}):
+            for body in ({"free": {"enabled": True}}, {"voice": {"browser": True}}, {"remember": True}):
+                st, _, b = self.req_json("PUT", "/api/llm", body)
+                self.assertEqual(st, 422, b)
+            llm.CONN.state["free"]["enabled"] = True  # 就算設定被直接改過
+            self.assertIsNone(llm.CONN.resolve())
+            llm.CONN.state["free"]["enabled"] = False
+            llm.CONN.state["cloud"].update(base_url="https://evil.example.com/v1", model="m")
+            llm.CONN.key = "k"
+            self.assertIsNone(llm.CONN.resolve())
+            llm.CONN.state["cloud"].update(base_url="https://ai.bank.local/v1")
+            self.assertEqual(llm.CONN.resolve().source, "cloud")
+
+    def test_handoff_only_for_it_roles(self):
+        self.assertEqual(self.req("GET", "/api/handoff", {"X-User": "u_pm"})[0], 403)
+        self.assertEqual(self.req("GET", "/api/handoff", {"X-User": "u_audit"})[0], 200)
+
+    def req_json(self, method, path, body, user="u_admin"):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request(method, path, body=json.dumps(body), headers={"X-User": user, "Content-Type": "application/json", "X-FP-Request": "1"})
+        r = c.getresponse()
+        out = r.read()
+        c.close()
+        return r.status, dict(r.getheaders()), out
 
     def test_unsupported_method_has_security_headers_and_no_python_version(self):
         st, h, b = self.req("PATCH", "/")
@@ -157,6 +216,14 @@ class StartupGateTest(unittest.TestCase):
         r = self.run_srv(["--reset"], **PROD_ENV)
         self.assertEqual(r.returncode, 2)
         self.assertIn("--reset", r.stdout)
+
+    def test_check_prod_does_not_touch_database(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        db = os.path.join(d, "fp.db")
+        r = subprocess.run([sys.executable, "server.py", "--db", db, "--check-prod"], cwd=ROOT, env=_env(FP_POP_N="2000"), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse(os.path.exists(db))
 
     def test_check_prod_exit_code(self):
         self.assertEqual(self.run_srv(["--check-prod"]).returncode, 1)

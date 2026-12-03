@@ -7,7 +7,11 @@ IT 可在部署流程裡先跑 `python server.py --check-prod`（只檢查、不
 
 每一項只看「有沒有設、設成什麼種類」，不輸出金鑰、網址帳密等內容。
 """
+import ipaddress
+import json
 import os
+import re
+import urllib.parse
 
 from . import accounts, backup, connectors, identity, llm, ratelimit
 
@@ -19,8 +23,59 @@ def prod_env(env=None):
     return (env.get("FP_ENV") or "").strip().lower() in ("prod", "production")
 
 
+# 示範／測試環境本來就不會過的項目（畫面分開列，免得讓人以為是缺失）
+DEMO_OK = {"auth_mode", "auth_pinned", "core_http", "no_simulate", "no_reset", "prod_flag", "no_demo_site", "no_backup_repo", "core_token", "voice_browser"}
+
+
 def _item(group, iid, what, level, ok, now, need, fix):
-    return {"group": group, "id": iid, "what": what, "level": level, "ok": bool(ok), "now": now, "need": need, "fix": fix}
+    return {"group": group, "id": iid, "what": what, "level": level, "ok": bool(ok), "now": now, "need": need, "fix": fix, "demo_ok": iid in DEMO_OK}
+
+
+def placeholder(v):
+    """範本裡的佔位字（<請填入>、<行內…>）原封不動放進來，不算有設（獨立審查 M2）。"""
+    v = str(v or "")
+    return "<" in v or ">" in v or "請填入" in v
+
+
+def url_ok(v, https=True):
+    """合法的網址；正式環境要 https（只有同一台的 127.0.0.1／localhost，例如 sidecar，可以 http）。"""
+    if not v or placeholder(v):
+        return False
+    u = urllib.parse.urlsplit(v.strip())
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return False
+    return u.scheme == "https" or not https or u.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def jwks_ok(v):
+    v = (v or "").strip()
+    if not v or placeholder(v):
+        return False
+    if v.startswith(("http://", "https://")):
+        return url_ok(v)
+    if v.startswith("{"):
+        try:
+            return bool(json.loads(v).get("keys"))
+        except (ValueError, AttributeError):
+            return False
+    return os.path.isfile(v)
+
+
+def cidrs(v):
+    """FP_TRUSTED_PROXY_CIDRS：逗號分隔的位址或網段；格式不對的整份不算。"""
+    out = []
+    for part in (v or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            return []
+    return out
+
+
+HOST_RE = re.compile(r"^\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d+)?$")
 
 
 def checks(store, cfg, boot=None, env=None):
@@ -38,10 +93,13 @@ def checks(store, cfg, boot=None, env=None):
     pin = accounts.pinned()
     add(_item("身分與登入", "auth_pinned", "登入方式由部署設定固定", SHOULD, bool(pin), f"FP_AUTH={pin}" if pin else "沒有固定（畫面上可以切換）",
               "部署時指定，畫面上不能切回示範模式", "設 FP_AUTH"))
-    jwks = bool((env.get(identity.JWKS_ENV) or "").strip())
-    sec = bool(env.get("FP_CUSTOMER_TOKEN_SECRET"))
+    jraw = (env.get(identity.JWKS_ENV) or "").strip()
+    jwks = jwks_ok(jraw)
+    sraw = env.get("FP_CUSTOMER_TOKEN_SECRET") or ""
+    sec = bool(sraw) and not placeholder(sraw) and len(sraw) >= 32
     add(_item("身分與登入", "customer_token", "客戶身分權杖不是示範金鑰", MUST, jwks or sec,
-              "公鑰驗章（RS256）" if jwks else "共用金鑰（HS256）" if sec else "示範金鑰：平台可以替任何客戶簽權杖",
+              "公鑰驗章（RS256）" if jwks else "設了但不是可用的公鑰（佔位字、不是 https、找不到檔案或沒有金鑰）" if jraw else
+              "共用金鑰（HS256）" if sec else "共用金鑰太短或是佔位字" if sraw else "示範金鑰：平台可以替任何客戶簽權杖",
               "App 登入系統簽發、平台只驗章", "設 FP_CUSTOMER_TOKEN_JWKS＝行內 IdP 的 jwks_uri"))
     add(_item("身分與登入", "customer_token_rs256", "客戶權杖用公鑰驗章，平台不能代簽", SHOULD, jwks and not sec,
               "公鑰驗章（RS256）" if jwks and not sec else "公鑰＋共用金鑰並存（過渡期）" if jwks else "沒有用公鑰",
@@ -53,8 +111,11 @@ def checks(store, cfg, boot=None, env=None):
               "客戶是誰由權杖決定，不收請求裡的客戶代號", "對外 API 頁把該用戶端的「客戶身分」改成權杖（走高風險變更單）"))
 
     # ---- 金鑰與稽核
-    add(_item("金鑰與稽核", "audit_key", "稽核紀錄用金鑰簽章", MUST, bool(env.get("FP_AUDIT_KEY")), "已設定" if env.get("FP_AUDIT_KEY") else "沒有金鑰（只拿到資料庫的人就能重算整條鏈）",
-              "雜湊鏈用金鑰簽，改一筆就驗得出來", "設 FP_AUDIT_KEY（放金鑰管理系統，由環境變數注入）"))
+    ak = env.get("FP_AUDIT_KEY") or ""
+    ak_ok = len(ak) >= 32 and not placeholder(ak)
+    add(_item("金鑰與稽核", "audit_key", "稽核紀錄用金鑰簽章", MUST, ak_ok,
+              "已設定" if ak_ok else "是範本的佔位字" if placeholder(ak) else f"太短（{len(ak)} 字，至少 32）" if ak else "沒有金鑰（只拿到資料庫的人就能重算整條鏈）",
+              "雜湊鏈用金鑰簽（至少 32 字的隨機值），改一筆就驗得出來", "設 FP_AUDIT_KEY（放金鑰管理系統，由環境變數注入）"))
     pub = llm.CONN.public()
     remember = bool(pub["cloud"].get("remember"))
     add(_item("金鑰與稽核", "llm_key_file", "模型金鑰不寫在本機檔案", MUST, not remember, "畫面上勾了「記在這台電腦」，金鑰寫在本機檔案" if remember else "只在記憶體或環境變數",
@@ -64,8 +125,10 @@ def checks(store, cfg, boot=None, env=None):
               "呼叫行內閘道帶服務帳號憑證（或改用 mTLS）", "設 FP_CORE_TOKEN"))
 
     # ---- 對外連線
-    allow = [a for a in (env.get("FP_LLM_ALLOW") or "").split(",") if a.strip()]
-    add(_item("對外連線", "llm_allow", "模型只能連到核准的主機", MUST, bool(allow), f"允許 {len(allow)} 個主機" if allow else "沒有允許清單（畫面上填的網址都會去連）",
+    allow = [a.strip().lower() for a in (env.get("FP_LLM_ALLOW") or "").split(",") if a.strip()]
+    bad_allow = [a for a in allow if placeholder(a) or not HOST_RE.match(a)]
+    add(_item("對外連線", "llm_allow", "模型只能連到核准的主機", MUST, bool(allow) and not bad_allow,
+              "清單裡有佔位字或不是主機名稱" if bad_allow else f"允許 {len(allow)} 個主機（正式環境每次呼叫模型都比對）" if allow else "沒有允許清單（畫面上填的網址都會去連）",
               "只連行內 AI 閘道，不能被拿來探測內網", "設 FP_LLM_ALLOW＝行內 AI 閘道主機（逗號分隔）"))
     free = bool(((pub.get("free") or {}).get("enabled")))
     hosted = bool(env.get("RENDER") or env.get("FP_HOSTED"))
@@ -75,14 +138,22 @@ def checks(store, cfg, boot=None, env=None):
     bk = backup.config(env)
     add(_item("對外連線", "no_backup_repo", "測試紀錄不備份到 GitHub", MUST, not bk["ok"], "會備份到外部 repo" if bk["ok"] else "沒有",
               "正式資料用行內資料庫的備份機制", "拿掉 FP_BACKUP_REPO／FP_BACKUP_TOKEN"))
-    add(_item("對外連線", "client_ip", "在行內閘道後面也認得客戶的來源位址", SHOULD, bool(env.get("FP_CLIENT_IP_HEADER") or env.get("FP_TRUSTED_PROXIES")),
-              f"讀 {env.get('FP_CLIENT_IP_HEADER')}" if env.get("FP_CLIENT_IP_HEADER") else f"信任 {env.get('FP_TRUSTED_PROXIES')} 層代理" if env.get("FP_TRUSTED_PROXIES") else "用連線位址（閘道後面大家會共用同一個上限）",
-              "限流、登入鎖定依真正的來源，不是閘道的位址", "設 FP_CLIENT_IP_HEADER（閘道覆寫的標頭）或 FP_TRUSTED_PROXIES"))
+    voice = bool(((pub.get("voice") or {}).get("browser")))
+    add(_item("對外連線", "voice_browser", "語音不送到瀏覽器廠商辨識", MUST, not voice, "瀏覽器雲端語音辨識開著（聲音會送到瀏覽器廠商）" if voice else "沒有",
+              "語音只走行內語音模型", "拿掉 FP_VOICE_BROWSER=1；模型頁關掉瀏覽器語音辨識"))
+    hdr = bool(env.get("FP_CLIENT_IP_HEADER") or env.get("FP_TRUSTED_PROXIES"))
+    nets = cidrs(env.get("FP_TRUSTED_PROXY_CIDRS"))
+    add(_item("對外連線", "client_ip", "在行內閘道後面也認得客戶的來源位址（只信任閘道）", SHOULD, hdr and bool(nets),
+              ("讀代理標頭，只信任 " + "、".join(str(n) for n in nets[:3]) + ("…" if len(nets) > 3 else "") + " 來的連線") if hdr and nets else
+              "設了代理標頭但沒設信任的閘道位址：標頭一律不採用" if hdr else "用連線位址（閘道後面大家會共用同一個上限）",
+              "限流、登入鎖定依真正的來源；只有閘道帶來的標頭才採用（否則誰都能偽造）", "設 FP_CLIENT_IP_HEADER（閘道覆寫的標頭）＋FP_TRUSTED_PROXY_CIDRS（閘道的位址或網段）"))
 
     # ---- 資料
     cm = connectors.mode()
-    add(_item("資料", "core_http", "客戶資料來自行內系統，不是模擬資料", MUST, cm == "http", "接行內系統（HTTP）" if cm == "http" else "模擬資料",
-              "照介面規格呼叫行內閘道，合約測試全過", "設 FP_CORE_URL＝行內閘道網址（先跑 tools/connector_check.py）"))
+    curl = env.get("FP_CORE_URL") or ""
+    add(_item("資料", "core_http", "客戶資料來自行內系統，不是模擬資料", MUST, cm == "http" and url_ok(curl),
+              "接行內系統（HTTPS）" if cm == "http" and url_ok(curl) else "FP_CORE_URL 是佔位字、不是網址或不是 https" if cm == "http" else "模擬資料",
+              "照介面規格以 https 呼叫行內閘道（這裡只檢查有沒有設好；合約測試要在該環境另外跑）", "設 FP_CORE_URL＝行內閘道網址，上線前跑 tools/connector_check.py 全過"))
     sim = int(boot.get("simulate") or 0)
     add(_item("資料", "no_simulate", "啟動時不產生模擬對話", MUST, not sim, f"啟動參數 --simulate {sim}" if sim else "沒有",
               "營運數字只有真的對話", "啟動指令拿掉 --simulate"))

@@ -31,7 +31,7 @@ LAST = {}
 _LOCK = threading.Lock()
 
 
-def http_load(base, users=10, seconds=20.0, key=None, token_secret=b"", customers=("C001", "C002", "C003"), seed=0, identity=None):
+def http_load(base, users=10, seconds=20.0, key=None, token_secret=b"", customers=("C001", "C002", "C003"), seed=0, identity=None, signer=None):
     """users 個執行緒同時連續發問 seconds 秒。回傳每秒則數、P50／P95／P99、錯誤率與各狀態碼次數。"""
     base = base.rstrip("/")
     lat, errs, codes, lock = [], [], {}, threading.Lock()
@@ -40,7 +40,8 @@ def http_load(base, users=10, seconds=20.0, key=None, token_secret=b"", customer
     def one(rnd):
         cid, q = rnd.choice(customers), rnd.choice(QUESTIONS)
         if key:
-            who = {"customer_token": identity.sign(cid, ttl=300, secret=token_secret)} if token_secret and identity else {"customer_id": cid}
+            who = ({"customer_token": signer(cid)} if signer else  # RS256：像行內 IdP 一樣用私鑰簽（正式模式只收這種）
+                   {"customer_token": identity.sign(cid, ttl=300, secret=token_secret)} if token_secret and identity else {"customer_id": cid})
             url, body, h = base + "/v1/chat", dict(who, text=q, channel="cust"), {"Authorization": "Bearer " + key}
         else:
             url, body, h = base + "/api/chat", {"customer": cid, "text": q, "channel": "cust"}, {"X-User": "u_data", "X-FP-Request": "1"}

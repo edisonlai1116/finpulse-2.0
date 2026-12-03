@@ -78,6 +78,17 @@ def hosted():
     return bool(os.environ.get("RENDER") or os.environ.get("FP_HOSTED"))
 
 
+def prod():
+    return (os.environ.get("FP_ENV") or "").strip().lower() in ("prod", "production")
+
+
+def allowed_host(url):
+    """主機名稱在 FP_LLM_ALLOW 裡（只比對名稱、不解析 DNS）。沒有清單＝不允許（只在正式環境用）。"""
+    host = (urllib.parse.urlsplit(str(url or "")).hostname or "").lower()
+    allow = [a.strip().lower() for a in os.environ.get("FP_LLM_ALLOW", "").split(",") if a.strip()]
+    return bool(host) and any(host == a or (a.startswith(".") and host.endswith(a)) for a in allow)
+
+
 def check_url(url, public_only=None):
     """模型網址的出站檢查（審查 R5：不能被拿來打內網或雲端主機的中繼資料服務）。
     - 一律不准：169.254.x.x 這類連結本地位址（雲端主機的中繼資料服務就在這裡）、0.0.0.0、多播。
@@ -479,6 +490,13 @@ class Connection:
     # ---- 設定
     def update(self, body):
         """body 來自管理平台。api_key 空字串＝不變；clear_key＝清除。不合法時丟 ValueError。"""
+        if prod():  # 正式環境：會把內容送到公司外、或把金鑰寫到本機檔案的開關，畫面上一律不能打開（獨立審查 M3）
+            if (body.get("free") or {}).get("enabled"):
+                raise ValueError("正式環境不能開啟免費線上模型（內容會送到公司外面）")
+            if (body.get("voice") or {}).get("browser"):
+                raise ValueError("正式環境不能開啟瀏覽器雲端語音辨識（聲音會送到瀏覽器廠商）")
+            if body.get("remember"):
+                raise ValueError("正式環境不能把模型金鑰記在本機檔案，請改由環境變數 FP_LLM_API_KEY 注入")
         with self.lock:
             st = json.loads(json.dumps(self.state))
             if "mode" in body:
@@ -603,7 +621,14 @@ class Connection:
         return Provider("local", "openai_compat", loc["base_url"], loc["model"], timeout=max(self.state["timeout"], 60))
 
     def resolve(self, force=False):
-        """依使用順序回傳可用的 Provider；都沒有就回傳 None（使用規則草稿）。"""
+        """依使用順序回傳可用的 Provider；都沒有就回傳 None（使用規則草稿）。
+        正式環境（FP_ENV=prod）每次都再比對 FP_LLM_ALLOW、不用免費線上模型：就算設定被改過，內容也不會送到清單以外的主機。"""
+        p = self._resolve(force)
+        if p and prod() and (p.source == "free" or not allowed_host(p.base_url)):
+            return None
+        return p
+
+    def _resolve(self, force=False):
         mode = self.state["mode"]
         if mode == "off":
             return None

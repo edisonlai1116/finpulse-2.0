@@ -10,6 +10,7 @@
 import argparse
 import contextlib
 import hashlib
+import ipaddress
 import json
 import mimetypes
 import os
@@ -328,7 +329,7 @@ def _v1(h, method, path):
     """回傳 (狀態碼, 內容, 額外標頭)。"""
     cfg = STORE.snapshot()
     if method == "GET" and path == "/v1/health":
-        return 200, {"ok": True, "version": __version__, "api": "v1"}, []
+        return 200, ({"ok": True, "api": "v1"} if prod_env() else {"ok": True, "version": __version__, "api": "v1"}), []
     if method == "GET" and path == "/v1/openapi.json":
         return 200, apigw.openapi(__version__, list(cfg["channels"]), cfg), []
     client = None
@@ -1412,13 +1413,19 @@ def arch(req):
             "config": {k: len(v) for k, v in cfg.items()},
             "population": population.stats()["total"],
             "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")},
-            "readiness": readiness.report(STORE, cfg, START_ARGS), "handoff": [{"file": f, "what": w} for f, w in handoff.INDEX]}
+            "readiness": readiness.report(STORE, cfg, START_ARGS), "handoff": [{"file": f, "what": w} for f, w in handoff.INDEX],
+            "manual": [{"group": g, "what": w, "owner": o} for g, w, o in handoff.MANUAL], "can_handoff": req.user.get("role") in HANDOFF_ROLES}
+
+
+HANDOFF_ROLES = ("admin", "data", "risk", "auditor")
 
 
 @route("GET", "/api/handoff")
 def handoff_get(req):
     """給 IT 的交接包（zip）：上線檢查表、環境變數、部署範本、介面規格、資料盤點、Agent 與工具、容量、合規摘要、模組說明。
-    全部由現行設定與程式即時產生；不含金鑰、密碼、權杖。"""
+    全部由現行設定與程式即時產生；不含金鑰、密碼、權杖。內容有部署拓樸與資安缺口，只給系統管理員、數據團隊、風控法遵、稽核。"""
+    if req.user.get("role") not in HANDOFF_ROLES:
+        raise governance.Forbidden(f"交接包只給系統管理員、數據團隊、風控法遵與稽核下載，{req.user.get('role_name', '')}沒有這個權限")
     cfg = STORE.snapshot()
     data, name, files = handoff.build(STORE, cfg, {
         "version": __version__, "who": f"{req.user.get('name', '')}（{req.user.get('role_name', '')}）", "auth_mode": {"demo": "示範模式", "accounts": "帳號密碼", "sso": "行內單一登入"}.get(req.auth_mode, req.auth_mode),
@@ -2114,8 +2121,52 @@ def prod_env():
     return readiness.prod_env()
 
 
-RID_OK = re.compile(r"^[A-Za-z0-9._\-]{8,64}$")
-_ID_SEG = re.compile(r"^(?=.*\d)[A-Za-z0-9_\-.~%]{4,}$")
+def _client_hdr(headers):
+    """代理帶來的來源位址（只在連線來自信任的閘道時呼叫）。"""
+    names = [h.strip() for h in os.environ.get("FP_CLIENT_IP_HEADER", "").split(",") if h.strip()] or (["CF-Connecting-IP", "True-Client-IP"] if os.environ.get("RENDER") else [])
+    for h in names:
+        v = (headers.get(h) or "").strip()
+        if v:
+            return v[:64]
+    fwd = [p.strip() for p in headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+    if not fwd:
+        return ""
+    try:
+        n = max(1, int(os.environ.get("FP_TRUSTED_PROXIES", "1")))
+    except ValueError:
+        n = 1
+    return fwd[-n] if len(fwd) >= n else fwd[0]
+
+
+def _trusted_peer(peer):
+    """連線是不是來自信任的閘道（FP_TRUSTED_PROXY_CIDRS）。沒設、格式不對都算不信任。"""
+    nets = readiness.cidrs(os.environ.get("FP_TRUSTED_PROXY_CIDRS", ""))
+    if not nets or not (os.environ.get("FP_CLIENT_IP_HEADER") or os.environ.get("FP_TRUSTED_PROXIES")):
+        return False
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return any(ip.version == n.version and ip in n for n in nets)
+
+
+RID_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{7,63}$")
+_KNOWN = {}
+
+
+def _known_segs():
+    """存取紀錄可以原樣寫出的路徑段：程式裡寫死的路徑（API、/v1、頁面）與網頁檔名。其他一律當成編號遮掉（獨立審查：靠「有沒有數字」猜會漏）。"""
+    if not _KNOWN:
+        segs = {"v1", "api", "embed", "healthz", "readyz", "download"}
+        with open(os.path.abspath(__file__), encoding="utf-8") as f:
+            for lit in re.findall(r'"(/[^"\s]*)"', f.read()):
+                segs.update(x for x in lit.split("/") if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_\-.]*", x))
+        for _, ds, fs in os.walk(WEB):
+            segs.update(ds)
+            segs.update(fs)
+        _KNOWN["segs"] = segs
+    return _KNOWN["segs"]
 
 
 def access_log_mode():
@@ -2127,7 +2178,8 @@ def access_log_mode():
 
 def _log_path(path):
     """存取紀錄用的路徑：含數字的編號類路徑段換成 :id（客戶代號、對話編號、代碼不進日誌）。"""
-    return "/".join(":id" if _ID_SEG.match(seg) and seg not in ("v1", "healthz", "readyz") else seg for seg in (path or "/")[:200].split("/"))
+    known = _known_segs()
+    return "/".join(seg if not seg or seg in known else ":id" for seg in (path or "/")[:200].split("/"))
 
 
 def _ready():
@@ -2266,7 +2318,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         u = getattr(self, "user", None) or {}
         t = time.time()
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % int(t % 1 * 1000), "rid": getattr(self, "rid", ""), "method": getattr(self, "command", "-"),
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % int(t % 1 * 1000), "rid": getattr(self, "rid", ""), "method": str(getattr(self, "command", None) or "-")[:16],
                "path": _log_path(path), "status": int(code) if str(code).isdigit() else code,
                "ms": round((time.time() - getattr(self, "t0", time.time())) * 1000, 1),
                "ip": self._client() if getattr(self, "headers", None) else self.client_address[0]}
@@ -2328,22 +2380,17 @@ class Handler(BaseHTTPRequestHandler):
         1. 有設 FP_CLIENT_IP_HEADER 就用那個標頭（由最外層代理覆寫、用戶端改不了的，例如 CF-Connecting-IP）；
            Render 前面是 Cloudflare，沒設時預設用 CF-Connecting-IP／True-Client-IP。
         2. 否則從 X-Forwarded-For 右邊數「信任的代理層數」（FP_TRUSTED_PROXIES，預設 1）那一段——代理親眼看到的位址。
-        正式環境由行內閘道帶可信任的來源標頭，部署時設定這兩個環境變數。"""
-        if not GATE.hosted and not (os.environ.get("FP_CLIENT_IP_HEADER") or os.environ.get("FP_TRUSTED_PROXIES")):
-            return self.client_address[0]  # 公司電腦版直接連線；放在行內閘道後面時設上面兩個環境變數之一（審查 T2）
-        names = [h.strip() for h in os.environ.get("FP_CLIENT_IP_HEADER", "").split(",") if h.strip()] or (["CF-Connecting-IP", "True-Client-IP"] if os.environ.get("RENDER") else [])
-        for h in names:
-            v = (self.headers.get(h) or "").strip()
-            if v:
-                return v[:64]
-        fwd = [p.strip() for p in self.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
-        if not fwd:
-            return self.client_address[0]
+        正式環境由行內閘道帶可信任的來源標頭，部署時設定這兩個環境變數，再加 FP_TRUSTED_PROXY_CIDRS（閘道的位址或網段）：
+        只有從閘道來的連線才採用標頭，直接連進來的一律用連線位址（獨立審查 M1：否則任何人都能換標頭繞過限流、竄改稽核來源）。
+        標頭的值一定要是合法 IP，不是就用連線位址。"""
+        peer = self.client_address[0]
+        if not GATE.hosted and not _trusted_peer(peer):
+            return peer  # 公司電腦版直接連線，或連線不是來自信任的閘道
+        ip = _client_hdr(self.headers)
         try:
-            n = max(1, int(os.environ.get("FP_TRUSTED_PROXIES", "1")))
+            return str(ipaddress.ip_address(ip.strip("[]"))) if ip else peer
         except ValueError:
-            n = 1
-        return fwd[-n] if len(fwd) >= n else fwd[0]
+            return peer
 
     def _cookie(self, name=auth.COOKIE):
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -2490,9 +2537,10 @@ class Handler(BaseHTTPRequestHandler):
         self.frameable = False
         self.t0 = time.time()
         rid = (self.headers.get("X-Request-Id") or "").strip()
-        self.rid = rid if RID_OK.match(rid) else uuid.uuid4().hex[:16]  # 行內閘道帶來的請求代號沿用（同一筆對得起來），格式不對就自己產生
+        # 只有信任的閘道帶來的請求代號才沿用（同一筆對得起來）；其他一律自己產生，用戶端不能自己決定錯誤代碼（獨立審查）
+        self.rid = rid if RID_OK.match(rid) and _trusted_peer(self.client_address[0]) else uuid.uuid4().hex[:16]
         tp = (self.headers.get("traceparent") or "").split("-")
-        self.trace_id = tp[1] if len(tp) == 4 and len(tp[1]) == 32 else ""
+        self.trace_id = tp[1] if len(tp) == 4 and re.fullmatch(r"[0-9a-f]{32}", tp[1]) else ""
         if not self.headers.get("Content-Length") and not self.headers.get("Transfer-Encoding"):
             self._received()  # 沒有內容要讀：標頭讀完就算收齊
         if u.path.startswith("/v1/"):  # 對外 API：不經過整站存取密碼與登入，改驗 API 金鑰
@@ -2705,7 +2753,18 @@ def main():
     if prod_env() and a.reset:  # 正式環境不准一個參數就清空資料庫（不可復原）
         print("正式環境（FP_ENV=prod）不能用 --reset 清空資料庫；要重建請走行內的備份還原流程。", flush=True)
         sys.exit(2)
-    make_store(a.db, a.reset and not a.check_prod)
+    if a.check_prod and a.db != ":memory:":  # 只檢查：不建立、不升級、不寫稽核——把正式資料庫唯讀複製到記憶體再看（獨立審查）
+        import sqlite3
+        exists = os.path.isfile(a.db)
+        make_store(":memory:", reset=not exists)
+        if exists:
+            src = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
+            src.backup(STORE.db)
+            src.close()
+            STORE._snap = None
+        llm.CONN = llm.Connection(os.path.join(os.path.dirname(a.db), "llm_connection.json"))
+    else:
+        make_store(a.db, a.reset)
     if a.check_prod or prod_env():
         rep = readiness.report(STORE, STORE.snapshot(), START_ARGS)
         print(readiness.text(rep), flush=True)
@@ -2716,7 +2775,14 @@ def main():
             STORE.audit("system", "正式環境啟動被擋下", __version__, f"必要項目 {rep['must_failed']} 項沒過：" + "、".join(i["what"] for i in rep["items"] if i["level"] == readiness.MUST and not i["ok"]))
             sys.exit(2)
     boot = accounts.bootstrap(STORE, STORE.snapshot(), force=a.reset_admin)
-    if boot:
+    if boot and prod_env() and a.db != ":memory:" and not a.reset_admin:
+        # 正式環境：主控台輸出會進日誌平台，臨時密碼改寫到資料庫旁只有程式帳號讀得到的檔案（獨立審查）
+        pf = os.path.join(os.path.dirname(os.path.abspath(a.db)), "admin-initial-password.txt")
+        fd = os.open(pf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"系統管理員帳號：{boot[0]}\n臨時密碼：{boot[1]}\n（登入後系統會要求立刻改掉；改完請刪除這個檔案）\n")
+        print(f"\n  系統管理員臨時密碼已寫到 {pf}（只有執行伺服器的帳號讀得到；登入改密碼後請刪除）\n", flush=True)
+    elif boot:
         print(f"\n  系統管理員帳號：{boot[0]}\n  臨時密碼：{boot[1]}\n  （只顯示這一次；登入後系統會要求立刻改掉）\n", flush=True)
     if a.reset_admin:
         if not boot:
@@ -2740,7 +2806,8 @@ def main():
         t = threading.Timer(sec if hosted else 0, fn)
         t.daemon = True  # 換版關機時不用等它
         t.start()
-    _later(90, lambda: population.index_async(STORE))  # 另開程序（最低優先）建立模擬客戶的索引，不擋住啟動
+    if not prod_env() and connectors.mode() == "mock":  # 模擬客戶母體只給示範與測試；正式環境、接了行內系統都不建
+        _later(90, lambda: population.index_async(STORE))  # 另開程序（最低優先）建立模擬客戶的索引，不擋住啟動
     _later(30, lambda: knowledge.health(STORE.snapshot()))  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
     vectors.sync_async(STORE)
     p0 = llm.CONN.resolve()
@@ -2765,7 +2832,7 @@ def main():
     if backed:
         print(f"測試紀錄每 {backup.config()['every']} 秒（有新資料時）備份到 {backup.config()['repo']}", flush=True)
     # 換版、縮容時主機會送關機訊號（SIGTERM）：先讓 /readyz 回 503（負載平衡器不再送新請求），等 FP_DRAIN_SECONDS 秒
-    # （正式環境預設 5 秒，其他 0）再停止接新連線，進行中的請求最多再等 FP_DRAIN_WAIT 秒做完；最後把測試紀錄備份出去
+    # （正式環境預設 10 秒，其他 0）再停止接新連線，進行中的請求最多再等 FP_DRAIN_WAIT 秒做完；最後把測試紀錄備份出去
     import signal
 
     def _bye(*_):
@@ -2775,7 +2842,7 @@ def main():
         print("收到關機訊號：停止接新請求，等進行中的做完", flush=True)
 
         def _stop():
-            time.sleep(_env_float("FP_DRAIN_SECONDS", 5 if prod_env() else 0))
+            time.sleep(_env_float("FP_DRAIN_SECONDS", 10 if prod_env() else 0))
             srv.shutdown()
         threading.Thread(target=_stop, daemon=True).start()
     try:
@@ -2786,6 +2853,7 @@ def main():
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    srv.server_close()  # 關掉監聽：新連線立刻被拒（負載平衡器改送別台），不會卡住等逾時
     end = time.time() + _env_float("FP_DRAIN_WAIT", 20)
     while srv.active > 0 and time.time() < end:
         time.sleep(0.1)

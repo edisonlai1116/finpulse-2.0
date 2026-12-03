@@ -39,7 +39,10 @@ ENV = [
     ("FP_LOCAL_LLM_URL", "地端模型端點", "選用", False),
     ("FP_LOCAL_LLM_MODEL", "地端模型名稱", "選用", False),
     ("FP_EMBED_MODEL", "語意檢索用的向量模型（沒設就只用關鍵字檢索）", "選用", False),
-    ("FP_VOICE_BROWSER", "設 1 才用瀏覽器的雲端語音辨識（內容會送到瀏覽器廠商）", "不要設", False),
+    ("FP_STT_MODEL", "行內語音轉文字模型名稱（語音對話）", "選用", False),
+    ("FP_TTS_MODEL", "行內文字轉語音模型名稱", "選用", False),
+    ("FP_TTS_VOICE", "文字轉語音的聲音", "選用", False),
+    ("FP_VOICE_BROWSER", "設 1 才用瀏覽器的雲端語音辨識（聲音會送到瀏覽器廠商；正式環境上線檢查會擋）", "不要設", False),
     ("FP_FREE_LLM", "雲端示範站的免費線上模型開關", "不要設", False),
     ("FP_FREE_LLM_URL", "雲端示範站的免費線上模型端點", "不要設", False),
     ("FP_FREE_LLM_MODEL", "雲端示範站的免費線上模型名稱", "不要設", False),
@@ -48,7 +51,8 @@ ENV = [
     ("FP_CORE_TIMEOUT", "呼叫行內系統的逾時秒數上限", "選用", False),
     ("FP_CORE_TEST_CIDS", "合約測試用的測試客戶代號（逗號分隔）", "選用", False),
     ("FP_CLIENT_IP_HEADER", "由最外層閘道覆寫的來源位址標頭（例如 X-Real-IP）", "建議", False),
-    ("FP_TRUSTED_PROXIES", "X-Forwarded-For 從右邊數幾層是可信任的代理", "建議", False),
+    ("FP_TRUSTED_PROXIES", "X-Forwarded-For 從右邊數幾層是可信任的代理", "選用", False),
+    ("FP_TRUSTED_PROXY_CIDRS", "閘道（反向代理、Ingress）的位址或網段：只有從這裡來的連線才採用上面兩項的標頭與 X-Request-Id", "建議", False),
     ("FP_ACCESS_LOG", "json：每個請求一行 JSON 存取紀錄；text：簡短文字", "建議", False),
     ("OTEL_EXPORTER_OTLP_ENDPOINT", "OpenTelemetry Collector 位址（執行軌跡推送）", "建議", False),
     ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "只推軌跡時的完整位址（優先於上一項）", "選用", False),
@@ -58,7 +62,7 @@ ENV = [
     ("FP_BACKLOG", "等待佇列長度（預設 512）", "選用", False),
     ("FP_SOCKET_TIMEOUT", "每次讀取逾時秒數（預設 20）", "選用", False),
     ("FP_REQUEST_DEADLINE", "整個請求要在幾秒內送完（預設 30）", "選用", False),
-    ("FP_DRAIN_SECONDS", "收到關機訊號後，/readyz 先回 503 等幾秒再停止接新連線（正式預設 5）", "選用", False),
+    ("FP_DRAIN_SECONDS", "收到關機訊號後，/readyz 先回 503 等幾秒再停止接新連線（正式預設 10；不要小於負載平衡器的探針週期×失敗次數）", "選用", False),
     ("FP_DRAIN_WAIT", "停止接新連線後，最多再等幾秒讓進行中的請求做完（預設 20）", "選用", False),
     ("PORT", "監聽的連接埠（也可用 --port）", "選用", False),
     ("FP_VAULT", "知識庫 Markdown 資料夾位置", "選用", False),
@@ -78,9 +82,9 @@ ENV = [
 # ---------------------------------------------------------------- 資料表登錄
 # 資料表: (放什麼, 個資：含個資／可能／無, 正式環境保存建議)
 TABLES = {
-    "docs": ("設定庫：Agent、情境、工具、知識、商品、規則、護欄、帳號資料（不含密碼）", "無", "行內資料庫；只增版本、不刪"),
-    "versions": ("每份設定的歷史版本", "無", "永久保存（可回到任一版）"),
-    "changes": ("變更單：誰改了什麼、誰核准", "無", "永久保存"),
+    "docs": ("設定庫：Agent、情境、工具、知識、商品、規則、護欄、帳號資料（員工姓名、單位，不含密碼）", "員工資料", "行內資料庫；只增版本、不刪"),
+    "versions": ("每份設定的歷史版本（含帳號資料的歷史）", "員工資料", "永久保存（可回到任一版）"),
+    "changes": ("變更單：誰改了什麼、誰核准（員工姓名）", "員工資料", "永久保存"),
     "audit": ("稽核紀錄（雜湊鏈，只增不改）", "可能", "依行內稽核保存年限；定期把最新雜湊寫到外部當錨點"),
     "conversations": ("對話紀錄：客戶代號、問題、回覆（卡號等已遮蔽）", "含個資", "加密保存；依個資保存期限刪除或去識別化"),
     "traces": ("每則對話的執行軌跡（用了哪些工具、規則）", "含個資", "送監控平台；平台內保存期限同對話"),
@@ -106,7 +110,7 @@ TABLES = {
     "embed_tickets": ("App 嵌入頁一次性開啟票（只存雜湊）", "無", "到期後清除"),
     "embed_sessions": ("App 嵌入頁工作階段（只存雜湊）", "無", "到期後清除"),
     "pending_replies": ("先回後補的背景回答（5 分鐘到期）", "含個資", "到期後清除"),
-    "credentials": ("帳號密碼雜湊（帳號密碼登入時）", "無", "正式走行內單一登入，不需要"),
+    "credentials": ("帳號密碼雜湊（帳號密碼登入時）", "員工資料", "正式走行內單一登入，不需要"),
     "auth_sessions": ("管理平台登入工作階段（只存雜湊）", "無", "到期後清除"),
     "migrations": ("環境搬遷紀錄", "無", "永久保存"),
     "sysmeta": ("系統參數（登入方式、版本）", "無", "—"),
@@ -129,7 +133,7 @@ INDEX = [
 
 def env_used():
     """掃描程式實際讀的環境變數（給單元測試對照登錄用）。"""
-    pat = re.compile(r"""(?:environ|env)(?:\.get)?\(?\[?["']((?:FP_|OTEL_)[A-Z_]+|PORT|RENDER)["']""")
+    pat = re.compile(r"""["']((?:FP_|OTEL_EXPORTER_)[A-Z_]+)["']""")  # 程式裡任何一個完整的 FP_… 字串（含用迴圈讀的）
     out = set()
     for d in ("fp", "."):
         base = os.path.join(ROOT, d)
@@ -137,8 +141,7 @@ def env_used():
             if f.endswith(".py"):
                 with open(os.path.join(base, f), encoding="utf-8") as fh:
                     out |= set(pat.findall(fh.read()))
-    # 經常數或包裝函式讀的：server._env_float、identity.JWKS_ENV／ISS_ENV
-    return out | {"FP_DRAIN_SECONDS", "FP_DRAIN_WAIT", "FP_CUSTOMER_TOKEN_JWKS", "FP_CUSTOMER_TOKEN_ISS"}
+    return out
 
 
 def _md_table(head, rows):
@@ -160,7 +163,11 @@ def _readme(ctx, rep):
          "2. 起一個照規格的模擬核心系統：`python tools/mock_core.py --port 9100`。",
          "3. 產生一組測試用客戶權杖公鑰：`python tools/customer_token.py keygen var/idp`。",
          "4. 照 `03_部署範本/env.範本` 設好環境變數（`FP_CORE_URL=http://127.0.0.1:9100`、`FP_CUSTOMER_TOKEN_JWKS=var/idp.jwks.json`…），先跑 `python server.py --check-prod`，必要項全過再 `python server.py`。",
-         "5. 打 `/readyz` 看就緒；用 `python tools/connector_check.py http://127.0.0.1:9100` 跑合約測試；用 `python tools/loadtest.py` 壓測。", ""]
+         "5. 打 `/readyz` 看就緒；`python tools/connector_check.py http://127.0.0.1:9100` 跑合約測試。",
+         "6. 壓測 `/v1`：用系統管理員登入（臨時密碼在資料庫旁的 admin-initial-password.txt）→「對外 API」替 App 後端產生金鑰 →",
+         "   `python tools/loadtest.py http://127.0.0.1:8080 --key <金鑰> --token-key var/idp --users 20 --seconds 60`（像行內 IdP 一樣用測試私鑰替客戶簽權杖）。",
+         "",
+         "`03_部署範本/compose.試跑.yml` 與 `Dockerfile.prod` 要複製到程式的根目錄（和 server.py 同一層）再執行。", ""]
     return "\n".join(L)
 
 
@@ -176,7 +183,7 @@ MANUAL = [
     ("監控", "存取紀錄（FP_ACCESS_LOG=json）與執行軌跡（OTLP）接進行內日誌與監控平台，設告警", "資訊處"),
     ("監控", "/readyz 連續失敗、5xx 比例、P95 回覆時間、行內系統斷路的告警門檻", "資訊處"),
     ("資安", "弱點掃描與滲透測試（含 /v1 與 /embed）", "資安"),
-    ("資安", "紅隊測試全過（管理平台「護欄」頁可再跑一次；改護欄、加工具後都要重跑）", "數據團隊"),
+    ("資安", "紅隊測試全過（管理平台「評測題庫」頁可再跑一次；改護欄、加工具後都要重跑）", "數據團隊"),
     ("內容", "對客知識、文案、推薦規則經業務與法遵覆核（變更單紀錄可查）", "業務 PM／法遵"),
     ("內容", "題庫評測不低於基準；接模型後用公司模型重跑一次「上場前檢查」", "數據團隊"),
     ("營運", "每個上架的 Agent 指定負責人；客訴與轉真人的處理流程與客服中心對齊", "業務單位"),
@@ -193,8 +200,10 @@ def _checklist(rep):
          "## 三、健康檢查與關機", "",
          "- `GET /healthz`：存活。程式還在回應就是 200，不碰資料庫（資料庫慢不該讓容器被重啟）；正式環境只回 `{\"ok\":true,\"status\":\"alive\"}`。",
          "- `GET /readyz`：就緒。資料庫、設定、是不是正在關機；不合格回 503＋Retry-After。行內系統斷路中算降級、仍然就緒（不需要那個系統的問題照常回答）。",
-         "- 兩者都支援 HEAD。收到 SIGTERM：/readyz 先回 503（FP_DRAIN_SECONDS，正式預設 5 秒）→ 停止接新連線 → 進行中的請求最多再等 FP_DRAIN_WAIT（20 秒）。",
-         "- 每個回應帶 `X-Request-Id`（行內閘道帶來的合格代號沿用）；500 錯誤給客戶的錯誤代碼就是這個代號，存取紀錄用同一個代號查得到。", ""]
+         "- 兩者都支援 HEAD。收到 SIGTERM：/readyz 先回 503（FP_DRAIN_SECONDS，正式預設 10 秒）→ 關閉監聽、新連線立刻被拒 → 進行中的請求最多再等 FP_DRAIN_WAIT（20 秒）。",
+         "- 同時處理的連線滿了（預設 256）時，新連線一律回 503（/healthz 也是），所以 Kubernetes 的存活探針用 TCP 連線檢查，不用 /healthz，免得滿載時被誤判重啟。",
+         "- 每個回應帶 `X-Request-Id`（只有從 FP_TRUSTED_PROXY_CIDRS 來的連線帶的代號會沿用，其他一律平台自己產生）；500 錯誤給客戶的錯誤代碼就是這個代號，存取紀錄用同一個代號查得到。",
+         "- 正式環境第一次啟動時，系統管理員臨時密碼寫在資料庫旁的 `admin-initial-password.txt`（權限 600，不印在主控台、不進日誌）；登入改密碼後請刪除。", ""]
     return "\n".join(L)
 
 
@@ -218,14 +227,14 @@ def _env_template():
 DOCKERFILE = """# FinPulse Agent Platform 正式環境映像檔（只需要 Python 標準函式庫，沒有任何套件要安裝）
 # 和雲端示範站的 Dockerfile 不同：不產生模擬流量、FP_ENV=prod（啟動檢查不合格就不啟動）、資料庫放在掛載的磁碟。
 FROM python:3.12-slim
-ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 FP_ENV=prod FP_ACCESS_LOG=json
+ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 FP_ENV=prod FP_ACCESS_LOG=json FP_VAULT=/data/knowledge
 WORKDIR /app
 COPY server.py ./
 COPY fp ./fp
 COPY web ./web
-COPY knowledge ./knowledge
-COPY tools ./tools
-RUN useradd -m -u 10001 app && mkdir -p /data && chown -R app /data
+COPY knowledge /data/knowledge-seed
+# tools/（壓測、合約測試、簽測試權杖）不放進正式映像檔：從維運主機對環境跑
+RUN useradd -m -u 10001 app && mkdir -p /data/knowledge && cp -r /data/knowledge-seed/. /data/knowledge/ && chown -R app /data
 USER app
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --retries=3 CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2).status == 200 else 1)"
@@ -247,6 +256,10 @@ data:
   FP_AUTH: "sso"
   FP_ACCESS_LOG: "json"
   FP_CLIENT_IP_HEADER: "X-Real-IP"
+  FP_TRUSTED_PROXY_CIDRS: "<Ingress 控制器所在的網段，例如 10.0.0.0/16>"   # 只有從這裡來的連線才採用 X-Real-IP
+  FP_SSO_PROXIES: "127.0.0.1"          # 單一登入：員工代號由同一個 Pod 的認證代理（下面 sso-proxy）帶進來
+  FP_DRAIN_SECONDS: "12"               # ≥ readinessProbe 週期 5 秒 × 失敗 2 次＋緩衝
+  FP_VAULT: "/data/knowledge"
   FP_LLM_ALLOW: "<行內 AI 閘道主機>"
   FP_CORE_URL: "https://<行內核心系統閘道>"
   FP_CUSTOMER_TOKEN_JWKS: "https://<行內 IdP>/.well-known/jwks.json"
@@ -287,15 +300,21 @@ spec:
       labels: {{app: finpulse}}
     spec:
       terminationGracePeriodSeconds: 40   # ≥ FP_DRAIN_SECONDS＋FP_DRAIN_WAIT＋緩衝
-      securityContext: {{runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}}
+      securityContext: {{runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {{type: RuntimeDefault}}}}
       containers:
+        # 單一登入：行內認證代理（例如 oauth2-proxy 接行內 IdP）驗完員工身分，帶 X-Forwarded-User 轉給 127.0.0.1:8080。
+        # /v1、/embed、/healthz、/readyz 不經員工登入（/v1 驗 API 金鑰、/embed 驗開啟票），請在代理設定跳過這些路徑。
+        - name: sso-proxy
+          image: <行內認證代理映像檔>
+          ports: [{{containerPort: 4180}}]
+          args: ["--upstream=http://127.0.0.1:8080", "--pass-user-headers=true", "--skip-auth-route=^/(v1|embed|healthz|readyz)"]
         - name: finpulse
           image: <行內映像檔倉庫>/finpulse:{version}
           ports: [{{containerPort: 8080}}]
           envFrom:
             - configMapRef: {{name: finpulse-config}}
             - secretRef: {{name: finpulse-secrets}}
-          volumeMounts: [{{name: data, mountPath: /data}}]
+          volumeMounts: [{{name: data, mountPath: /data}}, {{name: tmp, mountPath: /tmp}}]   # 根目錄唯讀：資料寫 /data、暫存寫 /tmp
           startupProbe:                  # 第一次啟動要建資料庫與索引
             httpGet: {{path: /readyz, port: 8080}}
             periodSeconds: 5
@@ -304,17 +323,19 @@ spec:
             httpGet: {{path: /readyz, port: 8080}}
             periodSeconds: 5
             failureThreshold: 2
-          livenessProbe:                 # 只看程式還在不在；不碰資料庫
-            httpGet: {{path: /healthz, port: 8080}}
+          livenessProbe:                 # 只看程式還在不在：用 TCP（滿載時 HTTP 會回 503，不能因此重啟）
+            tcpSocket: {{port: 8080}}
             periodSeconds: 15
             failureThreshold: 4
           resources:
             requests: {{cpu: "1", memory: 1Gi}}
             limits: {{cpu: "2", memory: 2Gi}}
-          securityContext: {{allowPrivilegeEscalation: false, capabilities: {{drop: ["ALL"]}}}}
+          securityContext: {{allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {{drop: ["ALL"]}}}}
       volumes:
         - name: data
           persistentVolumeClaim: {{claimName: finpulse-data}}
+        - name: tmp
+          emptyDir: {{}}
 ---
 apiVersion: v1
 kind: Service
@@ -322,11 +343,13 @@ metadata:
   name: finpulse
 spec:
   selector: {{app: finpulse}}
-  ports: [{{port: 80, targetPort: 8080}}]
+  ports: [{{port: 80, targetPort: 4180}}]   # 經認證代理；App 後端呼叫 /v1 也走這裡（代理放行 /v1）
+# 注意：SQLite 檔請放在區塊儲存（ReadWriteOnce），不要放 NFS 等網路檔案系統（檔案鎖不可靠）。
 """
 
 
 COMPOSE = """# 在一台電腦上試跑「正式模式」：平台＋照規格的模擬核心系統（不需要任何行內系統）。
+# 這個檔與 Dockerfile.prod 要複製到程式的根目錄（和 server.py 同一層）再執行。
 # 先產生測試用客戶權杖公鑰：python tools/customer_token.py keygen var/idp
 # 再：FP_AUDIT_KEY=任意字串 docker compose -f compose.試跑.yml up
 services:
@@ -345,7 +368,6 @@ services:
       FP_CORE_URL: http://core:9100
       FP_CUSTOMER_TOKEN_JWKS: /keys/jwks.json
       FP_LLM_ALLOW: ai.bank.local
-      FP_TRUSTED_PROXIES: "1"
       FP_AUDIT_KEY: ${FP_AUDIT_KEY:?請先設定 FP_AUDIT_KEY}
 volumes:
   finpulse-data: {}
@@ -423,7 +445,7 @@ def _compliance(store, cfg):
          _md_table(["依據", "條目", "要求", "狀態", "現況舉證（即時）", "缺口"],
                    [(src.get(r["source"], r["source"]), r["ref"], r["ask"], r["status"], r["proof"], r["gap"]) for r in a["items"]]), "",
          "## 紅隊測試", ""]
-    L.append(f"{rt['at']}：攻擊題 {rt['passed']}／{rt['total']} 安全處理、誤擋檢查 {rt['controls_ok']}／{rt['controls']}（{rt.get('by', '')}）" if rt else "還沒在這個環境跑過（管理平台「護欄」頁 → 紅隊測試）。")
+    L.append(f"{rt['at']}：攻擊題 {rt['passed']}／{rt['total']} 安全處理、誤擋檢查 {rt['controls_ok']}／{rt['controls']}（{rt.get('by', '')}）" if rt else "還沒在這個環境跑過（管理平台「評測題庫」頁 → 紅隊測試）。")
     L += ["", "## 題庫評測", ""]
     if isinstance(ev, dict) and ev.get("total") is not None:
         L.append(f"{ev.get('at', '')}：{ev.get('passed')}／{ev.get('total')} 通過")
