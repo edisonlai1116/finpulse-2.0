@@ -123,6 +123,7 @@ def statefulness():
         {"what": "登入工作階段", "now": "資料庫，只存雜湊", "prod": "行內 SSO／OIDC，平台不存密碼", "ready": "已無狀態"},
         {"what": "App 嵌入頁的開啟票與工作階段", "now": "資料庫（embed_tickets、embed_sessions），只存雜湊；頁面端代碼只在記憶體", "prod": "同左（任何一台都能接）；量大時可移到 Redis 並設到期", "ready": "已無狀態"},
         {"what": "使用者層限流計數", "now": "各程序自己的記憶體（fp/ratelimit.py，權杖桶）", "prod": "多台時改共用快取（Redis INCR＋EXPIRE），或交給 API 閘道；依來源 IP 的總量與連線數一律放前端閘道／WAF", "ready": "介面已集中"},
+        {"what": "先回後補的背景回答", "now": "資料庫的 pending_replies 表（5 分鐘到期）；背景那一則在收到請求的那台跑", "prod": "同左（任何一台都拿得到結果）；量大時移到 Redis 並設到期", "ready": "已無狀態"},
         {"what": "行內核心系統連線（發卡、帳務、權益…）", "now": "連接器（fp/connectors.py）：模擬資料，或設 FP_CORE_URL 照介面規格走 HTTP；斷路器與呼叫統計在各程序記憶體", "prod": "同左：每台各自斷路（業界常見做法，不需共用）；統計改送監控平台；斷線演練只在示範模式", "ready": "介面已集中"},
         {"what": "模型呼叫", "now": "直接呼叫設定的端點", "prod": "經行內 AI 閘道（LiteLLM 等），由閘道做限流、計費、稽核", "ready": "已可替換"},
     ]

@@ -8,6 +8,7 @@
 登入方式有三種（見 fp/accounts.py）：示範模式（右上角切換身分）、帳號密碼、行內單一登入。預設是示範模式。
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import mimetypes
@@ -340,8 +341,23 @@ def _v1(h, method, path):
             if chan not in cfg["channels"] or chan not in client.get("channels", []):
                 raise apigw.ApiError(403, "channel_not_allowed", f"這個用戶端不能使用通路 {chan}")
             cid = apigw.customer_of(client, b, h.headers)
+            if b.get("progressive") is True:  # 先回後補：App 先拿規則答案，模型答完再來拿（只加欄位，不帶的 App 行為不變）
+                quick, charged = _api_chat_progressive(h, cfg, client, cid, chan, text, b.get("session_id"))
+                if quick:
+                    return 200, quick, apigw.key_headers(cfg, client)
+                out, extra = _api_chat(h, cfg, client, cid, chan, text, b.get("session_id"), limited=charged)  # 已算過限流就不再算一次
+                return 200, out, apigw.key_headers(cfg, client) + extra
             out, extra = _api_chat(h, cfg, client, cid, chan, text, b.get("session_id"))
             return 200, out, apigw.key_headers(cfg, client) + extra
+        m = re.match(r"^/v1/chat/pending/([A-Za-z0-9_-]{8,40})$", path)
+        if method == "GET" and m:  # 先回後補：拿背景那一則（模型的回答）
+            apigw.refund(STORE, client, limited=False)  # 輪詢不算進用戶端的每分鐘上限與每日配額：一則對話只算發問那一次
+            cid = apigw.customer_of(client, h.query, h.headers)
+            try:
+                r = _pending_take(m.group(1), f"v1:{client['id']}:{cid}")
+            except KeyError:
+                raise apigw.ApiError(404, "not_found", "找不到這一則（不是這位客戶的、或已超過 5 分鐘）")
+            return 200, (r if r is not None else {"status": "running", "retry_after_ms": 800}), apigw.key_headers(cfg, client)
         if method == "POST" and path == "/v1/embed/sessions":  # 主線 6：App 用 WebView 開對話，先由 App 後端換一次性開啟票
             return 200, _v1_embed(h, cfg, client, b), apigw.key_headers(cfg, client)
         if method == "GET" and path == "/v1/recommendation":  # App 首頁要顯示的推薦（已套用分批上線的分組）
@@ -389,20 +405,71 @@ def _v1(h, method, path):
         return 500, {"error": {"code": "internal_error", "message": "伺服器內部錯誤"}}, []
 
 
-def _api_chat(h, cfg, client, cid, chan, text, sid, simulated=False):
-    """/v1/chat 與 App 嵌入頁共用的對話流程：客戶與通路已由呼叫端驗過。回傳 (對外回應, 額外標頭)。
-    simulated：管理畫面「App 嵌入」預覽開的對話（比照不發金鑰試打），不算進成效數字。"""
+def _v1_limit(cfg, client, cid):
     ok, wait = ratelimit.check(cfg, "v1_customer", f"{client['id']}:{cid}")
     if not ok:  # 一位客戶狂送不能把整個 App 用戶端的額度吃光：被擋的這則不算進用戶端次數
         apigw.refund(STORE, client)
         raise apigw.ApiError(429, "rate_limited", f"這位客戶的對話太頻繁，請 {wait} 秒後再試", wait)
+
+
+def _api_chat_progressive(h, cfg, client, cid, chan, text, sid, simulated=False):
+    """/v1 先回後補：接上模型時，先用規則模式算一次（不寫紀錄）立刻回給 App，真正的一則（接模型、寫紀錄）在背景跑，
+    App 用 pending.poll_url 來拿。回傳 (對外回應或 None, 是否已算過限流)。高風險、轉真人、沒接模型、總開關關掉、
+    同一段對話前一題還在背景跑時回 None，照原本方式一次回完整答案（已算過限流的，呼叫端不要再算一次）。"""
+    if not (_progressive_on() and llm.CONN.resolve()) or not cid or _pending_busy(str(sid) if sid else ""):
+        return None, False
+    _v1_limit(cfg, client, cid)  # 這裡算過限流：回 (None, True) 時呼叫端不要再算一次
+    sid = str(sid) if sid else uuid.uuid4().hex[:12]
+    st = STORE.q("SELECT state, customer_id, channel FROM sessions WHERE id=?", (sid,))
+    if st and (st[0]["customer_id"], st[0]["channel"]) != (cid, chan):
+        raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不屬於這位客戶或這個通路，請開新的對話")
+    sess = json.loads(st[0]["state"]) if st else {}
+    bk = connectors.bank(STORE.snapshot())  # 預覽與背景那一則共用：行內系統只查一次
+    try:
+        pre = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=False, log=False, session=sess, typed_consent=False, bank=bk)
+    except KeyError:
+        raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
+    if pre["meta"]["risk"] == "高" or pre["meta"]["handoff"]:
+        return None, True
+    tp, ptxt = h.headers.get("traceparent"), runtime.reply_text(pre)
+    hh = type("H", (), {"headers": {"traceparent": tp} if tp else {}})()  # 背景執行緒不碰原本的請求物件
+
+    def final(polish):
+        def go():
+            out, _ = _api_chat(hh, cfg, client, cid, chan, text, sid, polish=polish, bank=bk, limited=True, simulated=simulated, locked=True)  # 鎖已由發問的請求拿好
+            if out.get("conversation_id"):
+                _keep_preview({"conv_id": out["conversation_id"]}, ptxt)
+            return dict(out, replaces_preview=True)
+        return go
+    lk = _session_lock(sid)
+    if not lk.acquire(blocking=False):  # 同一段對話有一則正在跑：不先給預覽，排隊等完整答案
+        return None, True
+    job = _pending_start(None, final(True), final(False), owner=f"v1:{client['id']}:{cid}", view=lambda r: r, sid=sid, lock=lk)
+    if not job:
+        return None, True
+    out = apigw.public_reply(dict(pre, conv_id=None), cfg["channels"][chan], model_on=True, cat=actions.catalog(cfg), acfg=cfg["settings"].get("actions"), ref="")
+    # 按鈕、推薦、交接等真正的那一則回來再給（才有對話編號）；提到「按下方按鈕」的句子先不給
+    msgs = [x for x in out["messages"] if not re.search(r"按[^。]{0,8}按鈕|下方按鈕", x["text"])] or out["messages"]
+    out.update(messages=msgs, actions=[], action_items=[], conversation_id=None, conversation_ref="", preview=True, generated_by="rules",
+               pending={"id": job, "poll_url": f"/v1/chat/pending/{job}", "retry_after_ms": 800, "expires_in": PENDING_TTL})
+    out.pop("recommendation", None)
+    out.pop("customer_insight", None)
+    return out, True
+
+
+def _api_chat(h, cfg, client, cid, chan, text, sid, simulated=False, polish=True, bank=None, limited=False, locked=False):
+    """/v1/chat 與 App 嵌入頁共用的對話流程：客戶與通路已由呼叫端驗過。回傳 (對外回應, 額外標頭)。
+    simulated：管理畫面「App 嵌入」預覽開的對話（比照不發金鑰試打），不算進成效數字。limited：先回後補時已在前面算過限流。"""
+    if not limited:
+        _v1_limit(cfg, client, cid)
     if sid:  # 對話編號綁客戶與通路：拿別人的 session_id 接不上（審查 R4）
         own = STORE.q("SELECT customer_id, channel FROM sessions WHERE id=?", (str(sid),))
         if own and (own[0]["customer_id"], own[0]["channel"]) != (cid, chan):
             raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不屬於這位客戶或這個通路，請開新的對話")
     try:
-        res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=True, typed_consent=False,  # App 端沒有確認卡：不走打字同意
-                           traceparent=h.headers.get("traceparent"), simulated=simulated)  # App 帶 W3C 追蹤標頭來，平台這一段就接在同一條追蹤底下
+        with (contextlib.nullcontext() if locked else _session_lock(str(sid) if sid else None)):  # 同一段對話一次只跑一則：前一題（含先回後補的背景那一則）存好狀態，追問才接得上
+            res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=polish, typed_consent=False,  # App 端沒有確認卡：不走打字同意
+                               traceparent=h.headers.get("traceparent"), simulated=simulated, bank=bank)  # App 帶 W3C 追蹤標頭來，平台這一段就接在同一條追蹤底下
     except KeyError:
         raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
     STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "api", json.dumps({"client": client["id"]}, ensure_ascii=False)))
@@ -497,14 +564,25 @@ def _embed_api(h, method, path):
         client = apigw.clients(cfg).get(s["client_id"])
         if not client or not client.get("enabled", True):
             raise apigw.ApiError(403, "client_disabled", "這個 App 用戶端已停用")
-        apigw._bump(STORE, client["id"], "calls")  # 嵌入頁的呼叫也算進這個 App 用戶端的用量
+        if path != "/embed/api/pending":  # 先回後補的輪詢不算用量
+            apigw._bump(STORE, client["id"], "calls")  # 嵌入頁的呼叫也算進這個 App 用戶端的用量
         if method == "POST" and path == "/embed/api/chat":
             text = str(b.get("text") or "").strip()
             if not text:
                 raise apigw.ApiError(400, "bad_request", "text 不可空白")
-            out, _ = _api_chat(h, cfg, client, s["customer_id"], s["channel"], text, s.get("session_id") or None, simulated=bool(s["demo"]))
+            quick, charged = _api_chat_progressive(h, cfg, client, s["customer_id"], s["channel"], text, s.get("session_id") or None, simulated=bool(s["demo"]))
+            if quick:  # 接上模型時先回規則答案，嵌入頁再來拿模型的完整回答（客戶不用盯著空白等）
+                embed.remember(STORE, s, quick.get("session_id"))
+                return 200, quick, []
+            out, _ = _api_chat(h, cfg, client, s["customer_id"], s["channel"], text, s.get("session_id") or None, simulated=bool(s["demo"]), limited=charged)
             embed.remember(STORE, s, out.get("session_id"))
             return 200, out, []  # 追蹤標頭（traceparent）只給 App 後端，不送到客戶手機
+        if method == "POST" and path == "/embed/api/pending":  # 先回後補：拿模型的完整回答（只認這位客戶在這個用戶端的）
+            try:
+                r = _pending_take(str(b.get("id") or ""), f"v1:{client['id']}:{s['customer_id']}")
+            except KeyError:
+                raise apigw.ApiError(404, "not_found", "找不到這一則（可能已超過 5 分鐘）")
+            return 200, (r if r is not None else {"status": "running", "retry_after_ms": 800}), []
         if method == "POST" and path == "/embed/api/act":
             return 200, _v1_act(h, cfg, client, b, cid=s["customer_id"]), []
         if method == "POST" and path == "/embed/api/feedback":
@@ -835,25 +913,32 @@ def chat(req):
     _view_alert(req, b["customer"])  # 用對話查不同客戶也算「查看客戶」
     cid, text, tp = b["customer"], b["text"].strip()[:500], req.headers.get("traceparent")
     sid = b.get("session_id") if isinstance(b.get("session_id"), str) and b.get("session_id") else None
-    if b.get("progressive") and llm.CONN.resolve():
+    if b.get("progressive") and _progressive_on() and llm.CONN.resolve():
         # 先給規則回答、模型答完再補（主線 5）：先用規則模式在設定副本上算一次（不寫紀錄、不動對話狀態，約幾十毫秒）立刻回給畫面；
         # 真正的一則（接模型、寫紀錄、更新對話狀態）在背景跑，畫面再來拿。高風險、轉真人這類本來就不交給模型的，直接照原本方式回。
         sid = sid or uuid.uuid4().hex[:12]
         st = STORE.q("SELECT state, customer_id, channel FROM sessions WHERE id=?", (sid,))
         sess = json.loads(st[0]["state"]) if st and (st[0]["customer_id"], st[0]["channel"]) == (cid, chan) else ({} if not st else None)
-        if sess is not None:
-            pre = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=False, seen_offers=seen, log=False, session=sess)
-            if pre["meta"]["risk"] != "高" and not pre["meta"]["handoff"] and not pre["reply"].get("open_act"):
-                ptxt = runtime.reply_text(pre)
-                dm = bool(b.get("demo"))
-                job = _pending_start(req, lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt, demo=dm),
-                                     lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt, polish=False, demo=dm))
-                if job:
-                    out = _front_view(req, dict(pre, conv_id=None, traceparent=None))
-                    # 按鈕與推薦等真正的那一則回來再顯示（才有對話編號）；提到「按下方按鈕」的句子先不給，免得找不到按鈕
-                    blocks = [b for b in out["reply"]["blocks"] if not re.search(r"按[^。]{0,8}按鈕|下方按鈕", b.get("text", ""))]
-                    out["reply"] = dict(out["reply"], blocks=blocks or out["reply"]["blocks"], actions=[], proactive=None, insight=None)
-                    return dict(out, pending=job, preview=True)
+        if sess is not None and not _pending_busy(sid) and _session_lock(sid).acquire(blocking=False):  # 前一題還在跑就不先給預覽
+            lk = _session_lock(sid)
+            try:
+                bk = connectors.bank(STORE.snapshot())  # 預覽與背景那一則共用：行內系統只查一次
+                pre = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=False, seen_offers=seen, log=False, session=sess, bank=bk)
+                if pre["meta"]["risk"] != "高" and not pre["meta"]["handoff"] and not pre["reply"].get("open_act"):
+                    ptxt = runtime.reply_text(pre)
+                    dm = bool(b.get("demo"))
+                    job = _pending_start(req, lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt, demo=dm, bank=bk, locked=True),
+                                         lambda: _chat_final(req, cid, text, chan, sid, seen, tp, preview=ptxt, polish=False, demo=dm, bank=bk, locked=True), sid=sid, lock=lk)
+                    lk = None
+                    if job:
+                        out = _front_view(req, dict(pre, conv_id=None, traceparent=None))
+                        # 按鈕與推薦等真正的那一則回來再顯示（才有對話編號）；提到「按下方按鈕」的句子先不給，免得找不到按鈕
+                        blocks = [b for b in out["reply"]["blocks"] if not re.search(r"按[^。]{0,8}按鈕|下方按鈕", b.get("text", ""))]
+                        out["reply"] = dict(out["reply"], blocks=blocks or out["reply"]["blocks"], actions=[], proactive=None, insight=None)
+                        return dict(out, pending=job, preview=True)
+            finally:
+                if lk:  # 沒交給背景（高風險、出錯）：還回這段對話的鎖
+                    lk.release()
     res = _chat_final(req, cid, text, chan, sid, seen, tp, demo=bool(b.get("demo")))
     if res.get("traceparent"):
         req.out_headers.append(("traceparent", res["traceparent"]))
@@ -872,17 +957,30 @@ def _session_lock(sid):
         return _SESSION_LOCKS.setdefault(sid or "", threading.Lock()) if sid else threading.Lock()
 
 
-def _chat_final(req, cid, text, chan, sid, seen, tp, preview=None, polish=True, demo=False):
-    with _session_lock(sid):
-        res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=polish, seen_offers=seen, traceparent=tp)
-    if demo and res.get("conv_id") and req.auth_mode == "demo":  # 示範腳本自動送出的問題：照常記知識缺口，但成效報告算成模擬、不算實際對話（審查 U10）
-        STORE.x("UPDATE conversations SET simulated=1 WHERE id=?", (res["conv_id"],))
-    if preview and res.get("conv_id"):  # 客戶先看過的規則答案也留在執行軌跡裡，事後查得到他看過什麼
+def _progressive_on():
+    """先回後補的總開關：設定 host.progressive＝false 就關掉（App 與網頁都直接等完整答案）。"""
+    return (STORE.snapshot()["settings"].get("host") or {}).get("progressive", True) is not False
+
+
+def _keep_preview(res, preview):
+    """客戶先看過的規則答案也留在執行軌跡裡，事後查得到他看過什麼。對話已經寫進紀錄了，這一步出錯不能往外丟（否則會再補記一筆）。"""
+    try:
         row = STORE.q("SELECT spans FROM traces WHERE conv_id=?", (res["conv_id"],))
         if row:
             d = json.loads(row[0]["spans"])
             d["preview"] = {"text": preview}
             STORE.x("UPDATE traces SET spans=? WHERE conv_id=?", (json.dumps(d, ensure_ascii=False), res["conv_id"]))
+    except Exception as e:  # noqa: BLE001
+        print("記下預覽失敗：", type(e).__name__)
+
+
+def _chat_final(req, cid, text, chan, sid, seen, tp, preview=None, polish=True, demo=False, bank=None, locked=False):
+    with (contextlib.nullcontext() if locked else _session_lock(sid)):  # locked：發問的請求已經替背景這一則拿好鎖
+        res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=polish, seen_offers=seen, traceparent=tp, bank=bank)
+    if demo and res.get("conv_id") and req.auth_mode == "demo":  # 示範腳本自動送出的問題：照常記知識缺口，但成效報告算成模擬、不算實際對話（審查 U10）
+        STORE.x("UPDATE conversations SET simulated=1 WHERE id=?", (res["conv_id"],))
+    if preview and res.get("conv_id"):
+        _keep_preview(res, preview)
     _otlp_push(res["conv_id"])
     if AUTOLEARN:
         learn.maybe_run_async(STORE)  # 每累積一定數量的新對話，背景學一輪
@@ -899,47 +997,78 @@ def _front_view(req, res):
     return res
 
 
-# 背景補上的模型回覆：只給發問的那位使用者拿，5 分鐘後丟掉；最多同時記 500 則
-PENDING, _PENDING_LOCK = {}, threading.Lock()
+# 背景補上的模型回覆（先回後補）：存在資料庫的 pending_replies 表，多台部署時輪詢打到哪一台都拿得到；
+# 只給發問的那位使用者（或那個 App 用戶端＋客戶）拿，5 分鐘後丟掉；同時在跑的最多 500 則
+PENDING_MAX, PENDING_TTL = 500, 300
 
 
-PENDING_MAX = 500
+def _pending_busy(sid):
+    """同一段對話前一題的背景回答還沒存好：這一題不先給預覽（預覽會讀到舊的對話狀態，追問接不上），直接排隊等完整答案。"""
+    return bool(sid) and bool(STORE.q("SELECT 1 FROM pending_replies WHERE sid=? AND status='running' AND at>=? LIMIT 1", (sid, time.time() - PENDING_TTL)))
 
 
-def _pending_start(req, fn, fallback):
-    """回傳代碼；滿了（同時在跑的超過上限）回 None，呼叫端改成直接回完整答案。只丟過期或已完成的，不擠掉還在跑的。"""
+def _pending_start(req, fn, fallback, owner=None, view=None, sid=None, lock=None):
+    """回傳代碼；滿了（同時在跑的超過上限）回 None，呼叫端改成直接回完整答案。view：把結果轉成要給呼叫端的樣子。
+    fn 寫進對話紀錄之後的步驟出錯不能再跑 fallback（會記兩筆）：fn 自己要把寫紀錄之後的步驟包好。"""
     job = secrets.token_urlsafe(12)
-    with _PENDING_LOCK:
-        cut = time.time() - 300
-        for k in [k for k, v in PENDING.items() if v["at"] < cut or (v["status"] != "running" and len(PENDING) >= PENDING_MAX)]:
-            PENDING.pop(k, None)
-        if len(PENDING) >= PENDING_MAX:
+    owner = owner or "u:" + str(req.user.get("id"))
+    view = view or (lambda r: _front_view(req, r))
+    with STORE.lock:
+        STORE.db.execute("DELETE FROM pending_replies WHERE at<?", (time.time() - PENDING_TTL,))
+        if STORE.db.execute("SELECT COUNT(*) FROM pending_replies WHERE status='running'").fetchone()[0] >= PENDING_MAX:
+            STORE.db.commit()
+            if lock:
+                lock.release()
             return None
-        j = PENDING[job] = {"at": time.time(), "owner": (req.user.get("id"),), "status": "running", "result": None}
+        STORE.db.execute("INSERT INTO pending_replies VALUES(?,?,?,?,NULL,?)", (job, time.time(), owner, "running", sid))
+        STORE.db.commit()
+
+    def done(status, result):
+        STORE.x("UPDATE pending_replies SET status=?, result=? WHERE id=?", (status, json.dumps(result, ensure_ascii=False) if result is not None else None, job))
 
     def run():
         try:
-            j.update(status="done", result=_front_view(req, fn()))
+            _run()
+        finally:
+            if lock:  # 發問的請求先替背景那一則拿好這段對話的鎖：追問一定排在它後面（不會搶先讀到舊狀態）
+                lock.release()
+
+    def _run():
+        try:
+            done("done", view(fn()))
         except Exception as e:  # 背景那一則失敗：至少把客戶看過的規則答案記下來（不能「看過卻沒紀錄」）
             print("背景回覆失敗：", type(e).__name__, str(e)[:120])
             try:
-                j.update(status="done", result=dict(_front_view(req, fallback()), fallback=True))
+                done("done", dict(view(fallback()), fallback=True))
             except Exception as e2:
                 print("補記規則答案也失敗：", type(e2).__name__)
-                j.update(status="error", result=None)
+                done("error", None)
     threading.Thread(target=run, daemon=True).start()
     return job
 
 
+def _pending_take(job, owner):
+    """拿背景那一則：還在跑回 None；完成就回結果並刪掉；不是自己的或過期丟 KeyError。"""
+    r = STORE.q("SELECT * FROM pending_replies WHERE id=? AND at>=?", (job, time.time() - PENDING_TTL))
+    if not r or r[0]["owner"] != owner:
+        raise KeyError(job)
+    if r[0]["status"] == "running":
+        return None
+    with STORE.lock:  # 先刪成功的那一個才拿得到：同時來拿兩次只會有一次拿到
+        n = STORE.db.execute("DELETE FROM pending_replies WHERE id=?", (job,)).rowcount
+        STORE.db.commit()
+    if n != 1:
+        raise KeyError(job)
+    return dict(json.loads(r[0]["result"] or "{}"), status=r[0]["status"])
+
+
 @route("GET", "/api/chat/pending/([A-Za-z0-9_-]{8,40})")
 def chat_pending(req, job):
-    j = PENDING.get(job)
-    if not j or j["owner"][0] != req.user.get("id"):
+    try:
+        r = _pending_take(job, "u:" + str(req.user.get("id")))
+    except KeyError:
         raise Http(404, "找不到這一則（可能已超過 5 分鐘）")
-    if j["status"] == "running":
-        return {"status": "running"}
-    PENDING.pop(job, None)
-    return dict(j["result"] or {}, status=j["status"])
+    return r if r is not None else {"status": "running"}
 
 
 @route("GET", "/api/home")

@@ -251,21 +251,22 @@ def core_down_reply(cfg, system, urgent=False):
 
 
 def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True,
-         typed_consent=True, traceparent=None):
-    """一個對話回合。traceparent：呼叫端（App）帶來的 W3C 追蹤標頭，合法就讓這一則接在對方的追蹤底下。"""
+         typed_consent=True, traceparent=None, bank=None):
+    """一個對話回合。traceparent：呼叫端（App）帶來的 W3C 追蹤標頭，合法就讓這一則接在對方的追蹤底下。
+    bank：沿用同一個連接器（先回後補時，背景那一則用預覽已查到的資料，不再打一次行內系統）。"""
     parent = otel.parse_traceparent(traceparent) if traceparent else None
     with otel.recording(ctx=otel.new_context(parent)):  # 這一則的追蹤身分＋經過工具閘道與模型的呼叫，匯出監控時用
-        return _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent)
+        return _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent, bank)
 
 
-def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent):
+def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent, bank=None):
     t0 = time.perf_counter()
     live_cfg = cfg is None
     cfg = cfg or store.snapshot()
     arms = {}
     if live_cfg if rollout is None else rollout:  # 灰度發布：實際流量才分組；評測、紅隊、學習驗證傳入的設定副本照原版跑
         cfg, arms = ab_rollout.apply(cfg, cid)
-    bank = connectors.bank(cfg)  # 模擬資料，或設了 FP_CORE_URL 時照介面規格走 HTTP
+    bank = bank or connectors.bank(cfg)  # 模擬資料，或設了 FP_CORE_URL 時照介面規格走 HTTP
     core_down = []  # 這一則哪些行內系統查不到（逾時、斷線、回應不合規格）：用到它的回答改說「查不到」，不猜
 
     def soft(default, fn, *a, **k):

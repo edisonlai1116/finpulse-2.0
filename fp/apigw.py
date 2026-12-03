@@ -291,7 +291,7 @@ def _tz():
     return z[:3] + ":" + z[3:]
 
 
-def refund(store, client):
+def refund(store, client, limited=True):
     """這一則被更細的上限（每位客戶）擋下：退回剛記的用戶端次數與當日配額，改記成被限流。
     否則一位客戶狂送，被擋下的請求照樣吃掉整個 App 用戶端的額度（2026-12-01 審查）。"""
     cid = client["id"]
@@ -301,7 +301,7 @@ def refund(store, client):
             q.pop()
     day = now()[:10]
     with store.lock:
-        store.db.execute("UPDATE api_usage SET calls=MAX(calls-1,0), limited=limited+1 WHERE client_id=? AND day=?", (cid, day))
+        store.db.execute("UPDATE api_usage SET calls=MAX(calls-1,0), limited=limited+? WHERE client_id=? AND day=?", (1 if limited else 0, cid, day))
         store.db.commit()
 
 
@@ -443,6 +443,22 @@ def handoff_context(store, cfg, conv_id, client, code=None, customer=None, audit
 
 def openapi(version, channels):
     """OpenAPI 3 規格：交給行內的 API 管理平台或開發團隊。"""
+    doc = _openapi(version, channels)
+    err = {"description": "錯誤", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+    common = {"413": "請求內容太大（too_large）", "500": "伺服器內部錯誤（internal_error，訊息附錯誤代碼，不含細節）",
+              "503": "忙碌或行內系統暫時無法回應（core_unavailable 等），回應標頭帶 Retry-After"}
+    for path, ops in doc["paths"].items():  # 每個端點都可能回的錯誤（審查 V13）
+        for m, op in ops.items():
+            if path == "/v1/health":
+                continue
+            for code, why in common.items():
+                if code == "413" and m != "post":
+                    continue
+                op["responses"].setdefault(code, dict(err, description=why))
+    return doc
+
+
+def _openapi(version, channels):
     err = {"description": "錯誤", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
     return {
         "openapi": "3.0.3", "info": {"title": "FinPulse Agent Platform API", "version": "v1", "description": f"平台版本 {version}。以 API 金鑰驗證；每個用戶端有每分鐘上限與每日配額。"
@@ -450,6 +466,16 @@ def openapi(version, channels):
         "servers": [{"url": "/"}], "security": [{"bearer": []}],
         "paths": {
             "/v1/health": {"get": {"summary": "服務狀態（不需金鑰）", "security": [], "responses": {"200": {"description": "正常"}}}},
+            "/v1/openapi.json": {"get": {"summary": "這份規格本身（不需金鑰），可匯入行內的 API 管理平台", "security": [], "responses": {"200": {"description": "OpenAPI 3 文件"}}}},
+            "/v1/chat/pending/{id}": {"get": {"summary": "先回後補：拿背景那一則（模型寫的完整回答）。/v1/chat 帶 progressive=true 而且回應有 pending 時才用；"
+                                                         "還在跑回 status=running（retry_after_ms 毫秒後再來），完成回 status=done 與完整的 ChatResponse（replaces_preview=true，請整則換掉預覽）。"
+                                                         "只有同一個用戶端、同一位客戶拿得到；拿過一次或超過 5 分鐘就沒了",
+                                              "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}, "description": "pending.id"},
+                                                             {"name": "X-Customer-Token", "in": "header", "required": False, "schema": {"type": "string"}, "description": "identity=token 的用戶端必填，要和發問時同一位客戶"}],
+                                              "description": "輪詢不算進用戶端的每分鐘上限與每日配額（一則對話只算發問那一次）",
+                                              "responses": {"200": {"description": "還在跑：status=running＋retry_after_ms；完成：status=done＋完整回答（ChatResponse）；背景失敗：status=error",
+                                                                    "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/PendingStatus"}, {"$ref": "#/components/schemas/ChatResponse"}]}}}},
+                                                            "401": err, "404": err}}},
             "/v1/chat": {"post": {"summary": "送出一則客戶訊息，取得回覆",
                                   "parameters": [{"name": "traceparent", "in": "header", "required": False, "schema": {"type": "string"},
                                                   "description": "W3C Trace Context（選用）。App 帶來時，平台這一段追蹤接在 App 的追蹤底下；回應標頭 traceparent 是平台這一則的節點"}],
@@ -499,7 +525,9 @@ def openapi(version, channels):
                     "customer_token": {"type": "string", "description": "App 登入系統簽發的客戶身分權杖（JWT HS256：sub＝客戶代號、aud＝finpulse、exp 最長 1 小時）。identity=token 的用戶端必填，客戶以權杖為準"},
                     "customer_id": {"type": "string", "description": "identity=trusted 的用戶端（例如客服系統）才用：呼叫端已驗證身分的客戶代號。和權杖一起帶時必須相同"}, "text": {"type": "string", "maxLength": 500},
                     "channel": {"type": "string", "enum": channels, "description": "不填就用這個用戶端的第一個可用通路"},
-                    "session_id": {"type": "string", "description": "同一段對話請帶回上一次回應的 session_id，才能接續追問"}}},
+                    "session_id": {"type": "string", "description": "同一段對話請帶回上一次回應的 session_id，才能接續追問"},
+                    "progressive": {"type": "boolean", "description": "先回後補（選用）：true＝平台有接模型時，先回規則模式的答案（preview=true，沒有按鈕），模型答完再用 pending.poll_url 拿完整回答。"
+                                                                     "沒接模型、高風險或轉真人的問題照常一次回完整答案（沒有 pending）。客戶不用盯著空白等模型"}}},
                 "EmbedRequest": {"type": "object", "properties": {
                     "customer_token": {"type": "string", "description": "identity=token 的用戶端必填，客戶以權杖為準"}, "customer_id": {"type": "string", "description": "identity=trusted 的用戶端才用"},
                     "channel": {"type": "string", "enum": channels, "description": "不填就用這個用戶端的第一個可用通路"}}},
@@ -521,8 +549,14 @@ def openapi(version, channels):
                     "type": {"type": "string", "enum": ["act", "handoff", "link"], "description": "act＝代客戶辦理，按下去呼叫 /v1/act；handoff＝轉真人（用 handoff_code 交給客服系統）；link＝開 App 既有的功能頁（掛失、活動登錄、申辦…）"},
                     "target": {"type": "string", "description": "type=link 時 App 內的頁面代號（平台設定 settings/actions.links）；空字串表示由 App 依 id 自行對應"},
                     "needs_consent": {"type": "boolean", "description": "true＝執行前一定要讓客戶看確認內容並按同意"}}},
-                "ChatResponse": {"type": "object", "properties": {
-                    "conversation_id": {"type": "integer"}, "conversation_ref": {"type": "string", "description": "對外的對話代號（隨機、猜不到）；之後讀交接內容、代辦、回報評價請優先用它"}, "session_id": {"type": "string"}, "answered": {"type": "boolean", "description": "false＝這題答不了，已給預設說明"},
+                "ChatResponse": {"type": "object", "required": ["session_id", "answered", "handoff", "risk", "format", "messages", "actions", "action_items", "sources", "generated_by", "disclosure"], "properties": {
+                    "preview": {"type": "boolean", "description": "true＝先回後補的預覽（規則模式答案，沒有按鈕與推薦，conversation_id 為 null）；完整回答請用 pending.poll_url 拿"},
+                    "pending": {"type": "object", "description": "先回後補時才有", "properties": {"id": {"type": "string"}, "poll_url": {"type": "string"},
+                                                                                          "retry_after_ms": {"type": "integer"}, "expires_in": {"type": "integer", "description": "幾秒內要拿"}}},
+                    "replaces_preview": {"type": "boolean", "description": "true＝這是先回後補的完整回答，請整則換掉預覽"},
+                    "status": {"type": "string", "enum": ["done"], "description": "只有 /v1/chat/pending 的回應有"},
+                    "fallback": {"type": "boolean", "description": "true＝模型那一則沒成功，這是規則模式的完整回答（只有 /v1/chat/pending 的回應有）"},
+                    "conversation_id": {"type": "integer", "nullable": True}, "conversation_ref": {"type": "string", "description": "對外的對話代號（隨機、猜不到）；之後讀交接內容、代辦、回報評價請優先用它"}, "session_id": {"type": "string"}, "answered": {"type": "boolean", "description": "false＝這題答不了，已給預設說明"},
                     "handoff": {"type": "boolean", "description": "true＝請轉接真人；可再呼叫 /v1/conversations/{id}/handoff 取交接內容"},
                     "handoff_code": {"type": "string", "description": "轉真人時才有：一次性交接代碼，交給客服系統（設定裡的 handoff_to）讀交接內容用"}, "risk": {"type": "string", "enum": ["低", "中", "高"]},
                     "format": {"type": "string", "description": "messages 內文字的格式，目前固定 markdown（只會出現 **粗體**）"},
@@ -535,6 +569,9 @@ def openapi(version, channels):
                     "marketing_paused": {"type": "boolean", "description": "true＝這段對話處理過盜刷、遺失、客訴或繳款困難等事，之後都不推薦；App 請一併收起首頁的推薦版位"},
                     "generated_by": {"type": "string", "enum": ["model", "rules"], "description": "這一則的文字由誰寫：model＝AI 模型撰寫或潤飾；rules＝依核准規則與系統資料組成（未使用模型）。App 可據此標示"},
                     "recommendation": {"$ref": "#/components/schemas/Recommendation"}, "customer_insight": {"type": "object", "description": "只有行員通路才會出現"}}},
+                "PendingStatus": {"type": "object", "required": ["status"], "properties": {
+                    "status": {"type": "string", "enum": ["running", "error"], "description": "running＝還在跑，retry_after_ms 毫秒後再來；error＝背景那一則失敗，請保留預覽或重新發問"},
+                    "retry_after_ms": {"type": "integer"}}},
                 "Recommendation": {"type": "object", "description": "有合適且客戶同意行銷時才會出現", "properties": {
                     "title": {"type": "string"}, "text": {"type": "string"}, "call_to_action": {"type": "string"}, "reason": {"type": "string"},
                     "offer_id": {"type": "string", "description": "回報看到與點擊時帶回（/v1/events）"}}},

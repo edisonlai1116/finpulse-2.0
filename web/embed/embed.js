@@ -46,6 +46,20 @@
   }
   function touch() { clearTimeout(idleTimer); idleTimer = setTimeout(function () { if (TOKEN) ended('閒置太久，對話已結束；請回到 App 重新開啟'); }, IDLE * 1000); }
 
+  // 先回後補：接上模型時平台先給規則答案（preview），模型答完再來拿完整回答，整則換掉
+  function preview(r) {
+    var html = (r.messages || []).filter(function (m) { return m.type !== 'greeting'; }).map(function (m) { return '<p' + (m.type === 'note' ? ' class="nt"' : '') + '>' + md(m.text) + '</p>'; }).join('');
+    return add('mb a pre', html + '<div class="gen"><span>依核准規則先回覆・完整回答整理中…</span></div>');
+  }
+  function poll(p, el, tries) {
+    return new Promise(function (resolve) { setTimeout(resolve, Math.max(300, +p.retry_after_ms || 800)); })
+      .then(function () { return call('pending', {id: p.id}); })
+      .then(function (f) {
+        if (f.status === 'running' && tries < 150) return poll(p, el, tries + 1);  // 最多等約 2 分鐘（模型規劃有自己的時間上限）
+        if (f.status === 'done') { el.remove(); reply(f); return; }
+        el.querySelector('.gen span').textContent = '依核准規則回覆';  // 背景那一則沒拿到：留著規則答案
+      }, function (e) { el.querySelector('.gen span').textContent = '依核准規則回覆'; if (e.message === 'ended') throw e; });
+  }
   function reply(r) {
     // 開場已經問候過：回覆裡的問候語（「林先生您好，」）不再重複
     var html = (r.messages || []).filter(function (m) { return m.type !== 'greeting'; }).map(function (m) { return '<p' + (m.type === 'note' ? ' class="nt"' : '') + '>' + md(m.text) + '</p>'; }).join('');
@@ -117,7 +131,7 @@
     busy = true; enable(false); touch();
     add('mb u', esc(text)); $('ein').value = ''; $('esug').innerHTML = '';  // 建議問題只在開場給，問過就收起來讓出畫面
     var t = add('typing', '查詢中…');
-    call('chat', {text: text}).then(function (r) { t.remove(); reply(r); })
+    call('chat', {text: text}).then(function (r) { t.remove(); if (r.preview && r.pending) return poll(r.pending, preview(r), 0); reply(r); })
       .catch(function (e) { t.remove(); if (e.message !== 'ended') sys(e.message, true); })
       .then(function () { busy = false; if (TOKEN) { enable(true); $('ein').focus({preventScroll: true}); } });
   }

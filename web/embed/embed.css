@@ -15,6 +15,7 @@ button{cursor:pointer;border:0;background:none}
 .mb.a{align-self:flex-start;background:#fff;border:1px solid var(--line);border-radius:16px 16px 16px 4px;padding:10px 12px}
 .mb.a p+p{margin-top:6px}.mb.a .nt{font-size:12.5px;color:var(--mut)}
 .mb.a a{color:#1D5FB8;word-break:break-all}
+.mb.a.pre{opacity:.86;border-style:dashed}
 .mb .gen{font-size:11.5px;color:var(--mut);margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .mb .fb{margin-left:auto;display:flex;gap:4px}.mb .fb button{font-size:14px;padding:2px 6px;border-radius:6px;border:1px solid var(--line);background:#fff}.mb .fb button.on{background:var(--goldbg);border-color:var(--gold)}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}

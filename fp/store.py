@@ -12,6 +12,7 @@ import threading
 import time
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS pending_replies(id TEXT PRIMARY KEY, at REAL, owner TEXT, status TEXT, result TEXT, sid TEXT);
 CREATE TABLE IF NOT EXISTS docs(coll TEXT, id TEXT, body TEXT, version INTEGER, updated_at TEXT, updated_by TEXT, PRIMARY KEY(coll,id));
 CREATE TABLE IF NOT EXISTS versions(coll TEXT, id TEXT, version INTEGER, body TEXT, at TEXT, by TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS changes(id INTEGER PRIMARY KEY AUTOINCREMENT, coll TEXT, doc_id TEXT, op TEXT, before TEXT, after TEXT,
