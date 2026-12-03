@@ -70,7 +70,7 @@
 - 主動提醒（`fp/proactive.py`、nudges 集合）：每一則送出或擋下都要寫進 `nudges_sent` 並留原因；新增事件種類要加進 `EVENTS` 與 `sample_event`；治理檢查（高風險、行銷同意、夜間、重複、每週上限）不能被單一規則關掉，只有「服務通知」可以免行銷同意。正式環境的事件來源是行內事件流，模擬事件只在示範模式（`/api/nudge-sim`）。
 - 代客戶辦理（`fp/actions.py`、`/api/act`、設定 `settings/actions`）：寫入類動作一律兩段式——先回確認文字、客戶按同意才執行；執行要寫 `consents` 表與稽核。新增寫入動作時：工具權限要寫明「需客戶當下同意」，在 `actions.perform` 加對應實作，並確認合規對照與登錄卡的分級。PoC 的寫入是改模擬客戶資料；正式環境改呼叫行內 API 並加交易驗證。
 - 前端 `need()` 會帶設定版本號，伺服器版本沒變就回 `same`；畫面不要直接改 `D[集合]` 裡的物件，要改請先複製。
-- 正式上線檢查（`fp/readiness.py`）：新增會影響正式環境安全的環境變數、啟動參數或「只給示範用」的設定時，加一項檢查並決定「必要」（`FP_ENV=prod` 不啟動）或「建議」；檢查只看有沒有設，不輸出金鑰與網址。新的固定路徑段若是編號，存取紀錄的 `_log_path` 要能遮掉。
+- 正式上線檢查（`fp/readiness.py`）：新增會影響正式環境安全的環境變數、啟動參數或「只給示範用」的設定時，加一項檢查並決定「必要」（`FP_ENV=prod` 不啟動）或「建議」；檢查只看有沒有設，不輸出金鑰與網址。新的固定路徑段若是編號，存取紀錄的 `_log_path` 要能遮掉。交接包（`fp/handoff.py`）：新增環境變數要登錄到 `ENV`、新增資料表要登錄到 `TABLES`（含個資分級與保存建議），否則單元測試失敗。
 - 介面文字一律繁體中文、白話，不用工程術語。
 - 畫面事件一律寫 `data-onclick="A.xxx(…)"`（`data-onchange`、`data-onkeydown` 等同理），不要寫 `onclick=`、`javascript:`：內容安全政策不允許內嵌程式，由 `app.js` 的 `ON` 受限直譯器執行（只認得 A／KG／LV／S／$／send 等畫面功能），而且元素要帶這次載入的隨機標記 `data-fp="${ONK}"`（單引號字串裡寫 `data-fp="' + ONK + '"`），沒有標記的不執行——新增按鈕一定要加，`tests/test_security.py` 會檢查。數字放進 `style` 要先轉數字（`+x || 0`）。設定庫來的字串一律 `esc()`；要當事件參數的設定值放 `data-*` 再用 `this.dataset` 讀，不要拼進 `'…'` 字串裡。
 - CSS 類別不要用會互相覆蓋的單字母通用名（踩過：`.b`、`.m`、`.top`）。
@@ -83,7 +83,7 @@ rm -f /tmp/fp_e2e.db* && rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault  
 FP_VAULT=/tmp/fp_vault FP_VAULT=/tmp/fp_vault FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定；FP_VAULT 指到暫存資料夾，測試產生的筆記草稿才不會寫進 knowledge/ 被誤提交（踩過兩次）。--reset 不清帳號密碼：重跑 e2e.py 要換一個新的 --db 檔名
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
-python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十六段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
+python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十七段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。端對端測試會把 AI 草稿寫進 `knowledge/`（伺服器用檔案資料庫時會同步知識庫資料夾），跑完先 `git status knowledge/`，測試產生的草稿不要提交（踩過：CI 因此失敗）。

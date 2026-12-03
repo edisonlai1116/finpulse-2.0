@@ -1131,6 +1131,12 @@ const DEMOS = [
       say('切換到客戶：林先生'); await toFront('C001'); await askQ('機場貴賓室還可以用幾次', 1800); await askQ('幣倍卡年費多少', 1200);
       return {say: `權益系統斷線中：貴賓室次數照實說「查不到」並給轉專員（不猜、不當成 0 次）；年費不需要權益系統，照常回答。合約測試 ${r.last.passed}／${r.last.total} 通過——行內接好真系統後用同一份測試驗收。`,
         btn: '結束演練，看介面規格', fn: async () => { await api('POST', '/api/connectors/drill', {system: 'benefits', mode: ''}); await toPage('arch', 'u_data'); const c = $('corecard'); if (c) c.scrollIntoView({block: 'start'}); }}; }},
+  {t: '交給 IT：正式上線檢查與交接包', d: 'IT 最後一定問：正式環境怎麼確定沒開錯？要交接什麼？系統架構最上面即時列出每一項上線檢查；交接包一鍵下載，全部由現行設定與程式產生。', done: '設 FP_ENV=prod 啟動時，必要項（不是示範模式、客戶權杖用行內公鑰、稽核簽章、模型主機允許清單、接行內系統…）有一項沒過就不啟動；IT 可以在部署流程先跑 python server.py --check-prod。健康檢查分 /healthz（存活）與 /readyz（就緒），關機時先讓 /readyz 回 503 再停。交接包含上線檢查表、環境變數、Kubernetes 範本、介面規格、個資盤點、Agent 與工具清單，重新下載就跟著系統現況更新。',
+    run: async () => {
+      say('系統管理員 → 系統架構 →「正式上線檢查」'); await toPage('arch', 'u_admin'); const pc = $('prodcard'); if (pc) pc.scrollIntoView({block: 'start', behavior: 'smooth'}); await wait(1400);
+      const a = await api('GET', '/api/arch'), rd = a.readiness;
+      return {say: `這台是示範環境：必要 ${rd.must_total - rd.must_failed}／${rd.must_total} 通過（示範模式、模擬資料本來就不合格）。設 FP_ENV=prod 啟動時，必要項有一項沒過就不啟動；IT 也可以在部署流程先跑 python server.py --check-prod。右上角「下載交接包」：${a.handoff.length} 項文件與範本，全部由現行設定即時產生、不含任何金鑰。`,
+        btn: '看交接包裡有什麼', fn: async () => { const d = $('hodet'); if (d) { d.open = true; d.scrollIntoView({block: 'center', behavior: 'smooth'}); } }}; }},
 ];
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
 const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
@@ -1433,10 +1439,11 @@ const P = {
       <div class="mut sm" style="margin-top:6px">IT 接好真系統後自己跑：<span class="mono">python tools/connector_check.py https://核心系統閘道 --cids 測試客戶代號</span>；也可以先用 <span class="mono">python tools/mock_core.py</span> 起一個照規格的模擬核心系統，平台設 FP_CORE_URL 指過去，整套對話與代辦都經過 HTTP。</div></div>`;
     const rd = a.readiness, rdRow = i => `<tr><td><b>${esc(i.what)}</b><div class="mut sm">${esc(i.group)}</div></td><td><span class="tag ${i.ok ? 'ok' : i.level === '必要' ? 'bad' : 'g'}">${i.ok ? '通過' : i.level === '必要' ? '必要・沒過' : '建議・沒過'}</span></td><td class="sm">${esc(i.now)}</td><td class="sm">${esc(i.need)}</td><td class="sm">${i.ok ? '' : esc(i.fix)}</td></tr>`;
     const bad = rd.items.filter(i => !i.ok), good = rd.items.filter(i => i.ok);
-    const prodCard = `<div class="card dt" id="prodcard"><div class="h2">正式上線檢查：照現在的設定，能不能以正式環境啟動<small>設 FP_ENV=prod 啟動時逐項檢查，「必要」有一項沒過就不啟動；IT 也可以在部署流程先跑 <span class="mono">python server.py --check-prod</span></small></div>
+    const prodCard = `<div class="card dt" id="prodcard"><div class="h2">正式上線檢查：照現在的設定，能不能以正式環境啟動<small>設 FP_ENV=prod 啟動時逐項檢查，「必要」有一項沒過就不啟動；IT 也可以在部署流程先跑 <span class="mono">python server.py --check-prod</span></small><span class="r"><button class="b" data-fp="${ONK}" data-onclick="A.handoffDl()">下載交接包</button></span></div>
       <div class="kv2" style="margin-bottom:6px"><span class="tag ${rd.ok ? 'ok' : 'bad'}">${rd.ok ? '可以以正式環境啟動' : `還有 ${rd.must_failed} 項必要沒過`}</span><span>必要 <b>${rd.must_total - rd.must_failed}／${rd.must_total}</b>・建議 <b>${rd.should_total - rd.should_failed}／${rd.should_total}</b></span><span class="mut sm">${rd.prod ? '這台是正式環境（FP_ENV=prod）' : '這台是示範／測試環境：示範需要的設定（示範模式、模擬資料）在這裡沒過是正常的'}</span></div>
       ${bad.length ? `<table><tr><th>沒過的項目</th><th>結果</th><th>目前</th><th>正式環境要</th><th>怎麼設</th></tr>${bad.map(rdRow).join('')}</table>` : ''}
       ${good.length ? `<details class="sgd"><summary>已通過的項目（${good.length}）</summary><table><tr><th>項目</th><th>結果</th><th>目前</th><th>正式環境要</th><th></th></tr>${good.map(rdRow).join('')}</table></details>` : ''}
+      <details class="sgd" id="hodet"><summary>交接包裡有什麼（${a.handoff.length} 項，全部由現行設定與程式即時產生、不含任何金鑰）</summary><table class="kgp">${a.handoff.map(f => `<tr><td class="mono">${esc(f.file)}</td><td class="sm">${esc(f.what)}</td></tr>`).join('')}</table></details>
       <div class="note b" style="margin-top:8px"><b>負載平衡器與容器平台怎麼接：</b><span class="mono">/healthz</span> 存活（程式還在回應，不碰資料庫；正式環境不回版本與模型）・<span class="mono">/readyz</span> 就緒（資料庫、設定、是否正在關機；不合格回 503）・兩者都支援 HEAD。收到關機訊號先讓 <span class="mono">/readyz</span> 回 503、等進行中的請求做完才停（FP_DRAIN_SECONDS）。每個回應帶 <span class="mono">X-Request-Id</span>（沿用行內閘道帶來的），錯誤代碼就是這個代號；FP_ACCESS_LOG=json 時每個請求一行 JSON 存取紀錄（不含內容、客戶代號、金鑰）。</div></div>`;
     return head('系統架構', '前台、中台、後台怎麼分工，一則問題怎麼流動，每一種資料放在哪裡。上半部是這套 PoC 目前實際的狀態，下半部是搬進行內的建議')
       + prodCard + coreCard + capCard + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
@@ -2094,6 +2101,7 @@ const A = {
       if (S.call && await speakText(r.done) && voiceCaps().stt && !S.demoing) listen(); }); },
   async gbRun() { await guard(async () => { toast('比較中…', 'w'); const r = await api('POST', '/api/graph-bench/run', {}); toast('✓ ' + r.last.verdict.split('。')[0]); await renderBack(); $('gbcard') && $('gbcard').scrollIntoView({block: 'start'}); }); },
   async coreCheck() { await guard(async () => { toast('合約測試中…', 'w'); const r = await api('POST', '/api/connectors/check', {}); toast(r.last.ok ? `✓ 合約測試全部通過（${r.last.passed} 項）` : `合約測試 ${r.last.passed}／${r.last.total} 通過`, r.last.ok ? '' : 'w'); await renderBack(); $('corecard') && $('corecard').scrollIntoView({block: 'start'}); }); },
+  async handoffDl() { await guard(async () => { await dl('/api/handoff', 'finpulse-handoff.zip'); toast('✓ 已下載交接包'); }); },
   async coreDl() { await guard(async () => { await dl('/api/connectors/openapi.json', 'finpulse-core-api.json'); toast('✓ 已下載核心系統介面規格'); }); },
   async coreDrill(sys, mode) { await guard(async () => { await api('POST', '/api/connectors/drill', {system: sys, mode: mode, minutes: 3}); toast(mode ? '已開始演練：這個系統 3 分鐘內查不到；到前台問問看' : '已結束演練'); await renderBack(); $('corecard') && $('corecard').scrollIntoView({block: 'start'}); }); },
   async capHttp() { await guard(async () => { toast('HTTP 實測中，大約 30 秒…', 'w'); await api('POST', '/api/capacity/http', {}); toast('✓ HTTP 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },

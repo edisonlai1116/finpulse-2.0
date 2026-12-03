@@ -167,3 +167,47 @@ class StartupGateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HandoffTest(unittest.TestCase):
+    """交接包：檔案齊全、和系統一致（環境變數與資料表都有登錄）、不含金鑰。"""
+
+    def setUp(self):
+        server.make_store(":memory:", reset=True)
+        llm.CONN = llm.Connection(env={})
+
+    def test_every_env_var_and_table_is_registered(self):
+        from fp import handoff
+        missing = handoff.env_used() - {e[0] for e in handoff.ENV}
+        self.assertFalse(missing, f"程式用到但交接包沒寫的環境變數：{missing}")
+        tables = {r["name"] for r in server.STORE.q("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertFalse(tables - set(handoff.TABLES), f"交接包沒有盤點的資料表：{tables - set(handoff.TABLES)}")
+        for n, d, lv, sec in handoff.ENV:
+            self.assertIn(lv, ("必要", "建議", "選用", "不要設"), n)
+
+    def test_download_zip_contents_and_no_secrets(self):
+        import io
+        import zipfile
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with mock.patch.dict(os.environ, {"FP_AUDIT_KEY": "super-secret-audit-key", "FP_CORE_TOKEN": "core-secret-token"}):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=30)
+            c.request("GET", "/api/handoff", headers={"X-User": "u_data"})
+            r = c.getresponse()
+            data = r.read()
+        self.assertEqual(r.status, 200)
+        self.assertIn("finpulse-handoff-", r.getheader("Content-Disposition"))
+        z = zipfile.ZipFile(io.BytesIO(data))
+        names = [n.split("/", 1)[1] for n in z.namelist()]
+        for need in ("00_先讀我.md", "01_上線檢查表.md", "02_環境變數.md", "03_部署範本/k8s.yaml", "03_部署範本/Dockerfile.prod",
+                     "04_介面規格/對外API-openapi.json", "04_介面規格/核心系統-openapi.json", "05_資料與個資盤點.md", "06_Agent與工具.md"):
+            self.assertIn(need, names)
+        blob = b"".join(z.read(n) for n in z.namelist()).decode("utf-8")
+        for secret in ("super-secret-audit-key", "core-secret-token"):
+            self.assertNotIn(secret, blob)
+        self.assertIn("/readyz", z.read([n for n in z.namelist() if n.endswith("k8s.yaml")][0]).decode())
+        json.loads(z.read([n for n in z.namelist() if n.endswith("對外API-openapi.json")][0]))
+        self.assertTrue(server.STORE.q("SELECT 1 FROM audit WHERE action='下載交接包'"))
+        server.STORE.close()

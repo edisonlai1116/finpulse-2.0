@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness
+from fp import connectors, contract, readiness, handoff
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -1412,7 +1412,20 @@ def arch(req):
             "config": {k: len(v) for k, v in cfg.items()},
             "population": population.stats()["total"],
             "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")},
-            "readiness": readiness.report(STORE, cfg, START_ARGS)}
+            "readiness": readiness.report(STORE, cfg, START_ARGS), "handoff": [{"file": f, "what": w} for f, w in handoff.INDEX]}
+
+
+@route("GET", "/api/handoff")
+def handoff_get(req):
+    """給 IT 的交接包（zip）：上線檢查表、環境變數、部署範本、介面規格、資料盤點、Agent 與工具、容量、合規摘要、模組說明。
+    全部由現行設定與程式即時產生；不含金鑰、密碼、權杖。"""
+    cfg = STORE.snapshot()
+    data, name, files = handoff.build(STORE, cfg, {
+        "version": __version__, "who": f"{req.user.get('name', '')}（{req.user.get('role_name', '')}）", "auth_mode": {"demo": "示範模式", "accounts": "帳號密碼", "sso": "行內單一登入"}.get(req.auth_mode, req.auth_mode),
+        "boot": START_ARGS, "openapi_v1": apigw.openapi(__version__, list(cfg["channels"]), cfg), "limits": ratelimit.status(cfg),
+        "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH}})
+    STORE.audit(req.user, "下載交接包", __version__, f"{len(files)} 個檔案")
+    return Raw(data, "application/zip", name)
 
 
 @route("GET", "/api/capacity")
