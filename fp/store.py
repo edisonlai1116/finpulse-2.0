@@ -45,6 +45,7 @@ CREATE INDEX IF NOT EXISTS ab_conv_exp ON ab_conv(exp, conv_id);
 CREATE INDEX IF NOT EXISTS events_conv ON events(conv_id, type);
 CREATE TABLE IF NOT EXISTS evalruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, rows TEXT);
 CREATE TABLE IF NOT EXISTS rollup(k TEXT PRIMARY KEY, v REAL);  -- 監控的累計計數器（fp/rollup.py），由對話紀錄導出、可整份重算
+CREATE TABLE IF NOT EXISTS audit_anchors(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, seq INTEGER, count INTEGER, head TEXT, genesis TEXT, event TEXT, sig TEXT, sinks TEXT);  -- 稽核鏈尾的錨點（fp/anchor.py）；示範重置也不清，才看得出重置過
 CREATE INDEX IF NOT EXISTS conv_sim ON conversations(simulated);
 CREATE INDEX IF NOT EXISTS conv_review ON conversations(review_status);
 CREATE INDEX IF NOT EXISTS events_type ON events(type);
@@ -63,6 +64,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self._snap = None
+        self.on_audit = None  # 寫完一筆稽核後呼叫（fp/anchor.py 用來在幾秒內送出錨點）
         self.rev = 0  # 設定每重新載入一次就加一；畫面用它判斷手上的清單還是不是最新的
         with self.lock:
             self.db.executescript(SCHEMA)
@@ -109,6 +111,9 @@ class Store:
 
     def reset(self, config, wipe=True):
         """載入初始設定。wipe=True 會清掉所有營運資料（對話、變更、稽核）。"""
+        if wipe:
+            from . import anchor
+            anchor.before_reset(self)  # 清空稽核之前先送一個「重置」錨點：之後拿舊錨點來對，看得出是重置、不是被換掉
         with self.lock:
             tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv", "conv_refs", "rollup"] if wipe else [])
             for t in tables:
@@ -195,6 +200,8 @@ class Store:
             self.db.execute("INSERT INTO audit(at,who,role,action,target,detail,prev,hash) VALUES(?,?,?,?,?,?,?,?)",
                             (row["at"], who, role, action, target, detail, prev, self._digest(prev, row)))
             self.db.commit()
+        if self.on_audit:
+            self.on_audit()
 
     def audit_verify(self):
         """從第一筆驗到最後一筆。回傳 {ok, count, head, signed, broken_at, reason}。"""

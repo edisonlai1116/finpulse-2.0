@@ -51,7 +51,7 @@
 - 限流（`fp/ratelimit.py`）：新增會被客戶或腳本高頻呼叫的 API（對話、代辦、對外 API）時呼叫 `limit(req, 種類)` 或 `ratelimit.check()`，門檻放 `settings/limits`；單元測試若要連打同一個 API，先 `ratelimit.reset()`，不要把限流關掉了事。
 - 監控追蹤（`fp/otel.py`）：名稱照 OpenTelemetry GenAI 慣例、集中在這個檔案（慣例改名只改這裡）；工具呼叫一定經 `tools.call()`、模型呼叫一定經 `Provider._call()`，才會出 `execute_tool`／`chat` 節點；不輸出客戶原話、回覆與提示詞；推送預設關閉，標頭不進畫面與稽核。
 - 測試紀錄保存（`fp/backup.py`，雲端示範站用）：新增會記錄「人真的做過的事」的資料表時，決定要不要加進 `TABLES`（只留實際的、不留模擬的）；設定與稽核不放進備份。還原只能在沒有實際對話時做，`load()` 只認 `TABLES` 列的表與目前存在的欄位。
-- 稽核紀錄只能透過 `Store.audit()` 寫入（它負責雜湊鏈）；不要直接 INSERT／UPDATE／DELETE audit 表。
+- 稽核紀錄只能透過 `Store.audit()` 寫入（它負責雜湊鏈）；不要直接 INSERT／UPDATE／DELETE audit 表。鏈尾錨點（`fp/anchor.py`）由背景執行緒送出與比對；會清空稽核的動作一律走 `Store.reset()`（它會先送「重置」錨點），不要另寫清空。竄改演練只能在副本上做。
 - 合規對照（`fp/compliance.py`）：「現況舉證」一定要從系統即時算，不能寫死；還有缺口的項目不能標「已具備」（程式會自動降成「部分具備」）；做不到的照實寫在缺口欄。新增 Agent 能力（寫入類工具、排程、新通路）時要回來檢查分級是否還正確。
 - 測試工具的頁面用 `bypass_csp=True`（等待函式需要 eval）；內容安全政策由 `tests/e2e.py` 最後一段用沒有繞過的頁面檢查。新增頁面若被政策擋下，那一段會失敗。
 - 對外 API（`fp/apigw.py`，路徑 `/v1`）是對外承諾：回應格式只能加欄位，不能改名或拿掉；不相容的變動要出 `/v2`。內部欄位（trace、spans、成本、規則代號）不能外流，新增欄位要同步改 `openapi()`。`/v1` 不看 Cookie 與 `X-User`，只驗金鑰；金鑰與密碼一樣只存雜湊、不進稽核內容。

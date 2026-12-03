@@ -14,7 +14,7 @@
 import html
 import json
 
-from . import accounts, guards as guard_mod, identity, otel, planner, ratelimit, rollup
+from . import accounts, anchor, guards as guard_mod, identity, otel, planner, ratelimit, rollup
 from .store import now
 
 OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
@@ -152,6 +152,8 @@ def evidence(store, cfg, active=None, facts=None):
     cards = scenarios(cfg, active)
     live = [c for c in cards if c["status"] == "已上架"]
     chain = store.audit_verify()
+    ak = anchor.check(store)
+    chain = dict(chain, ok=chain["ok"] and ak["ok"], external=anchor.external(), anchors=ak["db_checked"] + ak["external_checked"])
     chans = [c for c in cfg["channels"].values() if c.get("external", c["id"] == "cust")]
     ro = rollup.read(store)
     return {
@@ -231,8 +233,11 @@ def controls(e):
         _item(A, "一、建立治理及問責機制", "每個 AI 應用有負責單位", "每個 Agent 登記負責單位、目的與獨立身分", OK if e["agents_owner"] == e["agents"] else PART,
               f"{e['agents_owner']}／{e['agents']} 個 Agent 已填負責單位", "", "agents"),
         _item(A, "一、建立治理及問責機制", "留存可供查核的紀錄", "稽核紀錄只能新增，並以雜湊鏈串接，改過、刪過驗得出來；可匯出", OK if e["audit"]["ok"] else PART,
-              f"{e['audit']['count']} 筆，指紋鏈{'完整' if e['audit']['ok'] else '不完整'}；{'已' if e['audit']['signed'] else '未'}用金鑰簽章",
-              "雜湊鏈與資料放在同一個資料庫；正式環境要把鏈尾指紋定期送到行內日誌平台另存" if e["audit"]["ok"] else "指紋鏈驗證失敗，請到稽核紀錄頁查看", "audit"),
+              f"{e['audit']['count']} 筆，指紋鏈{'完整' if e['audit']['ok'] else '不完整'}；{'已' if e['audit']['signed'] else '未'}用金鑰簽章；"
+              f"鏈尾錨點 {e['audit']['anchors']} 個對得上，{'有送到平台以外' if e['audit']['external'] else '只存在同一個資料庫'}",
+              ("指紋鏈或錨點驗證失敗，請到稽核紀錄頁查看" if not e["audit"]["ok"] else
+               "" if e["audit"]["external"] and e["audit"]["signed"] else
+               "錨點還沒送到平台以外（設 FP_AUDIT_ANCHOR）" + ("；稽核簽章金鑰未設定（設 FP_AUDIT_KEY）" if not e["audit"]["signed"] else "")), "audit"),
         _item(A, "一、建立治理及問責機制", "人員具備足夠的 AI 知識與能力", "平台提供示範腳本與白話介面降低門檻，但訓練與考核是機構的事", ORG, "—", "教育訓練、職能要求由機構訂定"),
         _item(A, "二、重視公平性及以人為本", "人類可控：重要決定不交給 AI", "高風險情境（爭議款、掛失）的判定與處理一律轉真人，Agent 只提供客戶同意後、可恢復的暫停卡片；調額、分期不承諾核准；Agent 隨時可下架",
               OK if e["high_handoff"] else PART, f"對話 {e['conversations']} 則，其中轉真人 {e['handoffs']} 則；啟用中的護欄 {e['guardrails_on']}／{e['guardrails']} 條", "", "guardrails"),

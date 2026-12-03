@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -240,13 +240,24 @@ def _audit_rows(q, limit):
 @route("GET", "/api/audit")
 def audit(req):
     total = STORE.q("SELECT COUNT(*) n FROM audit")[0]["n"]
-    return {"items": _audit_rows(req.query, 300), "total": total,
+    return {"items": _audit_rows(req.query, 300), "total": total, "anchor": anchor.status(STORE),
             "actions": [r["action"] for r in STORE.q("SELECT action, COUNT(*) n FROM audit GROUP BY action ORDER BY n DESC LIMIT 40")]}
 
 
 @route("GET", "/api/audit/verify")
 def audit_verify(req):
-    return STORE.audit_verify()
+    """從頭驗整條雜湊鏈，再拿錨點（資料庫裡的＋外部檔案的）對鏈尾：最後幾筆被刪、整條重算也驗得出來（審查 V11）。"""
+    v = STORE.audit_verify()
+    v["anchor"] = anchor.check(STORE)
+    v["chain_ok"] = v["ok"]
+    v["ok"] = v["ok"] and v["anchor"]["ok"]
+    return v
+
+
+@route("GET", "/api/audit/drill")
+def audit_drill(req):
+    """竄改演練：在記憶體副本上做五種竄改，比較只靠雜湊鏈與加上外部錨點抓不抓得到。不動正式紀錄。"""
+    return anchor.drill(STORE)
 
 
 @route("GET", "/api/audit/export")
@@ -264,6 +275,8 @@ def audit_export(req):
     w.writerow([])
     w.writerow(["匯出時間", now(), "匯出人", req.user["name"], "筆數", len(rows), "鏈完整", "是" if ver["ok"] else f"否（第 {ver['broken_at']} 筆）"])
     w.writerow(["最後一筆指紋", ver["head"], "金鑰簽章", "是" if ver["signed"] else "否"])
+    ak = anchor.check(STORE)
+    w.writerow(["錨點比對", "一致" if ak["ok"] else "；".join(p["what"] for p in ak["problems"][:3]), "外部錨點", ak["external_checked"], "資料庫錨點", ak["db_checked"]])
     STORE.audit(req.user, "匯出稽核紀錄", f"{len(rows)} 筆", "條件：" + (json.dumps({k: v for k, v in req.query.items() if v}, ensure_ascii=False) if any(req.query.values()) else "全部"))
     return Raw(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"finpulse_audit_{now()[:10]}.csv")
 
@@ -2833,6 +2846,7 @@ def main():
     if not prod_env() and connectors.mode() == "mock":  # 模擬客戶母體只給示範與測試；正式環境、接了行內系統都不建
         _later(90, lambda: population.index_async(STORE))  # 另開程序（最低優先）建立模擬客戶的索引，不擋住啟動
     _later(30, lambda: knowledge.health(STORE.snapshot()))  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
+    anchor.start(STORE)  # 稽核鏈尾定期送到外部（FP_AUDIT_ANCHOR）＋背景驗證，被刪尾或重算會發資安告警
     threading.Thread(target=lambda: rollup.refresh(STORE), daemon=True).start()  # 舊資料庫升級後第一次：在背景把監控計數器補算好（每批放開鎖，不擋發問）
     vectors.sync_async(STORE)
     p0 = llm.CONN.resolve()
@@ -2882,6 +2896,10 @@ def main():
     end = time.time() + _env_float("FP_DRAIN_WAIT", 20)
     while srv.active > 0 and time.time() < end:
         time.sleep(0.1)
+    try:
+        anchor.emit(STORE, "stop", force=True)  # 關機前送出最後的鏈尾
+    except Exception as e:  # noqa: BLE001
+        print(f"關機前送出稽核錨點失敗：{type(e).__name__}", flush=True)
     if backed:
         try:
             backup.save(STORE, reason="關機前")

@@ -1131,13 +1131,17 @@ const DEMOS = [
       say('切換到客戶：林先生'); await toFront('C001'); await askQ('機場貴賓室還可以用幾次', 1800); await askQ('幣倍卡年費多少', 1200);
       return {say: `權益系統斷線中：貴賓室次數照實說「查不到」並給轉專員（不猜、不當成 0 次）；年費不需要權益系統，照常回答。合約測試 ${r.last.passed}／${r.last.total} 通過——行內接好真系統後用同一份測試驗收。`,
         btn: '結束演練，看介面規格', fn: async () => { await api('POST', '/api/connectors/drill', {system: 'benefits', mode: ''}); await toPage('arch', 'u_data'); const c = $('corecard'); if (c) c.scrollIntoView({block: 'start'}); }}; }},
-  {t: '交給 IT：正式上線檢查與交接包', d: 'IT 最後一定問：正式環境怎麼確定沒開錯？要交接什麼？系統架構最上面即時列出每一項上線檢查；交接包一鍵下載，全部由現行設定與程式產生。', done: '正式環境啟動時自動檢查，必要項（不是示範模式、客戶身分用行內公鑰驗證、稽核紀錄簽章、模型只連核准主機、接行內系統…）有一項沒過就不開機，佔位字或太短的金鑰也不算數；上線後也不能在畫面上把內容改送到公司外面。系統合格之後，還有人工確認的項目要相關單位勾選。交接包含上線檢查表、環境變數、部署範本、介面規格、個資盤點、Agent 與工具清單，重新下載就跟著系統現況更新。',
+  {t: '交給 IT：正式上線檢查與交接包', d: 'IT 最後一定問：正式環境怎麼確定沒開錯？要交接什麼？系統架構最上面即時列出每一項上線檢查；交接包一鍵下載，全部由現行設定與程式產生。', done: '正式環境啟動時自動檢查，必要項（不是示範模式、客戶身分用行內公鑰驗證、稽核紀錄簽章、模型只連核准主機、接行內系統…）有一項沒過就不開機，佔位字或太短的金鑰也不算數；上線後也不能在畫面上把內容改送到公司外面。系統合格之後，還有人工確認的項目要相關單位勾選。交接包含上線檢查表、環境變數、部署範本、介面規格、個資盤點、Agent 與工具清單，重新下載就跟著系統現況更新。最後的竄改演練：在稽核紀錄的副本上做五種竄改，指紋鏈抓不到的「刪最後幾筆」「整條重算」，靠送到行內日誌平台的外部錨點抓得到。',
     run: async () => {
       say('系統管理員 → 系統架構 →「正式上線檢查」'); await toPage('arch', 'u_admin'); const pc = $('prodcard'); if (pc) pc.scrollIntoView({block: 'start', behavior: 'smooth'}); await wait(1400);
       const a = await api('GET', '/api/arch'), rd = a.readiness;
       const fixN = rd.items.filter(i => !i.ok && !i.demo_ok).length;
       return {say: `設錯就不開機：正式環境啟動時自動檢查 ${rd.must_total + rd.should_total} 項，必要的有一項沒過就拒絕啟動。這台示範機有 ${fixN} 項是部署時要補的（例如稽核紀錄簽章金鑰），其他是示範本來就這樣（示範模式、模擬資料）。系統合格之後，還有人工確認 ${a.manual.length} 項要資訊處、資安、法遵勾選。卡片右邊「下載交接包」：IT 要的文件與部署範本一次帶走。下一張「接行內監控」：營運數字給行內監控平台抓，行內系統斷路、錯誤變多、答得出來率掉下來會通知值班（告警規則也在交接包）。`,
-        btn: '看人工確認與交接包內容', fn: async () => { const m = $('mandet'), d = $('hodet'); if (m) m.open = true; if (d) d.open = true; if (m) m.scrollIntoView({block: 'start', behavior: 'smooth'}); }}; }},
+        btn: '看人工確認與交接包內容', fn: async () => { const m = $('mandet'), d = $('hodet'); if (m) m.open = true; if (d) d.open = true; if (m) m.scrollIntoView({block: 'start', behavior: 'smooth'});
+          return {say: '最後一個 IT 一定問的：有資料庫權限的人把稽核紀錄動了手腳，查得出來嗎？', btn: '竄改演練：稽核紀錄被動手腳抓得到嗎', fn: async () => {
+            say('切換身分：稽核同仁 → 稽核紀錄 →「竄改演練」（在記憶體副本上做，不動正式紀錄）'); await toPage('audit', 'u_audit'); await A.auditDrill(); const dr = S.tab.audD;
+            const tail = dr.cases.find(c => c.name.indexOf('刪最後兩筆，之後') === 0) || {}, all = dr.cases.filter(c => c.caught).length;
+            return {say: `五種竄改手法，指紋鏈自己抓到 ${dr.cases.filter(c => c.chain_ok).length} 種；「刪最後兩筆」剩下的鏈仍然接得起來，只靠指紋鏈${tail.chain_ok ? '抓得到' : '抓不到'}——平台把鏈尾的序號與指紋定期送到行內日誌平台（外部錨點），拿外面那份一對就知道少了哪幾筆。加上錨點共抓到 ${all}／${dr.cases.length} 種${dr.external ? '' : '；最後一種要錨點真的送到平台以外才抓得到，這台示範機還沒設，正式環境範本已預設送日誌平台'}。背景每 ${Math.round((dr.every || 300) / 60)} 分鐘自動比對，對不上就發資安告警（監控也會叫人）。`}; }}; }}; }},
 ];
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
 const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
@@ -1883,13 +1887,24 @@ const P = {
 
   async audit() {
     const q = S.tab.aud || {}, qs = Object.entries(q).filter(([, v]) => v).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
-    const r = await api('GET', '/api/audit' + (qs ? '?' + qs : '')), items = r.items, v = S.tab.audV;
+    const r = await api('GET', '/api/audit' + (qs ? '?' + qs : '')), items = r.items, v = S.tab.audV, an = r.anchor, dr = S.tab.audD;
+    const ak = v && v.anchor, akTxt = ak ? (ak.ok ? `；拿 ${ak.db_checked + ak.external_checked} 個錨點對鏈尾也一致${ak.explained ? `（${ak.explained} 個是示範重置前的舊紀錄）` : ''}` : `；但錨點對不上——${ak.problems.slice(0, 3).map(p => esc(p.what)).join('；')}`) : '';
+    const last = an.last, sent = Object.entries(an.sent || {});
+    const ancCard = `<div class="card dt" id="anccard"><div class="h2">外部錨點：最後幾筆被刪也抓得到<small>指紋鏈抓得到中間被改、被刪，但抓不到「最後幾筆整段刪掉」；所以平台每 ${Math.round(an.every / 60)} 分鐘、有新紀錄後 ${an.min_gap} 秒內，把鏈尾的序號、筆數、指紋送到平台改不到的地方，驗證時拿外面那份回來對</small><span class="r"><button class="b l" data-fp="${ONK}" data-onclick="A.auditDrill()">竄改演練</button></span></div>
+      <div class="grid" style="grid-template-columns:repeat(2,1fr);gap:8px 16px"><div><span class="mut sm">送到哪裡</span><div>${an.external ? an.sinks.map(x => `<span class="tag ok">${esc(x)}</span>`).join(' ') : '<span class="tag g">只存在同一個資料庫</span>'}${an.bad.length ? ` <span class="tag bad">看不懂的設定 ${an.bad.length} 項</span>` : ''}</div></div>
+        <div><span class="mut sm">最近一次</span><div>${last ? `${esc(last.at.slice(5, 16))}　第 ${+last.seq || 0} 筆（共 ${+last.count || 0} 筆）　<code>${esc((last.head || '').slice(0, 12))}…</code>${sent.length ? '　' + sent.map(([k, x]) => `<span class="tag ${x.result === 'ok' ? 'ok' : 'bad'}">${esc({log: '日誌平台', file: '檔案', http: 'SIEM'}[k] || k)} ${x.result === 'ok' ? '已送出' : '送不出去'}</span>`).join(' ') : ''}` : '還沒有（有稽核紀錄後幾秒內送出）'}</div></div>
+        <div><span class="mut sm">背景檢查</span><div>${an.checked_at ? (an.chain_ok ? `<span class="tag ok">一致</span> ${esc(an.checked_at.slice(11, 16))} 檢查` : `<span class="tag bad">有異常</span> ${an.problems.slice(0, 2).map(p => esc(p.what)).join('；')}（已發資安告警）`) : '<span class="mut">啟動後第一次檢查中</span>'}</div></div>
+        <div><span class="mut sm">錨點簽章</span><div>${an.signed ? '<span class="tag ok">已用伺服器金鑰簽章</span>' : '<span class="tag g">未設定金鑰</span>'}</div></div></div>
+      ${an.external ? '' : '<div class="note">目前錨點只存在平台自己的資料庫：只刪稽核紀錄的人抓得到，但有資料庫權限的人可以連錨點一起改。正式環境設 <code>FP_AUDIT_ANCHOR=log</code>（送進行內日誌平台），可再加 SIEM 網址；稽核單位用 <code>tools/audit_anchor_check.py</code> 拿日誌平台那份自己比對，不用信任平台。</div>'}
+      ${dr ? `<div class="h2" style="margin-top:10px">竄改演練結果<small>${esc(dr.note)}</small></div><table id="auddrill" class="stk"><tr><th>竄改手法</th><th>只靠指紋鏈</th><th>加上外部錨點</th></tr>${dr.cases.map(c => `<tr><td><b>${esc(c.name)}</b><div class="mut sm">${esc(c.how)}</div></td><td class="sm" data-h="只靠指紋鏈"><span class="tag ${c.chain_ok ? 'ok' : 'bad'}">${c.chain_ok ? '抓到' : '抓不到'}</span> ${esc(c.chain.replace(/^抓(到|不到)/, ''))}</td><td class="sm" data-h="加上外部錨點"><span class="tag ${c.caught ? 'ok' : 'bad'}">${c.caught ? '抓到' : '抓不到'}</span> ${esc(c.anchor.replace(/^抓(到|不到)：?/, ''))}</td></tr>`).join('')}</table>` : ''}</div>`;
     return head('稽核紀錄', '誰在什麼時候做了什麼。只能新增；每一筆都帶著上一筆的指紋，中間被改、被刪都驗得出來', `<button class="b l" data-fp="${ONK}" data-onclick="A.auditVerify()">驗證完整性</button><button class="b g" data-k="${esc(qs)}" data-fp="${ONK}" data-onclick="A.auditExport(this.dataset.k)">匯出 CSV</button>`)
-      + (v ? `<div class="note ${v.ok ? 'b' : 'r'}" id="audv">${v.ok ? `✓ ${v.at} 驗證：${v.count} 筆紀錄的指紋鏈完整，沒有被修改、刪除或插入。` : `✗ ${v.at} 驗證：第 ${v.broken_at} 筆開始對不起來——${esc(v.reason)}。`}最後一筆指紋 <code title="${esc(v.head)}">${esc((v.head || '').slice(0, 16))}…</code>${v.signed ? '（已用伺服器金鑰簽章）' : '（未設定簽章金鑰）'}</div>` : '')
+      + (an.signed ? '' : '<div class="note">⚠ 稽核簽章金鑰（FP_AUDIT_KEY）未設定：拿到資料庫的人可以改完一筆後把指紋整條重算。示範環境可以這樣跑；正式環境上線檢查會擋下，不設就不啟動。</div>')
+      + (v ? `<div class="note ${v.ok ? 'b' : 'r'}" id="audv">${v.chain_ok ? `${v.ok ? '✓' : '✗'} ${v.at} 驗證：${v.count} 筆紀錄的指紋鏈完整${akTxt}。` : `✗ ${v.at} 驗證：第 ${v.broken_at} 筆開始對不起來——${esc(v.reason)}${akTxt}。`}最後一筆指紋 <code title="${esc(v.head)}">${esc((v.head || '').slice(0, 16))}…</code>${v.signed ? '（已用伺服器金鑰簽章）' : '（未設定簽章金鑰）'}</div>` : '')
+      + ancCard
       + `<div class="card dt"><div class="kv2"><input type="text" placeholder="人員" value="${esc(q.who || '')}" data-fp="${ONK}" data-onchange="A.auditQ('who',this.value)" style="width:120px">
         <select class="f" data-fp="${ONK}" data-onchange="A.auditQ('action',this.value)" style="width:170px"><option value="">全部動作</option>${r.actions.map(a => `<option${q.action === a ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select>
         <input type="text" placeholder="對象或內容" value="${esc(q.q || '')}" data-fp="${ONK}" data-onchange="A.auditQ('q',this.value)" style="width:170px">
-        <input type="date" value="${esc(q.since || '')}" data-fp="${ONK}" data-onchange="A.auditQ('since',this.value)" title="起日"><input type="date" value="${esc(q.until || '')}" data-fp="${ONK}" data-onchange="A.auditQ('until',this.value)" title="迄日">
+        <input type="date" value="${esc(q.since || '')}" data-fp="${ONK}" data-onchange="A.auditQ('since',this.value)" title="起日" style="width:150px"><input type="date" value="${esc(q.until || '')}" data-fp="${ONK}" data-onchange="A.auditQ('until',this.value)" title="迄日" style="width:150px">
         <span class="mut sm">顯示 ${items.length} 筆／共 ${r.total} 筆${items.length >= 300 ? '（畫面最多 300 筆，完整內容請匯出）' : ''}</span></div></div>`
       + `<div class="card"><table><tr><th>編號</th><th>時間</th><th>人員</th><th>角色</th><th>動作</th><th>對象</th><th>內容</th></tr>${items.map(a => `<tr><td class="mut">${a.id}</td><td class="mut" style="white-space:nowrap">${a.at.slice(5, 19)}</td><td><b>${esc(a.who)}</b></td><td>${esc(a.role)}</td><td>${esc(a.action)}</td><td>${esc(a.target)}</td><td class="mut sm">${esc(a.detail)}</td></tr>`).join('') || '<tr><td colspan="7" class="mut">沒有符合的紀錄</td></tr>'}</table></div>`;
   },
@@ -2030,6 +2045,7 @@ const A = {
   async pkgDecide(id, act) { await guard(async () => { if (act === 'revert' && !confirm('整包還原：這張搬遷單更新過的設定改回原樣、新增的拿掉（之後又被改過的不動）。確定嗎？')) return;
     const m = await api('POST', `/api/package/${id}/${act}`, {}); Object.keys(D).forEach(k => delete D[k]); S.boot = await api('GET', '/api/bootstrap');
     toast(act === 'approve' ? `✓ 搬遷單 #${id} 已套用` : act === 'reject' ? '已退回' : `已還原 ${m.reverted} 份${m.skipped.length ? '；' + m.skipped.length + ' 份之後又被改過，沒有動' : ''}`, act === 'approve' ? '' : 'w'); await renderBack(); }); },
+  async auditDrill() { await guard(async () => { S.tab.audD = await api('GET', '/api/audit/drill'); await renderBack(); const t = $('auddrill'); if (t) t.scrollIntoView({block: 'center', behavior: 'smooth'}); }); },
   async auditVerify() { await guard(async () => { S.tab.audV = await api('GET', '/api/audit/verify'); S.tab.audV.at = new Date().toLocaleTimeString('zh-TW', {hour12: false}); toast(S.tab.audV.ok ? '✓ 稽核紀錄完整，沒有被改動' : '✗ 稽核紀錄不完整', S.tab.audV.ok ? '' : 'r'); await renderBack(); }); },
   cust(id) { id = String(id || '').trim().toUpperCase(); if (!id) return; if (S.call) A.call(false);  // 換客戶就掛斷（不把上一位的通話留給下一位） if (/^S?\d{1,7}$/.test(id)) id = 'S' + id.replace('S', '').padStart(7, '0');  // 「42」「S42」都當成 S0000042
     const old = S.cust; S.cust = id; S.sid = null; S.msgs = []; S.trace = null;

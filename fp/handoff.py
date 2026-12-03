@@ -31,6 +31,9 @@ ENV = [
     ("FP_CUSTOMER_TOKEN_ISS", "客戶權杖的簽發者（iss），設了就核對", "建議", False),
     ("FP_CUSTOMER_TOKEN_SECRET", "過渡期的 HS256 共用金鑰（設了平台就能代簽，正式不建議）", "不要設", True),
     ("FP_AUDIT_KEY", "稽核紀錄雜湊鏈的簽章金鑰", "必要", True),
+    ("FP_AUDIT_ANCHOR", "稽核鏈尾（序號＋指紋）送到哪裡：log（標準輸出→日誌平台）、https://SIEM 網址、file:/WORM 路徑，逗號分隔可多個", "建議", False),
+    ("FP_AUDIT_ANCHOR_TOKEN", "送錨點到 SIEM 網址時帶的 Bearer 金鑰", "選用", True),
+    ("FP_AUDIT_ANCHOR_EVERY", "稽核背景檢查與心跳間隔秒數（預設 300）", "選用", False),
     ("FP_LLM_BASE_URL", "模型端點（OpenAI 相容，例如行內 AI 閘道）", "選用", False),
     ("FP_LLM_MODEL", "模型名稱", "選用", False),
     ("FP_LLM_API_KEY", "模型端點的金鑰", "選用", True),
@@ -86,7 +89,8 @@ TABLES = {
     "docs": ("設定庫：Agent、情境、工具、知識、商品、規則、護欄、帳號資料（員工姓名、單位，不含密碼）", "員工資料", "行內資料庫；只增版本、不刪"),
     "versions": ("每份設定的歷史版本（含帳號資料的歷史）", "員工資料", "永久保存（可回到任一版）"),
     "changes": ("變更單：誰改了什麼、誰核准（員工姓名）", "員工資料", "永久保存"),
-    "audit": ("稽核紀錄（雜湊鏈，只增不改）", "可能", "依行內稽核保存年限；定期把最新雜湊寫到外部當錨點"),
+    "audit": ("稽核紀錄（雜湊鏈，只增不改）", "可能", "依行內稽核保存年限；鏈尾錨點由平台自動送到外部（FP_AUDIT_ANCHOR）"),
+    "audit_anchors": ("稽核鏈尾的錨點（序號、筆數、指紋、時間；不含稽核內容）", "無", "與稽核紀錄同年限；外部那份才是比對依據"),
     "conversations": ("對話紀錄：客戶代號、問題、回覆（卡號等已遮蔽）", "含個資", "加密保存；依個資保存期限刪除或去識別化"),
     "traces": ("每則對話的執行軌跡（用了哪些工具、規則）", "含個資", "送監控平台；平台內保存期限同對話"),
     "sessions": ("多輪對話的狀態（追問、上一題）", "含個資", "短期（數小時）即可清除"),
@@ -183,6 +187,7 @@ MANUAL = [
     ("資料", "正式資料庫的備份、還原演練與保存年限（對話、同意紀錄、稽核）", "資訊處"),
     ("資料", "對話與軌跡的保存期限與到期刪除（見 05_資料與個資盤點）", "法遵"),
     ("監控", "存取紀錄（FP_ACCESS_LOG=json）與執行軌跡（OTLP）接進行內日誌與監控平台", "資訊處"),
+    ("稽核", "日誌平台保留 type=finpulse.audit_anchor 的紀錄（平台改不到）；稽核單位定期匯出，用 tools/audit_anchor_check.py 對資料庫比對", "稽核"),
     ("監控", "Prometheus 抓 /metrics、載入 03_部署範本/prometheus-alerts.yml，Alertmanager 依嚴重度通知值班（critical 叫醒人、warning 上班時間處理）", "資訊處"),
     ("資安", "弱點掃描與滲透測試（含 /v1 與 /embed）", "資安"),
     ("資安", "紅隊測試全過（管理平台「評測題庫」頁可再跑一次；改護欄、加工具後都要重跑）", "數據團隊"),
@@ -266,6 +271,7 @@ data:
   FP_CORE_URL: "https://<行內核心系統閘道>"
   FP_CUSTOMER_TOKEN_JWKS: "https://<行內 IdP>/.well-known/jwks.json"
   OTEL_EXPORTER_OTLP_ENDPOINT: "https://<行內 OpenTelemetry Collector>"
+  FP_AUDIT_ANCHOR: "log"               # 稽核鏈尾每 5 分鐘＋有新紀錄 15 秒內印到標準輸出，日誌平台收走後平台改不到；可再加 SIEM 的 https 網址
 ---
 apiVersion: v1
 kind: Secret

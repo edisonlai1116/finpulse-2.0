@@ -13,7 +13,7 @@ import os
 import threading
 import time
 
-from . import connectors, ratelimit, rollup
+from . import anchor, connectors, ratelimit, rollup
 
 START = time.time()
 _lock = threading.Lock()
@@ -99,6 +99,11 @@ def alerts(cfg):
          "expr": "max(finpulse_core_breaker_open) > 0", "check": lambda m: m["breaker_open"] > 0},
         {"name": "FinPulseSecurityAlert", "severity": "critical", "for": "0m", "what": "平台發出資安告警（例如短時間查看多位客戶，可能是批次擷取），請資安立即看稽核紀錄",
          "expr": "max(increase(finpulse_security_alerts_total[10m])) > 0", "check": lambda m: m["sec_recent"] > 0},
+        {"name": "FinPulseAuditTampered", "severity": "critical", "for": "0m", "what": "稽核紀錄驗證失敗：鏈尾被刪、內容被改或整條重算（拿外部錨點比對發現），請資安與稽核立即處理",
+         "expr": "min(finpulse_audit_chain_ok) == 0", "check": lambda m: m["audit_ok"] == 0},
+        {"name": "FinPulseAuditAnchorStale", "severity": "warning", "for": "10m", "what": "稽核錨點超過 2 小時沒有送到外部（日誌平台或 SIEM 收不到，鏈尾被刪就驗不出來）",
+         "expr": "(time() - max(finpulse_audit_anchor_last_sent_seconds)) > 7200 and on() max(finpulse_audit_anchor_external) == 1",
+         "check": lambda m: m["anchor_ext"] == 1 and time.time() - m["anchor_last"] > 7200},
         {"name": "FinPulseSlowReplies", "severity": "warning", "for": "10m", "what": f"回覆時間 P95 超過 {p95:g} 秒（驗收門檻；10 分鐘內至少 20 則才判斷）",
          "expr": f"histogram_quantile(0.95, max by (le) (rate(finpulse_reply_duration_seconds_bucket[10m]))) > {p95:g} and on() max(increase(finpulse_conversations_total[10m])) > 20",
          "check": lambda m: m["recent_n"] >= 20 and m["recent_p95_s"] > p95},
@@ -124,12 +129,14 @@ def _now(store, ready):
     br = connectors.BREAKER.view()
     top = r.get("top", 0)
     rec = store.q("SELECT ok, handoff, latency_ms FROM conversations WHERE id > ? ORDER BY id", (max(0, top - RECENT),))  # 主鍵範圍，不掃整張表
+    an = anchor.status(store)
     lat = sorted(x["latency_ms"] or 0 for x in rec)
     return {"recent_n": len(rec), "recent_ok": sum(x["ok"] for x in rec), "recent_ho": sum(x["handoff"] for x in rec),
             "recent_p95_s": (lat[max(0, int(len(lat) * 0.95) - 1)] / 1000) if lat else 0,
             "r": r, "http": http, "rl": rl, "sec": sec, "sec_recent": sec_recent, "breaker": br, "ready": 1 if ready else 0,
             "n": rollup.get(r, "c.n"), "ok": rollup.get(r, "c.ok"), "ho": rollup.get(r, "c.ho"), "p95_s": rollup.quantile(r, 0.95) / 1000,
-            "http_total": sum(http.values()), "http_5xx": sum(v for (a, c), v in http.items() if c == "5xx"), "breaker_open": len(br)}
+            "http_total": sum(http.values()), "http_5xx": sum(v for (a, c), v in http.items() if c == "5xx"), "breaker_open": len(br),
+            "audit_ok": 1 if an["chain_ok"] else 0, "anchor_ext": 1 if an["external"] else 0, "anchor_last": an["last_ext_ok"], "anchor_err": an["errors"]}
 
 
 def render(store, ready=True, version=""):
@@ -151,6 +158,11 @@ def render(store, ready=True, version=""):
            [({"kind": x["kind"]}, x["limited"]) for x in m["rl"]["items"]])
     metric("finpulse_core_breaker_open", "gauge", "1 if the circuit breaker to a core banking system is open on this instance",
            [({"system": s}, 1) for s in sorted(m["breaker"])] or [({"system": "none"}, 0)])
+    metric("finpulse_audit_chain_ok", "gauge", "1 if the audit hash chain and its anchors verified on the last background check", [({}, m["audit_ok"])])
+    metric("finpulse_audit_anchor_external", "gauge", "1 if audit anchors are sent outside the platform (FP_AUDIT_ANCHOR)", [({}, m["anchor_ext"])])
+    metric("finpulse_audit_anchor_last_sent_seconds", "gauge", "Last time an audit anchor reached an external sink from this instance (unix seconds, 0 = never)",
+           [({}, round(m["anchor_last"], 3))])
+    metric("finpulse_audit_anchor_errors_total", "counter", "Audit anchors that failed to reach an external sink on this instance", [({}, m["anchor_err"])])
     metric("finpulse_ready", "gauge", "1 if this instance is ready to serve (same as /readyz)", [({}, m["ready"])])
     metric("finpulse_process_start_time_seconds", "gauge", "Start time of this instance (unix seconds)", [({}, round(START, 3))])
     return "\n".join(out) + "\n"
@@ -166,7 +178,8 @@ def view(store, cfg, ready=True):
             ("回覆時間 P95", f"約 {m['p95_s'] * 1000:,.0f} 毫秒" if n else "—", "finpulse_reply_duration_seconds（分桶估算）"),
             ("這台的請求數", f"{m['http_total']:,}（5xx {m['http_5xx']:,}）", "finpulse_http_requests_total"),
             ("行內系統斷路", "、".join(sorted(m["breaker"])) or "沒有", "finpulse_core_breaker_open"),
-            ("資安告警（累計）", f"{m['sec']:,} 次", "finpulse_security_alerts_total")]
+            ("資安告警（累計）", f"{m['sec']:,} 次", "finpulse_security_alerts_total"),
+            ("稽核紀錄完整", "是" if m["audit_ok"] else "否（看稽核紀錄頁）", "finpulse_audit_chain_ok")]
     return {"configured": bool(token()), "path": "/metrics",
             "key": [{"what": w, "now": v, "metric": k} for w, v, k in keys],
             "alerts": [{"name": a["name"], "severity": a["severity"], "for": a["for"], "what": a["what"], "expr": a["expr"], "firing": _try(a["check"], m)}

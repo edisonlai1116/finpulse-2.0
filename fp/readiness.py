@@ -13,7 +13,7 @@ import os
 import re
 import urllib.parse
 
-from . import accounts, backup, connectors, identity, llm, ratelimit
+from . import accounts, anchor, backup, connectors, identity, llm, ratelimit
 
 MUST, SHOULD = "必要", "建議"
 
@@ -116,6 +116,11 @@ def checks(store, cfg, boot=None, env=None):
     add(_item("金鑰與稽核", "audit_key", "稽核紀錄用金鑰簽章", MUST, ak_ok,
               "已設定" if ak_ok else "是範本的佔位字" if placeholder(ak) else f"太短（{len(ak)} 字，至少 32）" if ak else "沒有金鑰（只拿到資料庫的人就能重算整條鏈）",
               "雜湊鏈用金鑰簽（至少 32 字的隨機值），改一筆就驗得出來", "設 FP_AUDIT_KEY（放金鑰管理系統，由環境變數注入）"))
+    sk, sk_bad = anchor.sinks(env)
+    add(_item("金鑰與稽核", "audit_anchor", "稽核鏈尾定期送到平台以外（外部錨點）", SHOULD, bool(sk) and not sk_bad,
+              ("看不懂的設定：" + "、".join(sk_bad)) if sk_bad else ("送到 " + "、".join(anchor.describe(env))) if sk else "只存在同一個資料庫（最後幾筆被刪、整條重算抓不到）",
+              f"每 {anchor.every(env) // 60} 分鐘與有新紀錄後 {anchor.MIN_GAP} 秒內，把鏈尾序號＋指紋送到日誌平台或 SIEM；刪尾、重算都比對得出來",
+              "設 FP_AUDIT_ANCHOR=log（送進行內日誌平台；可再加 SIEM 的 https 網址或 file:/WORM 路徑）"))
     pub = llm.CONN.public()
     remember = bool(pub["cloud"].get("remember"))
     add(_item("金鑰與稽核", "llm_key_file", "模型金鑰不寫在本機檔案", MUST, not remember, "畫面上勾了「記在這台電腦」，金鑰寫在本機檔案" if remember else "只在記憶體或環境變數",
