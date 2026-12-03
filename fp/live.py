@@ -62,12 +62,12 @@ def _row(c, cfg, tr):
         note = "沒聽過的說法：" + "、".join(t["unknown"][:2]) if t.get("unknown") else "知識庫找不到可引用的內容"
     elif out in ("攔下", "轉真人", "導流", "加註") and guards:
         note = guards[0].split(" → ")[-1] if out != "攔下" else guards[0]
-    elif reco.get("excluded"):
-        x = reco["excluded"][0]
-        note = f"不推「{x['offer']}」：{x['reason']}"
     elif t.get("agent_handoff"):  # 多 Agent 交接：同一段對話換了 Agent 接手
         h = t["agent_handoff"]
         note = f"由{h['from']}交接" + ("・沿用" + "、".join(f"{k} {v}" for k, v in h["carried"].items()) if h.get("carried") else "")
+    elif reco.get("excluded"):
+        x = reco["excluded"][0]
+        note = f"不推「{x['offer']}」：{x['reason']}"
     elif reco.get("picked"):
         note = f"推薦「{reco['picked']['offer']}」"
     return {"id": c["id"], "at": c["at"][11:19], "text": _short(c["text"], 40), "channel": cfg["channels"].get(c["channel"], {}).get("name", c["channel"]),

@@ -271,7 +271,7 @@ def audit_export(req):
     w = csv.writer(buf)
     w.writerow(["編號", "時間", "人員", "角色", "動作", "對象", "內容", "指紋"])
     for r in rows:
-        w.writerow([r["id"], r["at"]] + [("'" + v if str(v)[:1] in "=+-@" else v) for v in (r["who"], r["role"], r["action"], r["target"], r["detail"])] + [r["hash"]])
+        w.writerow([r["id"], r["at"]] + [_cell(v) for v in (r["who"], r["role"], r["action"], r["target"], r["detail"])] + [r["hash"]])
     w.writerow([])
     w.writerow(["匯出時間", now(), "匯出人", req.user["name"], "筆數", len(rows), "鏈完整", "是" if ver["ok"] else f"否（第 {ver['broken_at']} 筆）"])
     w.writerow(["最後一筆指紋", ver["head"], "金鑰簽章", "是" if ver["signed"] else "否"])
@@ -1134,6 +1134,12 @@ def conversations(req):
     return {"items": rows}
 
 
+def _cell(v):
+    """CSV 儲存格：開頭是 = + - @ Tab CR 的前面加 '，Excel 開啟時不會當成公式執行（獨立審查）。"""
+    v = "" if v is None else str(v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
 @route("GET", "/api/conversations/real.csv")
 def conversations_csv(req):
     """同仁實際問過的問題（不含模擬與示範腳本）：問題、回答、有沒有答到、👍👎、轉真人，給 PM 拿去迭代。"""
@@ -1165,7 +1171,7 @@ def conversations_csv(req):
             ans = " ".join(b.get("text", "") for b in json.loads(r["reply"] or "{}").get("blocks", []))
         except (ValueError, AttributeError):
             ans = ""
-        w.writerow([r["id"], r["at"], r["channel"], r["customer_id"], r["text"], ans.replace("**", ""), r["skills"], "是" if r["ok"] else "否",
+        w.writerow([r["id"], r["at"], r["channel"], r["customer_id"], _cell(r["text"]), _cell(ans.replace("**", "")), r["skills"], "是" if r["ok"] else "否",
                     "是" if r["handoff"] else "", r["risk"], {"up": "👍", "down": "👎"}.get(fb.get(r["id"]), ""), r["review_status"]])
     STORE.audit(req.user, "下載同仁測試紀錄", "對話與追蹤", f"{n} 則")
     return Raw(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"finpulse_test_records_{now()[:10]}.csv")
@@ -2766,6 +2772,10 @@ def make_store(path, reset=False):
     migrate.attach(STORE)
     VAULT = None if path == ":memory:" else os.environ.get("FP_VAULT", seed.VAULT)
     llm.CONN = llm.Connection(None if path == ":memory:" else os.path.join(os.path.dirname(path), "llm_connection.json"))
+    if not reset and STORE.is_empty() and prod_env() and (STORE.q("SELECT 1 FROM audit LIMIT 1") or STORE.q("SELECT 1 FROM conversations LIMIT 1")):
+        # 設定表空了、卻還有稽核或對話：不能自動重置（會清掉稽核紀錄，還會留下看似合法的「重置」錨點）——正式環境直接拒絕啟動（獨立審查）
+        print("設定表是空的，但資料庫裡還有稽核紀錄或對話：正式環境不自動重置。請從備份還原設定，或由資料庫管理員確認後處理。", flush=True)
+        sys.exit(2)
     if reset or STORE.is_empty():
         STORE.reset(seed.CONFIG)
     else:

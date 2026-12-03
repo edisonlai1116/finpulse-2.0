@@ -663,8 +663,11 @@ def market_digest(ctx, topic=None):
 
 @tool("fx_quote")
 def fx_quote(ctx):
-    code = {"JP": "JPY", "KR": "KRW"}.get(ctx.region, "USD")
+    code = {"JP": "JPY", "KR": "KRW", "EU": "EUR", "US": "USD"}.get(ctx.region, "USD")  # 沒講地區（或只說「國外」）才預設美元
     q = ctx.cfg["settings"]["business"]["fx"].get(code)
+    if not q:  # 沒有這個幣別的牌告：照實說，不要默默換成美元（獨立審查）
+        ctx.access("匯率系統（模擬）", f"{code} 牌告", "查無資料")
+        return {"code": code, "rate": "依官網公告", "trend": "目前查不到這個幣別的牌告"}
     ctx.access("匯率系統（模擬）", f"{code} 牌告", f"{q['rate']}（{q['trend']}）")
     return dict(q, code=code)
 

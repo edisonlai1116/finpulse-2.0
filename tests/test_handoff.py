@@ -60,6 +60,17 @@ class HandoffTest(unittest.TestCase):
         self.assertIn("KRW", self.text(r))  # 客戶這句自己講的優先
         self.assertEqual(r["reply"]["agent_handoff"]["carried"], {})
 
+    def test_currency_follows_region(self):
+        sess = {}
+        self.ask(sess, "下個月去歐洲刷哪張卡好？")
+        r = self.ask(sess, "那匯率現在多少？")
+        self.assertIn("EUR", self.text(r))  # 帶過去歐洲就要報歐元，不能默默換成美元（獨立審查）
+        cfg = copy.deepcopy(self.cfg)
+        cfg["settings"]["business"]["fx"].pop("KRW")
+        r = runtime.turn(self.s, "C001", "韓元匯率多少", channel="staff", cfg=cfg, session={}, log=False)
+        self.assertIn("依官網公告", " ".join(b["text"] for b in r["reply"]["blocks"]))
+        self.assertNotIn("USD", " ".join(b["text"] for b in r["reply"]["blocks"]))
+
     def test_no_carry_without_setting(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["skills"]["fx_rate"].pop("carry", None)

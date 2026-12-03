@@ -119,6 +119,61 @@ class AnchorTest(unittest.TestCase):
         self.assertTrue(r["chain"]["ok"])
         self.assertIn("鏈尾被刪", r["problems"][0]["what"])
 
+    def test_unsigned_or_forged_reset_not_trusted(self):
+        with mock.patch.dict(os.environ, _env(FP_AUDIT_KEY=KEY), clear=True):
+            s = Store(":memory:")
+            for i in range(4):
+                s.audit("u", "act", str(i))
+            a = anchor.emit(s, "periodic")
+            cur = anchor.tail(s)
+            get = lambda q: dict(s.q("SELECT id, hash FROM audit WHERE id=?", (q,))[0]) if s.q("SELECT 1 FROM audit WHERE id=?", (q,)) else None  # noqa: E731
+            old = dict(a, genesis="舊鏈", seq=3)
+            old["sig"] = anchor.sign(old, KEY)
+            p, _, _ = anchor.check_anchors(get, cur, [old])
+            self.assertIn("換掉", p[0]["what"])
+            forged = {"type": anchor.TYPE, "v": 1, "at": "x", "seq": 999999, "count": 1, "head": "", "genesis": "舊鏈", "event": "reset"}  # 沒簽章的「重置」
+            p, _, explained = anchor.check_anchors(get, cur, [old, forged])
+            self.assertEqual(explained, 0)
+            self.assertTrue(any("換掉" in x["what"] for x in p))
+            self.assertTrue(any("沒有簽章" in x["what"] for x in p))
+            forged["sig"] = anchor.sign(forged, KEY)  # 有正確簽章的重置才能解釋
+            p, _, explained = anchor.check_anchors(get, cur, [old, forged])
+            self.assertEqual(p, [])
+            self.assertGreaterEqual(explained, 1)
+
+    def test_two_connections_do_not_fork_chain(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "t.db")
+        a, b = Store(path), Store(path)
+        a.db.execute("PRAGMA busy_timeout=5000")
+        b.db.execute("PRAGMA busy_timeout=5000")
+
+        def w(s, tag):
+            for i in range(150):
+                s.audit("u", tag, str(i))
+        ts = [threading.Thread(target=w, args=(x, t)) for x, t in ((a, "A"), (b, "B"))]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertTrue(a.audit_verify()["ok"])  # 多台共用資料庫：先拿寫入鎖再讀上一筆，鏈不分叉
+        a.close()
+        b.close()
+
+    def test_prod_refuses_auto_reset_of_used_db(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "p.db")
+        s = server.make_store(path, reset=True)
+        s.audit("u", "核准變更", "#1")
+        s.x("DELETE FROM docs")
+        s.close()
+        with mock.patch.dict(os.environ, {"FP_ENV": "prod"}):
+            with self.assertRaises(SystemExit):
+                server.make_store(path)
+        s = Store(path)
+        self.assertTrue(s.q("SELECT 1 FROM audit WHERE action='核准變更'"))  # 稽核沒被清掉
+        s.close()
+
     def test_parse_line_with_log_prefix(self):
         a = anchor.parse_line('2026-12-04T10:00:00Z stdout F {"type": "finpulse.audit_anchor", "seq": 3}')
         self.assertEqual(a["seq"], 3)
@@ -145,6 +200,10 @@ class AnchorTest(unittest.TestCase):
         self.assertTrue(by["改一筆後整條重算"]["caught"])
         self.assertFalse(by["刪最後兩筆，連資料庫裡的錨點一起改"]["caught"])  # 沒送到外部就照實說抓不到
         with mock.patch.dict(os.environ, _env(FP_AUDIT_ANCHOR="log", FP_AUDIT_KEY=KEY), clear=True):
+            d = anchor.drill(self.s)
+        self.assertFalse(d["cases"][-1]["caught"])  # 只送日誌平台：平台讀不回來，第五種要靠離線比對（照實寫）
+        self.assertIn("離線比對", d["cases"][-1]["anchor"])
+        with mock.patch.dict(os.environ, _env(FP_AUDIT_ANCHOR="file:" + os.path.join(tempfile.mkdtemp(), "a.jsonl"), FP_AUDIT_KEY=KEY), clear=True):
             d = anchor.drill(self.s)
         self.assertTrue(all(c["caught"] for c in d["cases"]))
         self.assertTrue({c["name"]: c for c in d["cases"]}["改一筆後整條重算"]["chain_ok"])  # 有金鑰時重算不出來

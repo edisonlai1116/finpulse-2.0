@@ -92,6 +92,11 @@ def external(env=None):
     return bool(sinks(env)[0])
 
 
+def readable(env=None):
+    """平台自己讀得回來的外部錨點（file）。log／SIEM 送出去就讀不回來，要靠稽核單位匯出後離線比對。"""
+    return any(k == "file" for k, _ in sinks(env)[0])
+
+
 # ---------------------------------------------------------------- 錨點本身
 
 def _canon(a):
@@ -240,7 +245,8 @@ def check_anchors(get_row, cur, anchors, count_upto=None, key=None):
     回傳 (problems, checked, explained)。problems 每筆 {at, seq, what}。"""
     key = _key() if key is None else key
     problems, checked, explained = [], 0, 0
-    resets = [a for a in anchors if a.get("event") == "reset"]
+    valid = lambda a: not key or (a.get("sig") and a.get("sig") == sign(a, key))  # noqa: E731  有金鑰時，沒簽章或簽章錯的錨點不採信
+    resets = [a for a in anchors if a.get("event") == "reset" and valid(a)]  # 只有簽章正確的「重置」錨點能拿來解釋
     latest = {}
     for a in anchors:
         latest[a.get("genesis")] = a
@@ -251,8 +257,8 @@ def check_anchors(get_row, cur, anchors, count_upto=None, key=None):
         except (TypeError, ValueError):
             problems.append({"at": a.get("at", ""), "seq": 0, "what": "錨點格式不對"})
             continue
-        if key and a.get("sig") and a.get("sig") != sign(a, key):
-            problems.append({"at": a.get("at", ""), "seq": seq, "what": "錨點簽章對不上（錨點被改過，或簽章金鑰換過）"})
+        if not valid(a):
+            problems.append({"at": a.get("at", ""), "seq": seq, "what": "錨點沒有簽章或簽章對不上（錨點被偽造或改過，或簽章金鑰換過）"})
             continue
         if a.get("genesis") != cur["genesis"]:
             if any(r.get("genesis") == a.get("genesis") and int(r.get("seq") or 0) >= seq for r in resets):
@@ -315,18 +321,31 @@ def _verify_rows(rows, prev, digest):
 
 # ---------------------------------------------------------------- 背景檢查
 
+def verify_chunked(store, batch=5000):
+    """從頭驗整條鏈，每次讀 batch 筆、讀完放開資料庫鎖（50 萬筆時不會讓發問排隊兩秒）。回傳 (壞掉的(序號,原因) 或 None, (最後序號, 指紋))。"""
+    seq, prev = 0, ""
+    while True:
+        with store.lock:
+            rows = [dict(r) for r in store.db.execute("SELECT * FROM audit WHERE id > ? ORDER BY id LIMIT ?", (seq, batch)).fetchall()]
+        if not rows:
+            return None, (seq, prev)
+        bad = _verify_rows(rows, prev, store._digest)
+        if bad:
+            return bad, (seq, prev)
+        seq, prev = rows[-1]["id"], rows[-1]["hash"]
+
+
 def tick(store, full=False, env=None):
     """背景檢查一次：送錨點（有變才送）、驗新增的部分、拿錨點對鏈尾。發現問題寫一筆資安告警（同一個問題一小時一次）。"""
     st = _state(store)
     st["ticks"] += 1
     problems = []
     if full or st["verified"] is None or st["ticks"] % FULL_EVERY == 0:
-        v = store.audit_verify()
-        if not v["ok"]:
-            problems.append({"at": _now(), "seq": v["broken_at"], "what": f"第 {v['broken_at']} 筆：{v['reason']}"})
+        bad, last = verify_chunked(store)
+        if bad:
+            problems.append({"at": _now(), "seq": bad[0], "what": f"第 {bad[0]} 筆：{bad[1]}"})
         else:
-            t = tail(store)
-            st["verified"] = (t["seq"], t["head"])
+            st["verified"] = last
     else:
         seq, head = st["verified"]
         with store.lock:
@@ -360,8 +379,8 @@ def start(store):
 
     def loop():
         try:
-            tick(store, full=True)
-            emit(store, "start", force=True)
+            if not tick(store, full=True):
+                emit(store, "start", force=True)
         except Exception as e:  # noqa: BLE001
             print(f"稽核錨點：啟動檢查失敗 {type(e).__name__}", flush=True)
         nxt = time.time() + gap
@@ -374,7 +393,7 @@ def start(store):
                 if time.time() >= nxt:
                     tick(store)
                     nxt = time.time() + gap
-                else:
+                elif _state(store)["chain_ok"]:  # 發現竄改後不再送新的錨點（不替竄改後的鏈背書），直到有人處理、重新檢查通過
                     emit(store, "periodic")
             except Exception as e:  # noqa: BLE001  背景檢查出錯不能讓執行緒死掉
                 print(f"稽核錨點：檢查失敗 {type(e).__name__}", flush=True)
@@ -390,7 +409,7 @@ def status(store, env=None):
     _, bad = sinks(env)
     return {"sinks": describe(env), "bad": bad, "external": external(env), "signed": bool(_key()), "every": every(env), "min_gap": MIN_GAP,
             "last": last[0] if last else None, "anchors": n, "sent": st["sent"], "errors": st["errors"],
-            "last_ext_ok": st["last_ext_ok"], "chain_ok": st["chain_ok"], "problems": st["problems"], "checked_at": st["checked_at"]}
+            "last_ext_ok": st["last_ext_ok"], "readable": readable(env), "chain_ok": st["chain_ok"], "problems": st["problems"], "checked_at": st["checked_at"]}
 
 
 # ---------------------------------------------------------------- 竄改演練（在副本上做，不動正式紀錄）
@@ -442,6 +461,9 @@ def drill(store, n=2000):
         if ext_needed and not external():
             anc = "抓不到：錨點只存在同一個資料庫，會被一起改掉（要設 FP_AUDIT_ANCHOR 送到外部）"
             caught = bool(bad)
+        elif ext_needed and not readable():
+            anc = "平台背景檢查抓不到（送到日誌平台／SIEM 的錨點平台讀不回來）；稽核單位匯出錨點、用 tools/audit_anchor_check.py 離線比對才抓得到"
+            caught = bool(bad)
         else:
             anc = "抓到（" + probs[0]["what"] + "）" if probs else ("抓到（雜湊鏈已抓到）" if bad else "抓不到")
             caught = bool(bad or probs)
@@ -461,6 +483,6 @@ def drill(store, n=2000):
     case("改一筆後整條重算", f"改第 {rs[mid]['id']} 筆，再用一般雜湊把後面的指紋全部重算" + ("（沒有金鑰）" if key else "（目前沒設金鑰，重算得出來）"), rs)
     rs = append_new(copy.deepcopy(rows)[:-2])
     case("刪最後兩筆，連資料庫裡的錨點一起改", "有資料庫權限的人把 audit_anchors 也改成刪除後的樣子", rs, ext_needed=True)
-    return {"rows": len(rows), "signed": bool(key), "external": external(), "sinks": describe(), "cases": cases, "every": every(),
+    return {"rows": len(rows), "signed": bool(key), "external": external(), "readable": readable(), "sinks": describe(), "cases": cases, "every": every(),
             "note": f"在記憶體副本上做（最近 {len(rows)} 筆），不動正式紀錄。錨點在有新紀錄後 {MIN_GAP} 秒內送出；"
                     "寫入後還沒送出錨點就被刪的，要靠行內日誌平台的存取紀錄對照。"}

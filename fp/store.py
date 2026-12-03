@@ -195,12 +195,19 @@ class Store:
         who = user.get("name", "system") if isinstance(user, dict) else str(user)
         role = user.get("role_name", "") if isinstance(user, dict) else ""
         with self.lock:
-            last = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
-            prev = (last["hash"] if last else "") or ""
-            row = {"at": now(), "who": who, "role": role, "action": action, "target": target, "detail": detail}
-            self.db.execute("INSERT INTO audit(at,who,role,action,target,detail,prev,hash) VALUES(?,?,?,?,?,?,?,?)",
-                            (row["at"], who, role, action, target, detail, prev, self._digest(prev, row)))
-            self.db.commit()
+            if self.db.in_transaction:
+                self.db.commit()
+            self.db.execute("BEGIN IMMEDIATE")  # 先拿資料庫的寫入鎖再讀上一筆：多台共用資料庫時鏈不會分叉（獨立審查）
+            try:
+                last = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+                prev = (last["hash"] if last else "") or ""
+                row = {"at": now(), "who": who, "role": role, "action": action, "target": target, "detail": detail}
+                self.db.execute("INSERT INTO audit(at,who,role,action,target,detail,prev,hash) VALUES(?,?,?,?,?,?,?,?)",
+                                (row["at"], who, role, action, target, detail, prev, self._digest(prev, row)))
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
         if self.on_audit:
             self.on_audit()
 
