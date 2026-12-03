@@ -1145,18 +1145,29 @@ def conversations_csv(req):
             fb[e["conv_id"]] = json.loads(e["data"] or "{}").get("value", "")
         except ValueError:
             pass
-    rows = STORE.q("SELECT id,at,channel,customer_id,text,reply,skills,ok,handoff,risk,review_status FROM conversations WHERE simulated=0 ORDER BY id")
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["編號", "時間", "通路", "客戶", "問題", "回答", "情境", "答到", "轉真人", "風險", "客戶評價", "審核"])
-    for r in rows:
+
+    def pages(size=2000):  # 一次讀 2,000 則、讀完放開資料庫鎖再讀下一批：對話很多時匯出不會讓客戶發問排隊（審查 V9）
+        last = 0
+        while True:
+            chunk = STORE.q("SELECT id,at,channel,customer_id,text,reply,skills,ok,handoff,risk,review_status FROM conversations "
+                            "WHERE simulated=0 AND id>? ORDER BY id LIMIT ?", (last, size))
+            if not chunk:
+                return
+            yield from chunk
+            last = chunk[-1]["id"]
+    n = 0
+    for r in pages():
+        n += 1
         try:
             ans = " ".join(b.get("text", "") for b in json.loads(r["reply"] or "{}").get("blocks", []))
         except (ValueError, AttributeError):
             ans = ""
         w.writerow([r["id"], r["at"], r["channel"], r["customer_id"], r["text"], ans.replace("**", ""), r["skills"], "是" if r["ok"] else "否",
                     "是" if r["handoff"] else "", r["risk"], {"up": "👍", "down": "👎"}.get(fb.get(r["id"]), ""), r["review_status"]])
-    STORE.audit(req.user, "下載同仁測試紀錄", "對話與追蹤", f"{len(rows)} 則")
+    STORE.audit(req.user, "下載同仁測試紀錄", "對話與追蹤", f"{n} 則")
     return Raw(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"finpulse_test_records_{now()[:10]}.csv")
 
 

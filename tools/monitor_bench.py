@@ -2,8 +2,8 @@
 
 做法：用一份獨立的資料庫檔，先跑幾十則真的對話，再把對話、執行軌跡、事件整批複製到指定則數；
 然後量：
-  1. 總覽指標（/api/metrics 用的 metrics.summary）、即時看板（/api/live 用的 live.board）各花多久；
-  2. 有人一直開著看板（每秒輪詢）時，客戶發問的回覆時間被拖慢多少。
+  1. 總覽指標（/api/metrics 用的 metrics.summary）、即時看板（/api/live 用的 live.board）、成效報告（/api/report 用的 report.build）各花多久；
+  2. 有人一直開著看板（每秒輪詢）時、有人反覆開成效報告時，客戶發問的回覆時間被拖慢多少。
 
   python tools/monitor_bench.py                 # 預設 20 萬則，資料庫放暫存資料夾，跑完刪掉
   python tools/monitor_bench.py --n 300000 --db /tmp/big.db --keep
@@ -38,7 +38,7 @@ def main():
     ap.add_argument("--keep", action="store_true", help="跑完不刪資料庫檔")
     a = ap.parse_args()
     import server
-    from fp import capacity, live, metrics, rollup, runtime
+    from fp import capacity, live, metrics, report, rollup, runtime
     path = a.db or os.path.join(tempfile.mkdtemp(prefix="fp_bench_"), "big.db")
     fresh = not os.path.exists(path)
     store = server.make_store(path, reset=fresh)
@@ -58,6 +58,9 @@ def main():
     ms_poll = timeit(lambda: live.board(store, cfg, since=top, poc=poc))
     print(f"監控計數器從頭補算一次：{ms_first:,} 毫秒（每 {rollup.BATCH:,} 則放開一次資料庫鎖）")
     print(f"總覽指標：{ms_sum:,} 毫秒；即時看板：整頁 {ms_live:,} 毫秒、沒有新對話的輪詢 {ms_poll:,} 毫秒")
+    ms_rep = timeit(lambda: report.build(store, cfg))
+    ms_rep_real = timeit(lambda: report.build(store, cfg, "real"))
+    print(f"成效報告：全部對話 {ms_rep:,} 毫秒、只看實際對話 {ms_rep_real:,} 毫秒（SQL 彙總，不把整張表讀進來）")
 
     qs = ["這期卡費多少？", "下週去東京，刷哪張卡最划算？", "額度還剩多少？", "點數可以換什麼？"]
 
@@ -86,6 +89,20 @@ def main():
     stop.set()
     th.join(30)
     print(f"客戶發問回覆時間：沒人看監控 中位數 {quiet[0]} 毫秒（最慢 {quiet[1]}）；監控每秒輪詢時 中位數 {busy[0]} 毫秒（最慢 {busy[1]}）")
+    stop = threading.Event()
+
+    def reporter():  # 一個人反覆打開成效報告（全部對話）
+        while not stop.is_set():
+            report.build(store, cfg)
+            stop.wait(0.5)
+
+    th = threading.Thread(target=reporter, daemon=True)
+    th.start()
+    time.sleep(0.2)
+    rep_busy = chat_latency()
+    stop.set()
+    th.join(60)
+    print(f"有人反覆開成效報告時，客戶發問 中位數 {rep_busy[0]} 毫秒（最慢 {rep_busy[1]}）")
     store.close()
     if not a.keep and not a.db:
         for suf in ("", "-wal", "-shm"):

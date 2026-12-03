@@ -13,7 +13,7 @@ import random
 import threading
 import time
 
-from . import live, metrics, population, rollup, runtime
+from . import live, metrics, population, report, rollup, runtime
 from .store import Store
 
 QUESTIONS = ["這期卡費多少？", "上個月刷了多少？", "額度還剩多少？可以調高嗎？", "有沒有更適合我的卡？", "下週去東京，刷哪張卡最划算？",
@@ -130,6 +130,9 @@ def monitor(cfg, n=10000, seed=7):
     top = s.q("SELECT MAX(id) m FROM conversations")[0]["m"]
     summ = _ms(lambda: metrics.summary(s))
     poll = _ms(lambda: live.board(s, cfg, since=top, poc=poc))
+    from . import apigw
+    apigw.attach(s)  # 報告也列對外 API 的用量：副本要有那幾張表
+    rep = _ms(lambda: report.build(s, s.snapshot()), 1)
     for _ in range(20):
         runtime.turn(s, rnd.choice(demo), rnd.choice(QUESTIONS), channel="cust", simulated=True)
     t0 = time.perf_counter()
@@ -145,8 +148,9 @@ def monitor(cfg, n=10000, seed=7):
         ("總覽（預先彙總）", f"實測 {total:,} 則・讀計數器＋索引", f"{summ:,} 毫秒"),
         ("即時看板輪詢（沒有新對話）", "只回數字，不讀對話與軌跡", f"{poll:,} 毫秒"),
         ("新進 20 則後再看總覽", "只補算這 20 則", f"{incr:,} 毫秒"),
+        ("成效報告（不是輪詢頁，打開時才算）", f"實測 {total:,} 則・SQL 彙總只讀專用索引、每段查詢之間放開資料庫鎖", f"{rep:,} 毫秒"),
     ]
-    res = {"n": total, "full_ms": full, "summary_ms": summ, "poll_ms": poll, "incr_ms": incr, "proj_ms": round(proj),
+    res = {"n": total, "full_ms": full, "summary_ms": summ, "poll_ms": poll, "incr_ms": incr, "report_ms": rep, "proj_ms": round(proj),
            "steps": [{"what": w, "how": h, "result": r} for w, h, r in steps], "at": time.strftime("%Y-%m-%d %H:%M:%S"),
            "note": f"記憶體副本比檔案資料庫快，推算偏樂觀（IT 用下面的工具在檔案資料庫量更準）。每 {rollup.BATCH:,} 則放開一次資料庫鎖：升級後或還原備份後的第一次補算，也不會讓發問卡住。回覆時間 P95 改用分桶直方圖（與 Prometheus 同算法）。"}
     LAST["monitor"] = res
