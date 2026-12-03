@@ -864,7 +864,10 @@ class ApiGatewayTest(unittest.TestCase):
             fake.headers = {"X-Forwarded-For": "6.6.6.6, 172.70.1.1", "CF-Connecting-IP": "198.51.100.9"}
             self.assertEqual(server.Handler._client(fake), "198.51.100.9")
             server.GATE.hosted = False
-            self.assertEqual(server.Handler._client(fake), "10.9.8.7")  # 本機直接連線：不看任何標頭
+            os.environ.pop("RENDER")
+            self.assertEqual(server.Handler._client(fake), "6.6.6.6")  # 公司電腦版放在行內閘道後面、有設可信任代理層數（2）：照樣認來源（審查 T2）
+            os.environ.pop("FP_TRUSTED_PROXIES")
+            self.assertEqual(server.Handler._client(fake), "10.9.8.7")  # 本機直接連線（沒設代理相關變數）：不看任何標頭
         finally:
             server.GATE.hosted = hosted
             for k, v in env.items():

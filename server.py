@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract
+from fp import connectors, contract, readiness
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -34,6 +34,8 @@ WEB = os.path.join(ROOT, "web")
 STORE = None
 VAULT = None  # 知識庫資料夾（可用 Obsidian 開啟）；測試用的記憶體資料庫不寫檔
 GATE = auth.Gate()
+START_ARGS = {"simulate": 0, "reset": False}  # 啟動參數（正式上線檢查要看：有沒有 --simulate、--reset）
+DRAIN = {"on": False}  # 收到關機訊號後：/readyz 先回 503 讓負載平衡器不再送新請求，進行中的做完再關
 ROUTES = []
 BOOT = os.urandom(3).hex()
 QUIET = ("/api/population", "/api/live", "/api/evals/model-job", "/api/llm/preflight")  # 背景回覆的輪詢（/api/chat/pending/）是發問的延續，算有在操作  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
@@ -608,9 +610,8 @@ def _embed_api(h, method, path):
         return 503, {"error": {"code": "core_unavailable", "message": "行內系統暫時無法回應，請稍後再試"}}, [("Retry-After", "30")]
     except Exception:
         import traceback
-        import uuid
-        ref = uuid.uuid4().hex[:8]
-        sys.stderr.write(f"[錯誤代碼 {ref}] {method} {path}\n")
+        ref = getattr(req, "rid", "") or uuid.uuid4().hex[:16]
+        sys.stderr.write(f"[錯誤代碼 {ref}] {method} {_log_path(path)}\n")
         traceback.print_exc()
         return 500, {"error": {"code": "internal_error", "message": f"伺服器內部錯誤（錯誤代碼 {ref}）"}}, []
 
@@ -1410,7 +1411,8 @@ def arch(req):
                     "key": "已輸入" if conn["cloud"]["has_key"] else "未輸入", "key_file": bool(conn["cloud"]["remember"])},
             "config": {k: len(v) for k, v in cfg.items()},
             "population": population.stats()["total"],
-            "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")}}
+            "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")},
+            "readiness": readiness.report(STORE, cfg, START_ARGS)}
 
 
 @route("GET", "/api/capacity")
@@ -2095,8 +2097,46 @@ def _quiet_once(key, seconds):
 
 
 def prod_env():
-    """部署成正式環境（FP_ENV=prod）：關掉只為示範或開發方便的入口，例如下載整包原始碼。"""
-    return os.environ.get("FP_ENV", "").strip().lower() in ("prod", "production")
+    """部署成正式環境（FP_ENV=prod）：關掉只為示範或開發方便的入口，例如下載整包原始碼；啟動檢查不合格就不啟動。"""
+    return readiness.prod_env()
+
+
+RID_OK = re.compile(r"^[A-Za-z0-9._\-]{8,64}$")
+_ID_SEG = re.compile(r"^(?=.*\d)[A-Za-z0-9_\-.~%]{4,}$")
+
+
+def access_log_mode():
+    v = (os.environ.get("FP_ACCESS_LOG") or "").strip().lower()
+    if v in ("", "0", "off", "false"):
+        return ""
+    return "text" if v == "text" else "json"
+
+
+def _log_path(path):
+    """存取紀錄用的路徑：含數字的編號類路徑段換成 :id（客戶代號、對話編號、代碼不進日誌）。"""
+    return "/".join(":id" if _ID_SEG.match(seg) and seg not in ("v1", "healthz", "readyz") else seg for seg in (path or "/")[:200].split("/"))
+
+
+def _ready():
+    """就緒檢查（/readyz）：資料庫讀得到、設定載入了、不是正在關機。只回狀態，不回版本、模型、路徑。
+    行內系統斷路中算「部分降級」仍然就緒（不需要那個系統的問題照常回答），不讓負載平衡器把整台拿掉。"""
+    out, ok = {}, True
+    try:
+        t0 = time.time()
+        STORE.q("SELECT 1")
+        out["database"] = "ok" if time.time() - t0 < 2 else "slow"
+    except Exception:  # noqa: BLE001
+        out["database"], ok = "error", False
+    try:
+        out["config"] = "ok" if STORE.snapshot().get("agents") else "empty"
+        ok = ok and out["config"] == "ok"
+    except Exception:  # noqa: BLE001
+        out["config"], ok = "error", False
+    br = connectors.BREAKER.view()
+    out["core_systems"] = "degraded" if br else "ok"
+    if DRAIN["on"]:
+        out["shutdown"], ok = "draining", False
+    return ok, out
 
 
 def _sso_denied(val, why):
@@ -2130,7 +2170,11 @@ def _asset(full, text):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FinPulse/0.1"
+    server_version = "FinPulse"
+    sys_version = ""  # 回應標頭 Server 不帶 Python 版本（審查可考慮項）
+
+    def version_string(self):
+        return self.server_version
     # 連線逾時：宣告了內容長度卻不送完、送一半就停的連線，逾時就關掉，不會一直占住處理緒（審查 R7）
     timeout = float(os.environ.get("FP_SOCKET_TIMEOUT", "20") or 20)
     # 整個請求（標頭＋內容）要在這個時間內送完；只看每次讀取的逾時擋不住「每幾秒送一行標頭」的慢速攻擊（獨立審查）
@@ -2192,8 +2236,49 @@ class Handler(BaseHTTPRequestHandler):
             raise BadBody(400, "請求內容不是合法的 JSON")
 
     def log_message(self, fmt, *args):
-        if os.environ.get("FP_ACCESS_LOG"):
+        """http.server 自己的錯誤訊息（例如請求格式錯）：有開存取紀錄才印。一般存取紀錄走 log_request。"""
+        if access_log_mode() == "text":
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def log_request(self, code="-", size="-"):
+        """存取紀錄（審查 S5／V12）：FP_ACCESS_LOG=json 時一行一筆 JSON，送行內日誌平台。
+        只記方法、路徑（網址參數不記；編號類路徑段換成 :id，不留客戶代號）、狀態、耗時、來源、請求代號、登入的員工代號。
+        不記請求與回應內容、Cookie、金鑰、權杖。"""
+        m = access_log_mode()
+        if not m:
+            return
+        path = urlparse(getattr(self, "path", "") or "").path
+        if m == "text":
+            sys.stderr.write("%s - %s %s %s\n" % (self._client() if hasattr(self, "headers") and self.headers else self.address_string(), getattr(self, "command", "-"), _log_path(path), code))
+            return
+        u = getattr(self, "user", None) or {}
+        t = time.time()
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % int(t % 1 * 1000), "rid": getattr(self, "rid", ""), "method": getattr(self, "command", "-"),
+               "path": _log_path(path), "status": int(code) if str(code).isdigit() else code,
+               "ms": round((time.time() - getattr(self, "t0", time.time())) * 1000, 1),
+               "ip": self._client() if getattr(self, "headers", None) else self.client_address[0]}
+        if u.get("id"):
+            rec["user"] = u["id"]
+        tp = getattr(self, "trace_id", "")
+        if tp:
+            rec["trace_id"] = tp
+        try:
+            sys.stderr.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except (OSError, ValueError):
+            pass
+
+    def send_error(self, code, message=None, explain=None):
+        """http.server 內建的錯誤頁（不支援的方法、請求格式錯、網址太長）改成和其他回應一樣：JSON＋安全標頭，不露版本。"""
+        self.close_connection = True
+        msg = {400: "請求格式不對", 404: "找不到", 408: "請求逾時", 414: "網址太長", 431: "標頭太大", 501: "不支援的方法", 505: "不支援的 HTTP 版本"}.get(code, "請求無法處理")
+        try:
+            if not getattr(self, "headers", None):
+                self.headers = {}
+            if not getattr(self, "rid", ""):
+                self.rid = uuid.uuid4().hex[:16]
+            self._send(code, {"error": msg}, headers=(("Connection", "close"),))
+        except Exception:  # noqa: BLE001 連線已斷：不再處理
+            pass
 
     def _send(self, code, payload, ctype="application/json; charset=utf-8", headers=(), cache="no-store"):
         data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode()
@@ -2212,10 +2297,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")  # 語音對話要用麥克風（只限本站）
         if self.headers.get("X-Forwarded-Proto", "") == "https":
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        rid = getattr(self, "rid", "")
+        if rid:
+            self.send_header("X-Request-Id", rid)  # 客戶或 App 回報問題時給這個代號，存取紀錄與錯誤紀錄對得上
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        if getattr(self, "command", "") != "HEAD":
+            self.wfile.write(data)
 
     def _html(self, code, page, headers=()):
         self._send(code, page.encode("utf-8"), "text/html; charset=utf-8", headers)
@@ -2227,8 +2316,8 @@ class Handler(BaseHTTPRequestHandler):
            Render 前面是 Cloudflare，沒設時預設用 CF-Connecting-IP／True-Client-IP。
         2. 否則從 X-Forwarded-For 右邊數「信任的代理層數」（FP_TRUSTED_PROXIES，預設 1）那一段——代理親眼看到的位址。
         正式環境由行內閘道帶可信任的來源標頭，部署時設定這兩個環境變數。"""
-        if not GATE.hosted:
-            return self.client_address[0]
+        if not GATE.hosted and not (os.environ.get("FP_CLIENT_IP_HEADER") or os.environ.get("FP_TRUSTED_PROXIES")):
+            return self.client_address[0]  # 公司電腦版直接連線；放在行內閘道後面時設上面兩個環境變數之一（審查 T2）
         names = [h.strip() for h in os.environ.get("FP_CLIENT_IP_HEADER", "").split(",") if h.strip()] or (["CF-Connecting-IP", "True-Client-IP"] if os.environ.get("RENDER") else [])
         for h in names:
             v = (self.headers.get(h) or "").strip()
@@ -2289,11 +2378,18 @@ class Handler(BaseHTTPRequestHandler):
         local = self.client_address[0] in ("127.0.0.1", "::1") and not GATE.hosted
         authed = GATE.valid(self._cookie())
         self.secret_ok = (local and not GATE.enabled) or (authed and (https or local))
-        if path == "/healthz":
+        if path == "/healthz":  # 存活：程式還在回應就是 200（不碰資料庫，資料庫慢不該讓容器被重啟）
+            if prod_env():  # 正式環境不對外露版本與模型來源（審查 S5／T6）
+                self._send(200, {"ok": True, "status": "alive"})
+                return True
             pub = llm.CONN.public()
             pop = population.state()
-            self._send(200, {"ok": True, "version": __version__, "llm": dict(pub["active"], health=pub["health"]),
+            self._send(200, {"ok": True, "status": "alive", "version": __version__, "llm": dict(pub["active"], health=pub["health"]),
                              "population": {"target": population.N, "ready": pop["ready"], "building": pop["building"], "done": pop["done"], "seconds": pop["seconds"]}})
+            return True
+        if path == "/readyz":  # 就緒：可以接客了嗎（資料庫、設定、是不是正在關機）；不合格回 503，負載平衡器先不送請求過來
+            ok, checks = _ready()
+            self._send(200 if ok else 503, {"ready": ok, "checks": checks}, headers=() if ok else (("Retry-After", "5"),))
             return True
         if GATE.locked:
             self._html(503, auth.LOCKED_PAGE)
@@ -2379,6 +2475,11 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self, method):
         u = urlparse(self.path)
         self.frameable = False
+        self.t0 = time.time()
+        rid = (self.headers.get("X-Request-Id") or "").strip()
+        self.rid = rid if RID_OK.match(rid) else uuid.uuid4().hex[:16]  # 行內閘道帶來的請求代號沿用（同一筆對得起來），格式不對就自己產生
+        tp = (self.headers.get("traceparent") or "").split("-")
+        self.trace_id = tp[1] if len(tp) == 4 and len(tp[1]) == 32 else ""
         if not self.headers.get("Content-Length") and not self.headers.get("Transfer-Encoding"):
             self._received()  # 沒有內容要讀：標頭讀完就算收齊
         if u.path.startswith("/v1/"):  # 對外 API：不經過整站存取密碼與登入，改驗 API 金鑰
@@ -2464,11 +2565,10 @@ class Handler(BaseHTTPRequestHandler):
             import traceback
             traceback.print_exc()
             self._send(400, {"error": "參數格式不對，請檢查輸入的數字或欄位"})
-        except Exception:  # 不把內部錯誤細節（含例外類別）丟給前端；給一個錯誤代碼，伺服器紀錄用同一個代碼對得起來
+        except Exception:  # 不把內部錯誤細節（含例外類別）丟給前端；給一個錯誤代碼（＝請求代號），伺服器紀錄與存取紀錄用同一個代碼對得起來
             import traceback
-            import uuid
-            ref = uuid.uuid4().hex[:8]
-            sys.stderr.write(f"[錯誤代碼 {ref}] {self.command} {u.path}\n")
+            ref = self.rid
+            sys.stderr.write(f"[錯誤代碼 {ref}] {self.command} {_log_path(u.path)}\n")
             traceback.print_exc()
             self._send(500, {"error": f"伺服器內部錯誤（錯誤代碼 {ref}），請把代碼提供給系統管理員", "ref": ref})
 
@@ -2480,6 +2580,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self._handle("PUT")
+
+    def do_HEAD(self):
+        """負載平衡器、監控常用 HEAD 探活（審查 T6）。只開放健康檢查與靜態頁，API 不接受 HEAD。"""
+        p = urlparse(self.path).path
+        if p in ("/healthz", "/readyz") or not p.startswith(("/api/", "/v1/", "/embed/api/", "/download/")):
+            return self._handle("GET")
+        self.t0, self.rid = time.time(), uuid.uuid4().hex[:16]
+        self._send(405, {"error": "不支援的方法"}, headers=(("Allow", "GET, POST"),))
 
     def do_DELETE(self):
         self._handle("DELETE")
@@ -2499,6 +2607,8 @@ class Server(ThreadingHTTPServer):
         super().__init__(*a, **k)
         self.slots = threading.BoundedSemaphore(self.max_conn)
         self.rejected = 0
+        self.active = 0  # 進行中的請求（關機時等它們做完）
+        self._alock = threading.Lock()
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -2517,10 +2627,21 @@ class Server(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, client_address):
+        with self._alock:
+            self.active += 1
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._alock:
+                self.active -= 1
             self.slots.release()
+
+
+def _env_float(name, default):
+    try:
+        return max(0.0, float(os.environ.get(name, "") or default))
+    except ValueError:
+        return float(default)
 
 
 def make_store(path, reset=False):
@@ -2560,13 +2681,27 @@ def main():
     ap.add_argument("--simulate", type=int, default=0, help="啟動時產生 N 則模擬流量")
     ap.add_argument("--open", action="store_true", help="啟動後自動開啟瀏覽器")
     ap.add_argument("--reset-admin", action="store_true", help="替系統管理員產生一組臨時密碼後結束（忘記管理員密碼時用）")
+    ap.add_argument("--check-prod", action="store_true", help="只做正式上線檢查、不啟動（結束代碼 0＝必要項全過、1＝有沒過）；部署流程可以先跑這一步")
     a = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):  # Windows 主控台不是 UTF-8 時避免印中文出錯
         try:
             stream.reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass
-    make_store(a.db, a.reset)
+    START_ARGS.update(simulate=a.simulate, reset=a.reset)
+    if prod_env() and a.reset:  # 正式環境不准一個參數就清空資料庫（不可復原）
+        print("正式環境（FP_ENV=prod）不能用 --reset 清空資料庫；要重建請走行內的備份還原流程。", flush=True)
+        sys.exit(2)
+    make_store(a.db, a.reset and not a.check_prod)
+    if a.check_prod or prod_env():
+        rep = readiness.report(STORE, STORE.snapshot(), START_ARGS)
+        print(readiness.text(rep), flush=True)
+        if a.check_prod:
+            sys.exit(0 if rep["ok"] else 1)
+        if not rep["ok"]:
+            print("正式環境（FP_ENV=prod）有必要項目沒過，不啟動。修好上面標 ✗ 的項目再啟動；只想試用請拿掉 FP_ENV。", flush=True)
+            STORE.audit("system", "正式環境啟動被擋下", __version__, f"必要項目 {rep['must_failed']} 項沒過：" + "、".join(i["what"] for i in rep["items"] if i["level"] == readiness.MUST and not i["ok"]))
+            sys.exit(2)
     boot = accounts.bootstrap(STORE, STORE.snapshot(), force=a.reset_admin)
     if boot:
         print(f"\n  系統管理員帳號：{boot[0]}\n  臨時密碼：{boot[1]}\n  （只顯示這一次；登入後系統會要求立刻改掉）\n", flush=True)
@@ -2613,21 +2748,40 @@ def main():
     if a.open:
         import webbrowser
         threading.Timer(0.6, webbrowser.open, (url,)).start()
-    if backup.start(STORE):
+    backed = backup.start(STORE)
+    if backed:
         print(f"測試紀錄每 {backup.config()['every']} 秒（有新資料時）備份到 {backup.config()['repo']}", flush=True)
-        import signal
+    # 換版、縮容時主機會送關機訊號（SIGTERM）：先讓 /readyz 回 503（負載平衡器不再送新請求），等 FP_DRAIN_SECONDS 秒
+    # （正式環境預設 5 秒，其他 0）再停止接新連線，進行中的請求最多再等 FP_DRAIN_WAIT 秒做完；最後把測試紀錄備份出去
+    import signal
 
-        def _bye(*_):  # 換版或閒置休眠時主機會送關機訊號：先把最後幾分鐘的紀錄寫出去
-            try:
-                backup.save(STORE, reason="關機前")
-            except Exception as e:  # noqa: BLE001
-                print(f"關機前備份失敗：{type(e).__name__}", flush=True)
-            raise KeyboardInterrupt
+    def _bye(*_):
+        if DRAIN["on"]:
+            return
+        DRAIN["on"] = True
+        print("收到關機訊號：停止接新請求，等進行中的做完", flush=True)
+
+        def _stop():
+            time.sleep(_env_float("FP_DRAIN_SECONDS", 5 if prod_env() else 0))
+            srv.shutdown()
+        threading.Thread(target=_stop, daemon=True).start()
+    try:
         signal.signal(signal.SIGTERM, _bye)
+    except (ValueError, AttributeError, OSError):
+        pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\n已停止")
+        pass
+    end = time.time() + _env_float("FP_DRAIN_WAIT", 20)
+    while srv.active > 0 and time.time() < end:
+        time.sleep(0.1)
+    if backed:
+        try:
+            backup.save(STORE, reason="關機前")
+        except Exception as e:  # noqa: BLE001
+            print(f"關機前備份失敗：{type(e).__name__}", flush=True)
+    print("\n已停止", flush=True)
 
 
 if __name__ == "__main__":

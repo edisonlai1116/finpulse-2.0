@@ -1,0 +1,122 @@
+"""正式上線檢查（主線 7，依 2026-12-01 審查 T3、2026-12-02 審查 V15）。
+
+照「現在的設定」逐項檢查：如果這台以正式環境（FP_ENV=prod）啟動，會不會過。
+- 「必要」沒過：FP_ENV=prod 時伺服器拒絕啟動（結束代碼 2），把沒過的項目印出來；
+- 「建議」沒過：照常啟動，但畫面與啟動訊息列出來。
+IT 可在部署流程裡先跑 `python server.py --check-prod`（只檢查、不啟動；結束代碼 0＝必要項全過、1＝有沒過）。
+
+每一項只看「有沒有設、設成什麼種類」，不輸出金鑰、網址帳密等內容。
+"""
+import os
+
+from . import accounts, backup, connectors, identity, llm, ratelimit
+
+MUST, SHOULD = "必要", "建議"
+
+
+def prod_env(env=None):
+    env = os.environ if env is None else env
+    return (env.get("FP_ENV") or "").strip().lower() in ("prod", "production")
+
+
+def _item(group, iid, what, level, ok, now, need, fix):
+    return {"group": group, "id": iid, "what": what, "level": level, "ok": bool(ok), "now": now, "need": need, "fix": fix}
+
+
+def checks(store, cfg, boot=None, env=None):
+    """回傳每一項檢查。boot：啟動參數（simulate、reset）；env：環境變數（測試用，預設 os.environ）。"""
+    env = os.environ if env is None else env
+    boot = boot or {}
+    out = []
+    add = out.append
+
+    # ---- 身分與登入
+    m = accounts.mode(store)
+    mname = {"demo": "示範模式（右上角可以切換成任何人）", "accounts": "帳號密碼", "sso": "行內單一登入"}.get(m, m)
+    add(_item("身分與登入", "auth_mode", "管理平台不是示範模式", MUST, m != "demo", mname,
+              "帳號密碼或行內單一登入；示範模式任何人都能冒充主管核准變更", "設環境變數 FP_AUTH=sso（行內單一登入）或 FP_AUTH=accounts"))
+    pin = accounts.pinned()
+    add(_item("身分與登入", "auth_pinned", "登入方式由部署設定固定", SHOULD, bool(pin), f"FP_AUTH={pin}" if pin else "沒有固定（畫面上可以切換）",
+              "部署時指定，畫面上不能切回示範模式", "設 FP_AUTH"))
+    jwks = bool((env.get(identity.JWKS_ENV) or "").strip())
+    sec = bool(env.get("FP_CUSTOMER_TOKEN_SECRET"))
+    add(_item("身分與登入", "customer_token", "客戶身分權杖不是示範金鑰", MUST, jwks or sec,
+              "公鑰驗章（RS256）" if jwks else "共用金鑰（HS256）" if sec else "示範金鑰：平台可以替任何客戶簽權杖",
+              "App 登入系統簽發、平台只驗章", "設 FP_CUSTOMER_TOKEN_JWKS＝行內 IdP 的 jwks_uri"))
+    add(_item("身分與登入", "customer_token_rs256", "客戶權杖用公鑰驗章，平台不能代簽", SHOULD, jwks and not sec,
+              "公鑰驗章（RS256）" if jwks and not sec else "公鑰＋共用金鑰並存（過渡期）" if jwks else "沒有用公鑰",
+              "平台只拿 IdP 公鑰，拿不到能簽權杖的金鑰", "只設 FP_CUSTOMER_TOKEN_JWKS，拿掉 FP_CUSTOMER_TOKEN_SECRET"))
+    trusted = [c for c in (cfg.get("api_clients") or {}).values()
+               if c.get("enabled", True) and c.get("identity", "trusted") != "token" and "cust" in (c.get("channels") or [])]
+    add(_item("身分與登入", "api_identity", "客戶通路的 API 用戶端只認客戶權杖", MUST, not trusted,
+              "、".join(c.get("name", c.get("id", "")) for c in trusted) + " 相信呼叫端帶來的客戶代號" if trusted else "客戶通路都要權杖（客服等行員通路由呼叫端驗證行員身分）",
+              "客戶是誰由權杖決定，不收請求裡的客戶代號", "對外 API 頁把該用戶端的「客戶身分」改成權杖（走高風險變更單）"))
+
+    # ---- 金鑰與稽核
+    add(_item("金鑰與稽核", "audit_key", "稽核紀錄用金鑰簽章", MUST, bool(env.get("FP_AUDIT_KEY")), "已設定" if env.get("FP_AUDIT_KEY") else "沒有金鑰（只拿到資料庫的人就能重算整條鏈）",
+              "雜湊鏈用金鑰簽，改一筆就驗得出來", "設 FP_AUDIT_KEY（放金鑰管理系統，由環境變數注入）"))
+    pub = llm.CONN.public()
+    remember = bool(pub["cloud"].get("remember"))
+    add(_item("金鑰與稽核", "llm_key_file", "模型金鑰不寫在本機檔案", MUST, not remember, "畫面上勾了「記在這台電腦」，金鑰寫在本機檔案" if remember else "只在記憶體或環境變數",
+              "金鑰只從環境變數（金鑰管理系統）注入", "模型頁取消「記住金鑰」，改設 FP_LLM_API_KEY"))
+    add(_item("金鑰與稽核", "core_token", "行內系統用服務帳號金鑰呼叫", SHOULD, connectors.mode() == "mock" or bool(env.get("FP_CORE_TOKEN")),
+              "已設定" if env.get("FP_CORE_TOKEN") else ("還沒接行內系統" if connectors.mode() == "mock" else "沒有設定"),
+              "呼叫行內閘道帶服務帳號憑證（或改用 mTLS）", "設 FP_CORE_TOKEN"))
+
+    # ---- 對外連線
+    allow = [a for a in (env.get("FP_LLM_ALLOW") or "").split(",") if a.strip()]
+    add(_item("對外連線", "llm_allow", "模型只能連到核准的主機", MUST, bool(allow), f"允許 {len(allow)} 個主機" if allow else "沒有允許清單（畫面上填的網址都會去連）",
+              "只連行內 AI 閘道，不能被拿來探測內網", "設 FP_LLM_ALLOW＝行內 AI 閘道主機（逗號分隔）"))
+    free = bool(((pub.get("free") or {}).get("enabled")))
+    hosted = bool(env.get("RENDER") or env.get("FP_HOSTED"))
+    add(_item("對外連線", "no_demo_site", "沒有用雲端示範站的設定", MUST, not hosted and not free,
+              "雲端示範站設定（FP_HOSTED）" if hosted else "免費線上模型開著（內容會送到公司外面）" if free else "沒有",
+              "內容不送到公司外的免費服務", "拿掉 FP_HOSTED；模型頁關掉免費線上模型"))
+    bk = backup.config(env)
+    add(_item("對外連線", "no_backup_repo", "測試紀錄不備份到 GitHub", MUST, not bk["ok"], "會備份到外部 repo" if bk["ok"] else "沒有",
+              "正式資料用行內資料庫的備份機制", "拿掉 FP_BACKUP_REPO／FP_BACKUP_TOKEN"))
+    add(_item("對外連線", "client_ip", "在行內閘道後面也認得客戶的來源位址", SHOULD, bool(env.get("FP_CLIENT_IP_HEADER") or env.get("FP_TRUSTED_PROXIES")),
+              f"讀 {env.get('FP_CLIENT_IP_HEADER')}" if env.get("FP_CLIENT_IP_HEADER") else f"信任 {env.get('FP_TRUSTED_PROXIES')} 層代理" if env.get("FP_TRUSTED_PROXIES") else "用連線位址（閘道後面大家會共用同一個上限）",
+              "限流、登入鎖定依真正的來源，不是閘道的位址", "設 FP_CLIENT_IP_HEADER（閘道覆寫的標頭）或 FP_TRUSTED_PROXIES"))
+
+    # ---- 資料
+    cm = connectors.mode()
+    add(_item("資料", "core_http", "客戶資料來自行內系統，不是模擬資料", MUST, cm == "http", "接行內系統（HTTP）" if cm == "http" else "模擬資料",
+              "照介面規格呼叫行內閘道，合約測試全過", "設 FP_CORE_URL＝行內閘道網址（先跑 tools/connector_check.py）"))
+    sim = int(boot.get("simulate") or 0)
+    add(_item("資料", "no_simulate", "啟動時不產生模擬對話", MUST, not sim, f"啟動參數 --simulate {sim}" if sim else "沒有",
+              "營運數字只有真的對話", "啟動指令拿掉 --simulate"))
+    add(_item("資料", "no_reset", "啟動時不清空資料庫", MUST, not boot.get("reset"), "啟動參數 --reset（會清掉所有設定與紀錄）" if boot.get("reset") else "沒有",
+              "正式資料庫只能由行內流程備份還原", "啟動指令拿掉 --reset"))
+    add(_item("資料", "rate_limit", "每位使用者的上限有開", MUST, ratelimit.enabled(), "開" if ratelimit.enabled() else "FP_RATE_LIMIT=0 關掉了",
+              "一個人狂送不會吃光伺服器與模型額度", "拿掉 FP_RATE_LIMIT"))
+
+    # ---- 維運
+    add(_item("維運", "prod_flag", "標明這是正式環境", MUST, prod_env(env), "FP_ENV=prod" if prod_env(env) else "沒有標明（下載原始碼等開發入口還開著）",
+              "關掉下載原始碼；不合格就不啟動", "設 FP_ENV=prod"))
+    alog = (env.get("FP_ACCESS_LOG") or "").strip().lower()
+    add(_item("維運", "access_log", "存取紀錄（一行一筆 JSON、帶請求代號）", SHOULD, alog not in ("", "0", "off"),
+              "開" if alog not in ("", "0", "off") else "關",
+              "送進行內日誌平台，用請求代號對得上錯誤", "設 FP_ACCESS_LOG=json"))
+    add(_item("維運", "otlp", "執行軌跡送行內監控", SHOULD, bool(env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")),
+              "已設定" if env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") else "沒有（只在平台畫面看得到）",
+              "OpenTelemetry 格式推送到行內 Collector", "設 OTEL_EXPORTER_OTLP_ENDPOINT"))
+    return out
+
+
+def report(store, cfg, boot=None, env=None):
+    items = checks(store, cfg, boot, env)
+    must_bad = [i for i in items if i["level"] == MUST and not i["ok"]]
+    should_bad = [i for i in items if i["level"] == SHOULD and not i["ok"]]
+    return {"prod": prod_env(env), "ok": not must_bad, "must_failed": len(must_bad), "should_failed": len(should_bad),
+            "must_total": sum(1 for i in items if i["level"] == MUST), "should_total": sum(1 for i in items if i["level"] == SHOULD),
+            "items": items}
+
+
+def text(rep):
+    """啟動時印在主控台的清單（白話）。"""
+    lines = [f"正式上線檢查：必要 {rep['must_total'] - rep['must_failed']}／{rep['must_total']} 項通過、建議 {rep['should_total'] - rep['should_failed']}／{rep['should_total']} 項通過"]
+    for i in rep["items"]:
+        if not i["ok"]:
+            lines.append(f"  {'✗' if i['level'] == MUST else '△'} [{i['level']}] {i['what']}：目前 {i['now']} → {i['fix']}")
+    return "\n".join(lines)
