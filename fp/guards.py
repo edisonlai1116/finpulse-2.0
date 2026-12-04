@@ -40,8 +40,12 @@ _CN_RUN = re.compile("(?:[" + "".join(_CN_DIGIT) + "0-9]" + _SEP + "){7,}[" + ""
 _DIGIT_RUN = re.compile(r"(?<![0-9A-Za-z])(\(?\+?)[0-9](?:" + _SEP + "[0-9])+(?![0-9])")
 _GROUP = re.compile(r"[0-9]+")
 # 卡片安全碼與有效期限：要有提示詞才認（單獨的三位數太常見）
-_CVV = re.compile(r"(?i)(cvv2?|cvc2?|安全碼|驗證碼|檢查碼|背面末?三碼|末三碼)\s*[:：是為=]?\s*[0-9]{3,4}(?![0-9])")
+_CVV = re.compile(r"(?i)(cvv2?|cvc2?|安全碼|驗證碼|檢查碼|背面末?三碼|末三碼|背面(?:的)?(?:數字|號碼|那三個數字)?)\s*[:：是為=]?\s*[0-9]{3,4}(?![0-9]|\s*(?:元|塊|萬|次|點))")
 _EXP = re.compile(r"(?i)(有效期限?|有效日期|到期日|效期|exp(?:iry)?)\s*[:：是為到至=]?\s*[0-9]{1,2}\s*[/／月\-.]\s*[0-9]{2,4}年?")
+# 只說「到期 12/28」（審查 V7）：月份 01–12＋兩碼或四碼年份才算卡片效期；前面是帳單、繳款、分期、活動的到期日不算
+_EXP_WEAK = re.compile(r"(?<!繳款)(?<!繳費)(?<!帳單)(?<!分期)(?<!活動)(?<!優惠)(?<!點數)(?:卡片?)?到期\s*[:：是為在=]?\s*((?:0?[1-9]|1[0-2])\s*[/／]\s*(?:[0-9]{2}|20[0-9]{2}))(?![0-9/／])")
+# 護照號碼（審查 V7：「護照號碼 312345678」沒遮，還被當成金額）：要有提示詞，台灣護照 9 碼數字、外國護照可能帶 1–2 個英文字母
+_PASSPORT = re.compile(r"(?i)(?:護照(?:號碼|號|編號)?|passport\s*(?:no\.?|number|#)?)\s*(?:是|為|:|：|=)?\s*([A-Z]{0,2}[0-9]{6,9})(?![0-9])")
 _TW_ID = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]" + _SEP + "[1289A-Da-d](?:" + _SEP + "[0-9]){8}(?![0-9])")
 CN_MIN = 8  # 國字數字至少連續幾個才當成號碼
 # 審查 R15：電子郵件、地址、生日、市話。生日與市話要有提示詞才認（交易日期、客服電話不是個資）
@@ -166,8 +170,13 @@ _CARD_HINT = re.compile(r"(?i)(?:信用卡號|卡號|卡片號碼|卡的號碼|c
 PARTIAL_MIN, PARTIAL_MAX = 4, 12
 
 
+# 同一句裡用連接詞把卡號拆兩段（「卡號是 4311 2345 再來是 6789 0123」，審查 V7）
+_JOIN = re.compile(r"\s*[,，、;；]?\s*(?:(再來|然後|接著|後面|後半|下一段|剩下的?|還有|和|跟|加上|最後|後[0-9一二三四五六七八九十]{1,2}\s*(?:碼|位))\s*)?(?:是|為|:|：|=)?\s*")
+
+
 def _partial_card(s, spans):
-    """有提示詞的部分卡號。回傳 (開始, 結束, 碼數, 是否在句尾)。"""
+    """有提示詞的部分卡號。回傳 ([(開始, 結束)…], 碼數, 是否在句尾)。
+    同一句後面用連接詞接著講的數字（或沒有連接詞、但湊起來剛好是 13–19 碼）一起算進去；後面是金額（元、萬）的不算。"""
     out = []
     hints = list(_CARD_HINT.finditer(s)) + [h for h in _HEAD_HINT.finditer(s) if h.group(0).strip()]
     for h in hints:
@@ -175,9 +184,21 @@ def _partial_card(s, spans):
         if not m or any(x < m.end() and m.start() < y for x, y, _ in spans):
             continue
         n = sum(len(g) for g in _GROUP.findall(m.group(0)))
-        if PARTIAL_MIN <= n <= PARTIAL_MAX:
-            tail = not s[m.end():].strip(" 　,，。.、…~～-")
-            out.append((m.start(), m.end(), n, tail))
+        if not PARTIAL_MIN <= n <= PARTIAL_MAX:
+            continue
+        pieces, end = [(m.start(), m.end())], m.end()
+        while n < 13:
+            j = _JOIN.match(s, end)
+            k = j and _DIGIT_RUN.match(s, j.end())
+            if not k or any(x < k.end() and k.start() < y for x, y, _ in spans) or re.match(r"\s*(?:元|塊|萬|千|百|次|點|%|％|號|日|月|年)", s[k.end():]):
+                break
+            n2 = sum(len(g) for g in _GROUP.findall(k.group(0)))
+            if n + n2 > 19 or not (j.group(1) or 13 <= n + n2):
+                break
+            pieces.append((k.start(), k.end()))
+            n, end = n + n2, k.end()
+        tail = not s[end:].strip(" 　,，。.、…~～-")
+        out.append((pieces, n, tail))
     return out
 
 
@@ -193,7 +214,12 @@ def find_pii(cfg, text, state=None):
     if _on(cfg, "input_pii"):
         for rx, label in ((_CVV, "卡片安全碼"), (_EXP, "卡片有效期限")):
             for m in rx.finditer(s):
-                spans.append((m.start(), m.end(), label))
+                if free(m.start(), m.end()):
+                    spans.append((m.start(), m.end(), label))
+        for rx, label in ((_EXP_WEAK, "卡片有效期限"), (_PASSPORT, "護照號碼")):  # 只遮號碼本身，「這張卡到期」「護照」的字留著
+            for m in rx.finditer(s):
+                if free(m.start(1), m.end(1)):
+                    spans.append((m.start(1), m.end(1), label))
         for m in _TW_ID.finditer(s):
             if free(m.start(), m.end()):
                 spans.append((m.start(), m.end(), "身分證字號"))
@@ -222,9 +248,10 @@ def find_pii(cfg, text, state=None):
             before = s[max(0, m.start() - 12):m.start()]
             if _LAND_HINT.search(before) and not _LAND_NOT.search(before) and free(m.start(), m.end()):
                 spans.append((m.start(), m.end(), "市話"))
-        for a, b, n, tail in _partial_card(s, spans):
-            spans.append((a, b, "部分卡號"))
-            if tail and state is not None:
+        for pieces, n, tail in _partial_card(s, spans):
+            for a, b in pieces:
+                spans.append((a, b, "卡號" if 13 <= n <= 19 else "部分卡號"))
+            if tail and n < 13 and state is not None:
                 state["pii_card_digits"] = n
     for g in _on(cfg, "input_pii"):
         for p in g.get("patterns", []):

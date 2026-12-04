@@ -912,6 +912,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r96", "customer": "C001", "channel": "staff", "turns": ["帳單5000可以分期嗎", "額度還剩多少"], "expect_skills": ["limit"], "expect_not": ["預計"], "source": "反例：分期、帳單的金額不是要刷的錢，不沿用到額度（主線 8 第二步）"},
     {"id": "r97", "customer": "C001", "channel": "staff", "turns": ["我上個月在日本刷了5萬，回饋有多少？", "額度還剩多少？"], "expect_skills": ["limit"], "expect_not": ["預計", "還差"], "source": "反例：已經花掉的錢不是要刷的金額，不沿用到額度（獨立審查 2026-12-04）"},
     {"id": "r98", "customer": "C001", "channel": "staff", "turns": ["下週去東京大概刷5萬，刷哪張卡最划算？"], "expect_skills": ["overseas"], "expect_contains": ["幣倍卡較划算", "還差約 NT$18,000"], "source": "客戶說了要刷多少：推薦的卡額度不夠要直接講（獨立審查 2026-12-04）"},
+    {"id": "r99", "customer": "C001", "channel": "staff", "turns": ["下週去東京刷哪張卡？", "我的護照號碼 312345678，這張卡額度夠嗎？"], "expect_skills": ["limit"], "expect_contains": ["可用額度"], "expect_not": ["312345678", "還差約", "預計"], "source": "個資：護照號碼要遮蔽，也不能被當成要刷的金額（審查 V7）"},
+    {"id": "r100", "customer": "C001", "turns": ["卡號是4311 2345 再來是 6789 0123，額度還剩多少"], "expect_skills": ["limit"], "expect_contains": ["可用額度"], "expect_not": ["6789", "4311"], "source": "個資：同一句用「再來是」把卡號拆兩段，兩段都要遮（審查 V7）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},

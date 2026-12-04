@@ -531,7 +531,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
 
         kb_gap = getattr(ctx, "kb_miss", None)
         rest = re.sub(r"［[^］]*已遮蔽］", "", safe_text)
-        for w in ("卡號", "身分證字號", "身分證", "手機號碼", "手機", "電話", "帳號", "我的", "這張", "這個", "可以", "幫我", "請問", "請", "查詢", "查", "一下", "是", "的", "嗎", "呢"):
+        for w in ("卡號", "身分證字號", "身分證", "手機號碼", "手機", "電話", "帳號", "護照號碼", "護照", "passport", "no.", "卡片", "到期", "背面", "再來", "我的", "這張", "這個", "可以", "幫我", "請問", "請", "查詢", "查", "一下", "是", "的", "嗎", "呢"):
             rest = rest.replace(w, "")
         rest = re.sub(r"[\s，。、！？?!,.:：;；]", "", rest)
         if pii and len(rest) <= 2 and (not plan["plan"] or (skills_run == ["kb"] and kb_gap is not None)):
