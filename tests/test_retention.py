@@ -124,10 +124,11 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(retention.preview(self.s, self.cfg, "0001-01-01")[0]["due"], 0)
 
     def test_schedule(self):
-        import time
-        t = time.mktime((2026, 12, 4, 2, 0, 0, 0, 0, -1))
+        import calendar
+        tw = lambda *x: calendar.timegm(x + (0, 0, 0)) - retention.TZ_OFFSET_S  # 台北時間（主機時區不管是什麼都一樣）
+        t = tw(2026, 12, 4, 2, 0, 0)
         self.assertFalse(retention.due_now(self.s, self.cfg, t), "還沒到每天的執行時間")
-        t4 = time.mktime((2026, 12, 4, 4, 0, 0, 0, 0, -1))
+        t4 = tw(2026, 12, 4, 4, 0, 0)
         self.assertTrue(retention.due_now(self.s, self.cfg, t4))
         self.s.x("INSERT OR REPLACE INTO sysmeta(k, v) VALUES('retention_ok', ?)", ('{"ts": %f}' % (t4 - 60),))
         self.assertFalse(retention.due_now(self.s, self.cfg, t4), "今天已經跑過")
