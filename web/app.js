@@ -1138,17 +1138,21 @@ const DEMOS = [
       say('切換到客戶：林先生'); await toFront('C001'); await askQ('機場貴賓室還可以用幾次', 1800); await askQ('幣倍卡年費多少', 1200);
       return {say: `權益系統斷線中：貴賓室次數照實說「查不到」並給轉專員（不猜、不當成 0 次）；年費不需要權益系統，照常回答。合約測試 ${r.last.passed}／${r.last.total} 通過——行內接好真系統後用同一份測試驗收。`,
         btn: '結束演練，看介面規格', fn: async () => { await api('POST', '/api/connectors/drill', {system: 'benefits', mode: ''}); await toPage('arch', 'u_data'); const c = $('corecard'); if (c) c.scrollIntoView({block: 'start'}); }}; }},
-  {t: '交給 IT：正式上線檢查與交接包', d: 'IT 最後一定問：正式環境怎麼確定沒開錯？要交接什麼？系統架構最上面即時列出每一項上線檢查；交接包一鍵下載，全部由現行設定與程式產生。', done: '正式環境啟動時自動檢查，必要項（不是示範模式、客戶身分用行內公鑰驗證、稽核紀錄簽章、模型只連核准主機、接行內系統…）有一項沒過就不開機，佔位字或太短的金鑰也不算數；上線後也不能在畫面上把內容改送到公司外面。系統合格之後，還有人工確認的項目要相關單位勾選。交接包含上線檢查表、環境變數、部署範本、介面規格、個資盤點、Agent 與工具清單，重新下載就跟著系統現況更新。最後的竄改演練：在稽核紀錄的副本上做五種竄改，指紋鏈抓不到的「刪最後幾筆」「整條重算」，靠送到行內日誌平台的外部錨點抓得到。',
+  {t: '交給 IT：正式上線檢查與交接包', d: 'IT 最後一定問：正式環境怎麼確定沒開錯？要交接什麼？系統架構最上面即時列出每一項上線檢查；交接包一鍵下載，全部由現行設定與程式產生。', done: '正式環境啟動時自動檢查，必要項（不是示範模式、客戶身分用行內公鑰驗證、稽核紀錄簽章、模型只連核准主機、接行內系統…）有一項沒過就不開機，佔位字或太短的金鑰也不算數；上線後也不能在畫面上把內容改送到公司外面。系統合格之後，還有人工確認的項目要相關單位勾選。交接包含上線檢查表、環境變數、部署範本、介面規格、個資盤點、Agent 與工具清單，重新下載就跟著系統現況更新。個資保存期限每天自動執行：到期的對話先去識別化（成效數字照算）、其他紀錄刪除，演練在資料庫副本上跑、不動營運資料。最後的竄改演練：在稽核紀錄的副本上做五種竄改，指紋鏈抓不到的「刪最後幾筆」「整條重算」，靠送到行內日誌平台的外部錨點抓得到。',
     run: async () => {
       say('系統管理員 → 系統架構 →「正式上線檢查」'); await toPage('arch', 'u_admin'); const pc = $('prodcard'); if (pc) pc.scrollIntoView({block: 'start', behavior: 'smooth'}); await wait(1400);
       const a = await api('GET', '/api/arch'), rd = a.readiness;
       const fixN = rd.items.filter(i => !i.ok && !i.demo_ok).length;
       return {say: `設錯就不開機：正式環境啟動時自動檢查 ${rd.must_total + rd.should_total} 項，必要的有一項沒過就拒絕啟動。這台示範機有 ${fixN} 項是部署時要補的（例如稽核紀錄簽章金鑰），其他是示範本來就這樣（示範模式、模擬資料）。系統合格之後，還有人工確認 ${a.manual.length} 項要資訊處、資安、法遵勾選。卡片右邊「下載交接包」：IT 要的文件與部署範本一次帶走。下一張「接行內監控」：營運數字給行內監控平台抓，行內系統斷路、錯誤變多、答得出來率掉下來會通知值班（告警規則也在交接包）。`,
         btn: '看人工確認與交接包內容', fn: async () => { const m = $('mandet'), d = $('hodet'); if (m) m.open = true; if (d) d.open = true; if (m) m.scrollIntoView({block: 'start', behavior: 'smooth'});
-          return {say: '最後一個 IT 一定問的：有資料庫權限的人把稽核紀錄動了手腳，查得出來嗎？', btn: '竄改演練：稽核紀錄被動手腳抓得到嗎', fn: async () => {
+          return {say: 'IT 與法遵接著會問：客戶講過的話留多久？到期怎麼清？清了之後成效報告還算得出來嗎？', btn: '保存期限演練：到期的對話清得掉、數字不變', fn: async () => {
+            const rc = $('retcard'); if (rc) rc.scrollIntoView({block: 'start', behavior: 'smooth'}); await wait(900); await A.retDrill(); const rd2 = S.tab.retDrill || {counts: {}, report_before: {}, report_after: {}};
+            return {say: `「個資保存期限」每天自動執行。剛剛假設今天是 ${rd2.today}（對話內容保存期滿），在資料庫副本上跑一次：${(+rd2.counts.conv_content || 0).toLocaleString()} 則對話去識別化（客戶講的話、回覆原文、執行軌跡、客戶代號清掉），到期原文剩 ${+rd2.left || 0} 則；對話數、答得出來率、轉真人率${rd2.same ? '前後完全一樣' : '有變動'}——成效報告照算，個資不留。天數是設定（改動走變更單、風控法遵核准），保全名單上的客戶與審核中的對話不動；超過兩天沒跑成功，監控會告警。`,
+              btn: '最後：稽核紀錄被動手腳抓得到嗎', fn: async () => {
+                return await (async () => {
             say('切換身分：稽核同仁 → 稽核紀錄 →「竄改演練」（在記憶體副本上做，不動正式紀錄）'); await toPage('audit', 'u_audit'); await A.auditDrill(); const dr = S.tab.audD;
             const tail = dr.cases.find(c => c.name.indexOf('刪最後兩筆，之後') === 0) || {}, all = dr.cases.filter(c => c.caught).length;
-            return {say: `五種竄改手法，指紋鏈自己抓到 ${dr.cases.filter(c => c.chain_ok).length} 種；「刪最後兩筆」剩下的鏈仍然接得起來，只靠指紋鏈${tail.chain_ok ? '抓得到' : '抓不到'}——平台把鏈尾的序號與指紋定期送到行內日誌平台（外部錨點），拿外面那份一對就知道少了哪幾筆。加上錨點共抓到 ${all}／${dr.cases.length} 種。最後一種（連資料庫裡的錨點一起改）只有平台以外那份抓得到：送到 WORM 檔案時平台背景比對就抓得到；送到日誌平台或 SIEM 時平台讀不回來，由稽核單位匯出錨點、用離線比對工具抓${dr.external ? '' : '（這台示範機還沒設外部錨點，正式環境範本預設送日誌平台）'}。背景每 ${Math.round((dr.every || 300) / 60)} 分鐘比對讀得到的錨點，對不上就發資安告警（監控也會叫人）。`}; }}; }}; }},
+            return {say: `五種竄改手法，指紋鏈自己抓到 ${dr.cases.filter(c => c.chain_ok).length} 種；「刪最後兩筆」剩下的鏈仍然接得起來，只靠指紋鏈${tail.chain_ok ? '抓得到' : '抓不到'}——平台把鏈尾的序號與指紋定期送到行內日誌平台（外部錨點），拿外面那份一對就知道少了哪幾筆。加上錨點共抓到 ${all}／${dr.cases.length} 種。最後一種（連資料庫裡的錨點一起改）只有平台以外那份抓得到：送到 WORM 檔案時平台背景比對就抓得到；送到日誌平台或 SIEM 時平台讀不回來，由稽核單位匯出錨點、用離線比對工具抓${dr.external ? '' : '（這台示範機還沒設外部錨點，正式環境範本預設送日誌平台）'}。背景每 ${Math.round((dr.every || 300) / 60)} 分鐘比對讀得到的錨點，對不上就發資安告警（監控也會叫人）。`}; })(); }}; }}; }}; }},
   {t: '三個 Agent 接力，客戶不用重講', d: '行員助理陪林先生：先問「下週去東京大概刷 5 萬，刷哪張」（信用卡 Agent）→「那匯率現在多少？」交給外匯 Agent →「那最近走勢怎麼樣？」交給市場資訊 Agent →「那這張卡額度夠嗎？」交回信用卡 Agent。後面幾句都沒再說「日本」「5 萬」。', done: '同一段對話裡換了三個 Agent，每一則上方的「↪」標出交給誰、帶過去什麼：外匯 Agent 直接報日圓、市場資訊 Agent 直接給日本的重點、交回信用卡 Agent 時直接拿 5 萬跟可用額度比。帶過去的只有這段對話客戶自己講過的話（地區、金額、出發日）；客戶資料仍由各 Agent 照自己的授權、經工具閘道去查。哪個情境沿用哪些脈絡是設定（情境頁「接手時沿用」），不用改程式；交接次數也進即時看板與行內監控。',
     run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx');
       if (a.status !== '已上架') { say('外匯 Agent 還是草稿：李分析師送單上架（同第 7 段）'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(800);
@@ -1508,8 +1512,9 @@ const P = {
           <div class="mut sm" style="margin-top:4px">${ob.simulated ? '目前的數字含示範資料。' : ''}對話類數字來自資料庫的累計計數器（多台每台一樣）；請求數、斷路是每台各自的。</div></div>
         <div><table class="kgp"><tr><th>告警</th><th>通知</th><th>最近 ${ob.recent} 則試算</th></tr>${ob.alerts.map(x => `<tr><td><b>${esc(x.what)}</b><div class="mut sm">${x.for === '0m' ? '立即' : '持續 ' + esc(x.for)}・${esc(x.name)}</div></td><td><span class="tag ${sev[x.severity][0]}">${sev[x.severity][1]}</span></td><td>${x.firing === null ? '<span class="mut sm">只在監控平台算</span>' : `<span class="tag ${x.firing ? 'bad' : 'ok'}">${x.firing ? '會響' : '正常'}</span>`}</td></tr>`).join('')}</table>
           <div class="mut sm" style="margin-top:4px">「試算」用最近幾百則對話與這台目前的狀態，只是參考；正式告警由監控平台看最近 5–30 分鐘的變化（規則檔裡的 PromQL），流量太少時不判斷比例。</div></div></div></div>`;
+    const retCard = await A.retCard();
     return head('系統架構', '前台、中台、後台怎麼分工，一則問題怎麼流動，每一種資料放在哪裡。上半部是這套 PoC 目前實際的狀態，下半部是搬進行內的建議')
-      + prodCard + obsCard + coreCard + capCard + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
+      + prodCard + obsCard + retCard + coreCard + capCard + `<div class="card dt"><div class="h2">一、資料流<small>客戶問一句話，系統內部依序發生的事</small></div>
         <div class="lanes">
           <div class="lane"><i>前台</i>${box('① 通路', ['客戶 App／網銀（規劃）', '行員助理（先上線）', '只負責收問題、顯示回覆與按鈕'])}${box('⑨ 回覆', ['文字＋導向既有功能的按鈕', '主動提醒（經核准的文案）', '👍👎 回饋 → 回覆審核'])}</div>
           <div class="lane mid"><i>中台｜Agent Platform</i>
@@ -2188,6 +2193,33 @@ const A = {
   async coreDrill(sys, mode) { await guard(async () => { await api('POST', '/api/connectors/drill', {system: sys, mode: mode, minutes: 3}); toast(mode ? '已開始演練：這個系統 3 分鐘內查不到；到前台問問看' : '已結束演練'); await renderBack(); $('corecard') && $('corecard').scrollIntoView({block: 'start'}); }); },
   async capHttp() { await guard(async () => { toast('HTTP 實測中，大約 30 秒…', 'w'); await api('POST', '/api/capacity/http', {}); toast('✓ HTTP 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
   async capMon() { await guard(async () => { toast('實測中，大約 3 秒…', 'w'); await api('POST', '/api/capacity/monitor', {}); toast('✓ 監控查詢實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
+  async retCard() {
+    const r = await api('GET', '/api/retention'), st = r.status, d = S.tab.retDrill, ACT = {deid: '去識別化', delete: '刪除'};
+    const plus = (day, n) => { const t = new Date(day + 'T12:00:00'); t.setDate(t.getDate() + n); return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); };
+    const cc = r.rules[0], day = S.tab.retDay || plus(r.today, cc.days + 1), sum = o => Object.values(o).reduce((a, b) => a + b, 0);
+    const last = st.last && st.last.at ? `上次執行 ${esc(st.last.at.slice(5, 16))}（${st.last.by === '排程' ? '排程' : '手動'}）：去識別化 ${(+st.last.deid || 0).toLocaleString()}、刪除 ${(+st.last.deleted || 0).toLocaleString()}` : '還沒執行過（啟動後一分鐘內會先跑一次）';
+    const days = x => r.can_edit && !r.demo ? `<input type="number" class="retd" id="retd_${esc(x.key)}" value="${+x.days || 0}" min="0" style="width:84px"> 天` : (x.days ? `<b>${(+x.days).toLocaleString()}</b> 天` : '<b>不刪</b>');
+    const rows = r.rules.map(x => `<tr><td><b>${esc(x.name)}</b><div class="mut sm">${esc(x.what)}</div></td><td class="sm">${days(x)}<div><span class="tag ${x.action === 'deid' ? 'g' : 'bad'}">${ACT[x.action]}</span></div></td><td class="sm">${x.key === 'conv_row' && !x.days ? '—' : (+x.due || 0).toLocaleString() + (x.oldest ? `<div class="mut sm">最舊 ${esc(x.oldest)}</div>` : '')}</td></tr>`).join('');
+    const drill = d ? `<div class="note ${d.left || d.traces_left || d.links_left ? 'bad' : 'ok'}" id="retdrill" style="margin-top:8px"><b>演練結果（假設今天是 ${esc(d.today)}；在資料庫副本上跑，營運資料沒有動）</b><br>
+        去識別化 <b>${(+d.counts.conv_content || 0).toLocaleString()}</b> 則對話、刪除 <b>${(sum(d.counts) - (+d.counts.conv_content || 0)).toLocaleString()}</b> 筆其他紀錄（${r.rules.filter(x => x.key !== 'conv_content' && d.counts[x.key]).map(x => esc(x.name) + ' ' + (+d.counts[x.key]).toLocaleString()).join('、') || '沒有到期的'}），花 ${(+d.ms || 0).toLocaleString()} 毫秒${+d.before[0].waiting_review ? `；審核中的 ${(+d.before[0].waiting_review).toLocaleString()} 則等審完再處理` : ''}。<br>
+        到期的對話原文與客戶代號還剩 <b>${+d.left || 0}</b> 則、處理過程紀錄還剩 <b>${+d.traces_left || 0}</b> 則、同意與分組紀錄還連得回這些對話的 <b>${+d.links_left || 0}</b> 筆。<br>
+        成效數字：對話 ${(+d.report_before.n).toLocaleString()} → ${(+d.report_after.n).toLocaleString()} 則・答得出來 ${+d.report_before.answer_rate}% → ${+d.report_after.answer_rate}%・轉真人 ${+d.report_before.handoff_rate}% → ${+d.report_after.handoff_rate}%・一次解決 ${d.report_before.fcr == null ? '—' : +d.report_before.fcr + '%'} → ${d.report_after.fcr == null ? '—' : +d.report_after.fcr + '%'}・平均回覆 ${(+d.report_before.avg_ms).toLocaleString()} → ${(+d.report_after.avg_ms).toLocaleString()} 毫秒
+        ${d.same === true ? '<span class="tag ok">成效報告（含各情境、各通路）去識別化前後相同</span>' : d.same === false ? '<span class="tag bad">數字有變，請檢查</span>' : '<span class="mut sm">（這次也刪了整列，筆數會變少）</span>'}</div>` : '';
+    return `<div class="card dt" id="retcard"><div class="h2">個資保存期限：客戶講過的話留多久、到期怎麼清<small>每天自動執行：對話內容到期先去識別化（客戶講的話、回覆原文、客戶代號清掉，成效數字照算），再過更久才刪整列；天數改動走變更單，風控法遵核准</small></div>
+      <div class="kv2" style="margin-bottom:6px"><span class="tag ${st.enabled ? 'ok' : 'bad'}">${st.enabled ? `已啟用・每天 ${+st.run_hour} 點` : '未啟用：到期的個資不會被清'}</span><span class="sm">${last}</span><span class="sm">累計去識別化 <b>${(+st.total.deid).toLocaleString()}</b> 則、刪除 <b>${(+st.total.deleted).toLocaleString()}</b> 筆</span><span class="sm">保全中 <b>${+st.held}</b> 位客戶</span></div>
+      <div class="note b" style="margin-bottom:8px">${esc(st.note)}。審核中的對話（${(+cc.waiting_review || 0).toLocaleString()} 則已到期）等審完才處理；保全名單上的客戶（訴訟、爭議、主管機關調閱）到期也不動。部署多台時同一時間只有一台在執行；超過 2 天沒成功會通知值班。</div>
+      <table class="kgp retg"><tr><th>資料</th><th>保存多久・到期</th><th>今天到期</th></tr>${rows}${r.not_here.map(x => `<tr><td colspan="3"><b>${esc(x.what)}</b>：<span class="sm">${esc(x.how)}</span></td></tr>`).join('')}</table>
+      <div class="syn" style="margin-top:8px;flex-wrap:wrap">${r.can_drill ? `<label class="sm">假設今天是 <input type="date" id="retday" value="${esc(day)}"></label><button class="b" data-fp="${ONK}" data-onclick="A.retDrill()">在副本上演練</button>` : '<span class="mut sm">演練由系統管理員、數據團隊、風控法遵執行</span>'}
+        ${r.can_edit && !r.demo ? `<button class="b l" data-fp="${ONK}" data-onclick="A.retSave()">天數送出覆核</button>` : ''}${r.can_run ? `<button class="b bad" data-fp="${ONK}" data-onclick="A.retRun()">立即清除到期資料</button>` : ''}
+        <span class="mut sm">${r.demo ? '示範模式不開放修改天數與實際清除（任何人都能冒充管理員）；演練不動營運資料，可以放心按。' : '演練只動資料庫副本；「立即清除」會刪資料、不可復原，平常交給每天的排程。'}</span></div>${drill}</div>`;
+  },
+  async retDrill() { await guard(async () => { const day = ($('retday') || {}).value || ''; S.tab.retDay = day; toast('演練中：複製資料庫到記憶體再跑…', 'w');
+    S.tab.retDrill = await api('POST', '/api/retention/drill', {today: day}); toast('✓ 演練完成（營運資料沒有動）'); await renderBack(); const c = $('retdrill'); if (c) c.scrollIntoView({block: 'center'}); }); },
+  async retSave() { await guard(async () => { const cur = (await api('GET', '/api/retention')).policy, body = Object.assign({}, cur, {days: Object.assign({}, cur.days || {})});
+    document.querySelectorAll('.retd').forEach(i => { body.days[i.id.slice(5)] = parseInt(i.value, 10); });
+    const ch = await api('PUT', '/api/cfg/settings/retention', {body}); toast(`已送出覆核（#${ch.id}），風控法遵核准後生效`, 'w'); await renderBack(); }); },
+  async retRun() { await guard(async () => { if (!confirm('立即清除所有已到期的資料：對話內容去識別化、其他到期紀錄刪除，不可復原。確定嗎？')) return;
+    const r = await api('POST', '/api/retention/run', {confirm: '清除到期資料'}); toast(`✓ 已處理：去識別化 ${r.deid}、刪除 ${r.deleted}（已寫稽核）`); await renderBack(); }); },
   async capRun() { await guard(async () => { toast('實測中，大約 15 秒…', 'w'); await api('POST', '/api/capacity/run', {}); toast('✓ 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },
   async capAssume() { const q = [...document.querySelectorAll('[id^=cap_]')].map(i => i.id.slice(4) + '=' + encodeURIComponent(i.value)).join('&'); S.tab.capq = '?' + q; await guard(renderBack); },
   async nudgeSim(kind) { await guard(async () => { S.simRes = await api('POST', '/api/nudge-sim', {customer: S.cust, event: kind, hour: S.evNight ? 23 : 10}); S.pushHidden = 0; await loadFront(); renderFront(); }); },

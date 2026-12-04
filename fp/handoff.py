@@ -185,7 +185,7 @@ MANUAL = [
     ("身分", "管理平台接行內單一登入，員工群組對應平台角色", "資訊處"),
     ("金鑰", "FP_AUDIT_KEY、FP_CORE_TOKEN、模型金鑰放金鑰管理系統，定期輪替", "資安"),
     ("資料", "正式資料庫的備份、還原演練與保存年限（對話、同意紀錄、稽核）", "資訊處"),
-    ("資料", "對話與軌跡的保存期限與到期刪除（見 05_資料與個資盤點）", "法遵"),
+    ("資料", "核定個資保存天數（平台已每天自動去識別化與刪除，天數目前是示意值；見 05_資料與個資盤點 第三節）與保全名單的申請流程", "法遵"),
     ("監控", "存取紀錄（FP_ACCESS_LOG=json）與執行軌跡（OTLP）接進行內日誌與監控平台", "資訊處"),
     ("稽核", "日誌平台保留 type=finpulse.audit_anchor 的紀錄（平台改不到）；稽核單位定期匯出，用 tools/audit_anchor_check.py 對資料庫比對", "稽核"),
     ("監控", "Prometheus 抓 /metrics、載入 03_部署範本/prometheus-alerts.yml，Alertmanager 依嚴重度通知值班（critical 叫醒人、warning 上班時間處理）", "資訊處"),
@@ -402,10 +402,25 @@ def _data(store, cfg):
                       "## 二、設定集合（業務設定，變更走變更單）", "",
                       _md_table(["集合", "名稱", "變更風險", "誰可以改", "目前份數"],
                                 [(f"`{c}`", (pol.get(c) or {}).get("name", ""), (pol.get(c) or {}).get("risk", "—"), "、".join((pol.get(c) or {}).get("editors", [])), len(cfg[c])) for c in colls]), "",
-                      "## 三、不在資料庫的東西", "",
+                      "## 三、個資保存期限（目前設定，`settings/retention`；平台每天自動執行）", "",
+                      _retention_md(store, cfg), "",
+                      "## 四、不在資料庫的東西", "",
                       "- 金鑰與憑證：只在環境變數（見 02_環境變數.md），不進資料庫、稽核、匯出檔。",
                       "- 知識庫：Markdown 資料夾（FP_VAULT），生效的版本同時存在設定庫。",
                       "- 模擬客戶母體：示範用、由編號算出，正式環境不使用。", ""])
+
+
+def _retention_md(store, cfg):
+    from . import retention
+    st, rules = retention.status(store, cfg), retention.preview(store, cfg)
+    act = {"deid": "去識別化（原文、軌跡、客戶代號清掉，統計欄位留下）", "delete": "刪除"}
+    head = (f"{'已啟用' if st['enabled'] else '**未啟用**'}；每天 {st['run_hour']} 點執行，上次成功：{st['last_ok_at'] or '還沒執行過'}；"
+            f"累計去識別化 {st['total']['deid']:,} 則、刪除 {st['total']['deleted']:,} 筆；保全名單 {st['held']} 位客戶（保存期限到了也不動）。"
+            f"{st['note']}。審核中的對話等審完才處理。超過 2 天沒有成功執行會發告警 FinPulseRetentionStale。")
+    rows = [(r["name"], r["what"], "、".join(f"`{t}`" for t in r["tables"]), (f"{r['days']:,} 天" if r["days"] else "不刪"), act[r["action"]], r["due"]) for r in rules]
+    rows += [(a, "", "", "—", b, "—") for a, b in retention.NOT_HERE]
+    return "\n".join([head, "", _md_table(["資料", "內容", "資料表", "保存多久", "到期怎麼處理", "目前到期待處理"], rows), "",
+                      "正式環境建議：對話與軌跡表依月份分區，到期整個分區卸除；資料庫備份檔的保存期限不可長於上表，否則還原會把已清除的個資帶回來。"])
 
 
 def _agents(cfg):

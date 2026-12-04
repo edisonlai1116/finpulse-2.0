@@ -873,10 +873,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         if kb_gap is not None and not simulated:
             near = f"《{kb_gap['title']}》〈{kb_gap['heading']}〉" if kb_gap else ""
             store.bump("INSERT INTO kb_gaps VALUES(?,?,?,?,?,?,?)", (safe_text, customer["name"], channel, near, 1, now(), "待處理"),
-                       "UPDATE kb_gaps SET count=count+1, at=?, status=CASE WHEN status='已建草稿' THEN status ELSE '待處理' END WHERE question=?", (now(), safe_text))  # 已有人接手補內容的不重開
+                       "UPDATE kb_gaps SET count=count+1, at=?, customer=?, status=CASE WHEN status='已建草稿' THEN status ELSE '待處理' END WHERE question=?", (now(), customer["name"], safe_text))  # 已有人接手補內容的不重開；客戶記最後一位問的（保存期限從最後一次被問到起算，不會留著幾年前第一位客戶）
         for w in unknown:
             store.bump("INSERT INTO unmatched VALUES(?,?,?,?,?)", (w, safe_text, customer["name"], 1, now()),
-                       "UPDATE unmatched SET count=count+1, at=? WHERE term=?", (now(), w))
+                       "UPDATE unmatched SET count=count+1, at=?, customer=? WHERE term=?", (now(), customer["name"], w))
     return {"conv_id": conv_id, "session_id": session_id, "reply": reply, "trace": trace, "spans": spans,
             "traceparent": otel.traceparent(otel.current().ctx) if conv_id and otel.current() and otel.current().ctx else None,
             "meta": {"out_of_scope": out_scope, "skills": skills_run, "agents": agents_run, "risk": risk, "ok": ok, "handoff": handoff, "unknown": unknown, "made_by": made_by,

@@ -171,6 +171,7 @@ def evidence(store, cfg, active=None, facts=None):
         # 對話相關的數字走預先彙總的計數器（fp/rollup.py：由對話紀錄即時補算，不是另一份資料），大量對話時合規頁不會拖慢客戶發問
         "conversations": rollup.get(ro, "c.n"), "handoffs": rollup.get(ro, "c.ho"), "traces": rollup.get(ro, "c.tr"),
         "reviews_pending": ro["pending_reviews"], "reviews_done": ro["reviews_done"], "guard_hits": rollup.get(ro, "c.guarded"),
+        "retention": _retention(store, cfg),
         "pii": bool(on("input_pii")), "inject": bool(on("input_block")), "banned": sum(len(x.get("words", [])) for x in on("output_banned")),
         "nudge": dict((cfg["settings"].get("nudge") or {}), rules=len([r for r in cfg.get("nudges", {}).values() if r.get("status") == "已上架"]),
                       blocked=_n(store, "SELECT COUNT(*) n FROM nudges_sent WHERE status='被擋下'"), sent=_n(store, "SELECT COUNT(*) n FROM nudges_sent WHERE status IN ('已送出','已點開')")),
@@ -213,6 +214,16 @@ def _keys(store, cfg):
             "soon": len([k for k in st if k["state"] in ("即將到期", "輪替中，即將停用")]), "no_expiry": len([k for k in st if not k["expires"]]),
             "retired": len([k for k in st if k["state"] == "已停用"]),
             "expiry": all(k["expires"] for k in st)}
+
+
+def _retention(store, cfg):
+    from . import retention
+    st, p = retention.status(store, cfg), retention.policy(cfg)
+    if not st["enabled"]:
+        return "個資保存期限未啟用"
+    last = st["last_ok_at"][:16] if st["last_ok_at"] else "還沒執行過"
+    return (f"保存期限：對話內容 {p['days']['conv_content']} 天後去識別化、同意紀錄 {p['days']['consents']} 天、事件 {p['days']['events']} 天；"
+            f"每天 {p.get('run_hour', 3)} 點執行，上次成功 {last}；累計去識別化 {st['total']['deid']:,} 則、刪除 {st['total']['deleted']:,} 筆；保全中 {st['held']} 位客戶")
 
 
 def _item(src, ref, ask, how, status, proof, gap="", page=""):
@@ -296,7 +307,7 @@ def controls(e):
         _item(B, "安全控管｜應用與工作負載", "限制可呼叫的工具（最小權限）", "Agent 只能透過工具閘道取資料；沒授權的工具呼叫不到；上架前檢查情境需要的工具都已授權", OK,
               f"工具 {e['tools']} 個，全部登記來源與權限" + (f"；模型規劃模式可自己挑的只有 {len(e['plan_tools'])} 個查詢類工具，寫入類與核准文案不交給模型" if e["plan_on"] else "；模型規劃模式已關閉"), "", "tools"),
         _item(B, "安全控管｜資料", "保護敏感資料", "輸入個資遮蔽、工具唯讀、輪廓只取級距、對客內容只引用有來源的已發布筆記", OK if e["pii"] else PART,
-              f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}", "資料庫加密、欄位級遮罩、保存期限要依行內規範在導入時設定", "guardrails"),
+              f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}；{e['retention']}", "資料庫加密與欄位級遮罩要依行內規範在導入時設定（PoC 用 SQLite 未加密：正式改行內資料庫的透明加密或磁碟加密）；保存天數是示意值，要由法遵核定", "arch"),
         _item(B, "安全控管｜行為控制", "可限制、可阻斷", "護欄在輸入、推薦、輸出各一道；高風險情境直接轉真人；個別 Agent 與工具可停用", OK,
               f"啟用中的護欄 {e['guardrails_on']} 條；觸發過 {e['guard_hits']} 則", "", "guardrails"),
         _item(B, "安全控管｜可視性與分析", "可觀測、可回溯", "每則對話有完整執行軌跡，匯出與主動推送都用 OpenTelemetry 格式、名稱對齊 GenAI 語意慣例（invoke_agent／execute_tool／chat），行內監控不用另寫轉換；App 帶 traceparent 來可串成同一條追蹤；另有營運指標、稽核紀錄", OK,
@@ -308,7 +319,7 @@ def controls(e):
         _item(C, "第 4 條｜人類自主", "AI 的應用要尊重人的自主與決定", "客戶說要找真人就轉接；高風險情境的判定一律轉真人；代客戶辦理（含暫停卡片）每次都先問、客戶按同意才做", OK if e["high_handoff"] else PART,
               f"轉真人的對話 {e['handoffs']} 則；寫入工具 {e['tools_consent']} 個，全部需客戶當下同意", "", "roles"),
         _item(C, "第 4 條｜隱私保護與資料治理", "避免不必要的個人資料蒐集、處理及利用", "客戶輸入的卡號、身分證字號、手機在進紀錄與模型前遮蔽；模擬客戶不產生身分證、生日、地址、電話；輪廓只取級距", OK if e["pii"] else PART,
-              "個資遮蔽護欄" + ("啟用中" if e["pii"] else "未啟用"), "", "guardrails"),
+              "個資遮蔽護欄" + ("啟用中" if e["pii"] else "未啟用") + "；" + e["retention"], "" if "未啟用" not in e["retention"] else "個資保存期限未啟用：到期的對話不會被清", "guardrails"),
         _item(C, "第 4 條｜資安與安全", "建立資安防護，防範安全威脅及攻擊", "輸入、推薦、輸出三道護欄；紅隊題庫定期攻擊自己並出報告", OK if rt_ok else PART,
               (f"紅隊測試 {rt['passed']}／{rt['total']}（{rt['at'][:16]}）" if rt else "還沒執行紅隊測試"), "弱點掃描、滲透測試要在導入時由資安單位執行", "evals"),
         _item(C, "第 4 條｜透明與可解釋", "AI 的產出要適當揭露或標記", "對客通路開場揭露用 AI；知識型回答附來源與查核日；每則回覆有執行軌跡", OK if disc_ok else PART,

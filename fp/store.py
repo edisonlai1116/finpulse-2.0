@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS changes(id INTEGER PRIMARY KEY AUTOINCREMENT, coll TE
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, action TEXT, target TEXT, detail TEXT, prev TEXT, hash TEXT);
 CREATE TABLE IF NOT EXISTS conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, at TEXT, channel TEXT, customer_id TEXT,
   text TEXT, reply TEXT, agents TEXT, skills TEXT, ok INTEGER, risk TEXT, handoff INTEGER, latency_ms INTEGER, tokens INTEGER, cost REAL,
-  guards TEXT, review_reason TEXT, review_status TEXT, review_by TEXT, review_note TEXT, simulated INTEGER DEFAULT 0, ab TEXT DEFAULT '', usage_kind TEXT DEFAULT 'est');
+  guards TEXT, review_reason TEXT, review_status TEXT, review_by TEXT, review_note TEXT, simulated INTEGER DEFAULT 0, ab TEXT DEFAULT '', usage_kind TEXT DEFAULT 'est', purged INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS traces(conv_id INTEGER PRIMARY KEY, spans TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, conv_id INTEGER, type TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, customer_id TEXT, channel TEXT, state TEXT, updated_at TEXT);
@@ -54,6 +54,18 @@ CREATE INDEX IF NOT EXISTS events_type ON events(type);
 CREATE INDEX IF NOT EXISTS audit_action ON audit(action);
 """
 
+# 要等舊資料庫補完欄位才能建的索引（保存期限，fp/retention.py）：conv_live 只放還沒去識別化的對話，夜間清理不必掃過幾年的舊資料
+LATE = """
+CREATE INDEX IF NOT EXISTS conv_live ON conversations(at) WHERE purged=0;
+CREATE INDEX IF NOT EXISTS conv_at ON conversations(at);
+CREATE INDEX IF NOT EXISTS events_at ON events(at);
+CREATE INDEX IF NOT EXISTS nudges_at ON nudges_sent(at);
+CREATE INDEX IF NOT EXISTS sessions_upd ON sessions(updated_at);
+CREATE INDEX IF NOT EXISTS consents_at ON consents(at);
+CREATE INDEX IF NOT EXISTS ab_log_at ON ab_log(at);
+CREATE TABLE IF NOT EXISTS sysmeta(k TEXT PRIMARY KEY, v TEXT);
+"""
+
 
 def now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
@@ -80,6 +92,9 @@ class Store:
                 self.db.execute("ALTER TABLE conversations ADD COLUMN ab TEXT DEFAULT ''")
             if "usage_kind" not in [r["name"] for r in self.db.execute("PRAGMA table_info(conversations)")]:  # 舊版資料庫：之前的用量與回覆時間是估算值，標成 est，不算進成效報告
                 self.db.execute("ALTER TABLE conversations ADD COLUMN usage_kind TEXT DEFAULT 'est'")
+            if "purged" not in [r["name"] for r in self.db.execute("PRAGMA table_info(conversations)")]:  # 舊版資料庫：保存期限到期去識別化的標記（fp/retention.py）
+                self.db.execute("ALTER TABLE conversations ADD COLUMN purged INTEGER DEFAULT 0")
+            self.db.executescript(LATE)
             self.db.commit()
             self._seal()
 

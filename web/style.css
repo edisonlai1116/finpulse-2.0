@@ -384,6 +384,7 @@ div.m.a.cs{border:1.5px solid var(--navy);background:#F3F6FB}div.m.a.cs .lb{back
 .m .cta.l{background:#fff;color:var(--navy);border:1px solid var(--line)}
 
 table.kgp tr.hl td{background:var(--goldbg)}
+#main table.retg td:first-child{white-space:normal;width:auto;color:inherit;font-weight:400}#main table.retg td:nth-child(2){white-space:nowrap}
 /* 灰度發布 */
 .ro .rosp{position:relative;height:26px;background:var(--gray);border-radius:6px;overflow:hidden;margin:2px 0 10px}
 .ro .rosp i{position:absolute;left:0;top:0;bottom:0;background:var(--gold);opacity:.85}

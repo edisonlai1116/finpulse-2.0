@@ -55,6 +55,12 @@ SETTINGS = [
                                 "恢復這張卡": {"tool": "unfreeze_card", "confirm": "要幫您恢復{card}的交易嗎？恢復後就可以正常刷卡。如果卡片仍下落不明，或還有不明的交易，建議先不要恢復、請專員協助確認。",
                                            "done": "已恢復{card}的交易，可以正常刷卡了。", "undo": "如果又擔心被冒用，可以再請我暫停。"}}},
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
+    # 個資保存期限（fp/retention.py）：對話內容到期先去識別化、統計列再過更久才刪；天數是示意值，正式上線前由法遵核定。改這份屬高風險（縮短＝提早刪資料，不可復原）
+    {"id": "retention", "name": "資料保存期限", "enabled": True, "run_hour": 3,
+     "days": {"conv_content": 180, "conv_row": 1825, "sessions": 1, "events": 365, "nudges": 365, "gaps": 180, "ab": 365, "consents": 1825, "consent_asks": 7},
+     "note": "天數為示意值，正式上線前由法遵依行內個資保存規範核定"},
+    # 保全名單（legal hold）：訴訟、爭議、主管機關調閱中的客戶，保存期限到了也不動；各環境自己的（不跟著環境搬遷）
+    {"id": "legal_hold", "name": "保全名單", "customers": [], "note": ""},
     # 使用者層限流（每分鐘補幾則 per_min、最多可連續 burst 則）：對話與代辦依「登入身分＋來源位址」、對外 API 依客戶（fp/ratelimit.py）
     {"id": "limits", "name": "每位使用者的上限", "chat": {"per_min": 30, "burst": 15}, "act": {"per_min": 20, "burst": 10}, "v1_customer": {"per_min": 20, "burst": 10},
      "customer_view": {"per_min": 30, "burst": 20}, "view_alert": 20},

@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -160,6 +160,8 @@ def cfg_list(req, coll):
 def _account_coll(req, coll, doc_id):
     if coll == "users" or (coll == "settings" and doc_id == "security"):
         not_in_demo(req, "新增或修改帳號與密碼政策")
+    if coll == "settings" and doc_id in ("retention", "legal_hold"):  # 縮短保存期限＝提早刪資料；示範模式任何人都能冒充風控法遵核准
+        not_in_demo(req, "修改資料保存期限與保全名單")
 
 
 @route("PUT", "/api/cfg/([a-z_]+)/([A-Za-z0-9_\\-]+)")
@@ -334,13 +336,31 @@ def package_preview(req):
     return migrate.diff(STORE.snapshot(), req.body.get("package"))
 
 
+def _pkg_retention(req, colls):
+    """示範模式任何人都能冒充風控法遵：不能用設定包繞過「保存期限不能在示範模式修改」。"""
+    if req.auth_mode != "demo" or not isinstance(colls, dict):
+        return
+    cur = STORE.snapshot()["settings"].get("retention")
+    for d in colls.get("settings") or []:
+        if isinstance(d, dict) and d.get("id") == "retention" and d != cur:
+            not_in_demo(req, "用設定包修改資料保存期限")
+
+
 @route("POST", "/api/package/submit")
 def package_submit(req):
+    _pkg_retention(req, (req.body.get("package") or {}).get("collections") if isinstance(req.body.get("package"), dict) else None)
     return migrate.submit(STORE, req.user, req.body.get("package"), str(req.body.get("note") or ""))
 
 
 @route("POST", "/api/package/(\\d+)/(approve|reject|revert)")
 def package_decide(req, mid, act):
+    if act == "approve":
+        row = STORE.q("SELECT payload FROM migrations WHERE id=?", (int(mid),))
+        if row:
+            try:
+                _pkg_retention(req, json.loads(row[0]["payload"] or "{}"))
+            except ValueError:
+                pass
     if act == "revert":
         out, notes = migrate.revert(STORE, req.user, mid)
     else:
@@ -1618,6 +1638,67 @@ def handoff_get(req):
         "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH}})
     STORE.audit(req.user, "下載交接包", __version__, f"{len(files)} 個檔案")
     return Raw(data, "application/zip", name)
+
+
+RETENTION_RUN_ROLES = ("admin", "risk")
+RETENTION_DRILL_ROLES = ("admin", "data", "risk")  # 稽核是唯讀角色：入口統一擋 POST，看得到試算與上次執行
+
+
+def _day(v):
+    v = str(v or "").strip()
+    if not v:
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        raise Http(400, "日期要是 YYYY-MM-DD")
+    try:
+        datetime.strptime(v, "%Y-%m-%d")
+    except ValueError:
+        raise Http(400, "日期不存在")
+    if not "2000-01-01" <= v <= "2100-12-31":
+        raise Http(400, "日期要在 2000 到 2100 年之間")
+    return v
+
+
+@route("GET", "/api/retention")
+def retention_get(req):
+    """個資保存期限：每一項保存多久、到期怎麼處理、今天（或假設的那天）有幾筆到期、上次執行、保全名單人數。只數不動。"""
+    cfg = STORE.snapshot()
+    today = _day(req.query.get("today"))
+    role = req.user.get("role")
+    return {"rules": retention.preview(STORE, cfg, today), "today": today or datetime.now().strftime("%Y-%m-%d"), "status": retention.status(STORE, cfg),
+            "policy": retention.policy(cfg), "not_here": [{"what": a, "how": b} for a, b in retention.NOT_HERE],
+            "can_edit": role in ("admin", "data"), "can_run": role in RETENTION_RUN_ROLES and req.auth_mode != "demo",
+            "can_drill": role in RETENTION_DRILL_ROLES, "demo": req.auth_mode == "demo", "hold": retention.hold(cfg) if role in RETENTION_DRILL_ROLES + ("auditor",) else []}
+
+
+@route("POST", "/api/retention/drill")
+def retention_drill(req):
+    """演練：把資料庫複製到記憶體、假設今天是某一天跑一次，看處理了多少、花多久、成效數字有沒有變。營運資料不動。"""
+    if req.user.get("role") not in RETENTION_DRILL_ROLES:
+        raise governance.Forbidden(f"保存期限演練給系統管理員、數據團隊與風控法遵，{req.user.get('role_name', '')}沒有這個權限")
+    today = _day(req.body.get("today")) or datetime.now().strftime("%Y-%m-%d")
+    try:
+        r = retention.drill(STORE, STORE.snapshot(), today)
+    except ValueError as e:
+        raise Http(400, str(e))
+    if r is None:
+        raise Http(409, "另一個人正在演練（每次要一份資料庫大小的記憶體），請稍後再按")
+    STORE.audit(req.user, "保存期限演練（副本）", today, f"去識別化 {r['counts']['conv_content']:,}、刪除 {sum(v for k, v in r['counts'].items() if k != 'conv_content'):,}；{r['ms']:,} 毫秒；營運資料未變動")
+    return r
+
+
+@route("POST", "/api/retention/run")
+def retention_run(req):
+    """立即處理一次到期資料（平常由每天的排程做）。會刪資料、不可復原：只給系統管理員與風控法遵，示範模式不開放（任何人都能冒充）。"""
+    if req.user.get("role") not in RETENTION_RUN_ROLES:
+        raise governance.Forbidden(f"立即執行保存期限處理只給系統管理員與風控法遵，{req.user.get('role_name', '')}沒有這個權限")
+    not_in_demo(req, "立即清除到期資料（會刪資料、不可復原；請用演練）")
+    if req.body.get("confirm") != "清除到期資料":
+        raise Http(400, "需要確認字串")
+    r = retention.run(STORE, STORE.snapshot(), req.user)
+    if r.get("busy"):
+        raise Http(409, "另一台或另一個請求正在處理，請稍後再看結果")
+    return r
 
 
 @route("GET", "/api/capacity")
@@ -3003,7 +3084,8 @@ def main():
             print("找不到啟用中的系統管理員帳號。", flush=True)
         return
     restored = backup.restore_on_start(STORE)  # 雲端示範站：硬碟是暫時的，先把同仁問過的對話從備份放回來
-    if restored:
+    if restored:  # 備份裡可能有已經到期的：還原後馬上照保存期限處理一次，不等到明天
+        threading.Thread(target=lambda: retention.run(STORE, STORE.snapshot(), "排程"), daemon=True).start()
         print("已還原測試紀錄：" + "、".join(f"{k} {v} 筆" for k, v in restored.items() if v), flush=True)
     # 雲端示範站（Render 免費方案）只有約十分之一顆 CPU，而且閒置休眠後每次喚醒都從頭開始：先開門接客，
     # 模擬流量在背景補、知識庫檢查與客戶母體索引晚一點再做（最低優先），第一個進來的人不用等、也不會卡
@@ -3023,6 +3105,7 @@ def main():
     if not prod_env() and connectors.mode() == "mock":  # 模擬客戶母體只給示範與測試；正式環境、接了行內系統都不建
         _later(90, lambda: population.index_async(STORE))  # 另開程序（最低優先）建立模擬客戶的索引，不擋住啟動
     _later(30, lambda: knowledge.health(STORE.snapshot()))  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
+    retention.start(STORE)  # 個資保存期限：每天到點把到期的對話內容去識別化、其他紀錄刪除（多台時只有一台在跑）
     anchor.start(STORE)  # 稽核鏈尾定期送到外部（FP_AUDIT_ANCHOR）＋背景驗證，被刪尾或重算會發資安告警
     threading.Thread(target=lambda: rollup.refresh(STORE), daemon=True).start()  # 舊資料庫升級後第一次：在背景把監控計數器補算好（每批放開鎖，不擋發問）
     vectors.sync_async(STORE)

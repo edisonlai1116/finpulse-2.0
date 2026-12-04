@@ -166,6 +166,11 @@ def checks(store, cfg, boot=None, env=None):
               "正式資料庫只能由行內流程備份還原", "啟動指令拿掉 --reset"))
     add(_item("資料", "rate_limit", "每位使用者的上限有開", MUST, ratelimit.enabled(), "開" if ratelimit.enabled() else "FP_RATE_LIMIT=0 關掉了",
               "一個人狂送不會吃光伺服器與模型額度", "拿掉 FP_RATE_LIMIT"))
+    from . import retention
+    rp = retention.policy(cfg)
+    add(_item("資料", "retention", "個資保存期限有開（到期的客戶對話自動去識別化、其他紀錄刪除）", SHOULD, bool(rp.get("enabled")),
+              f"開：對話內容 {rp['days']['conv_content']} 天後去識別化、每天 {rp.get('run_hour', 3)} 點執行" if rp.get("enabled") else "關閉（到期的個資不會被清）",
+              "天數經法遵核定；每天執行，超過 2 天沒跑會告警", "系統架構 →「個資保存期限」送出變更單（風控法遵核准）"))
 
     # ---- 維運
     add(_item("維運", "prod_flag", "標明這是正式環境", MUST, prod_env(env), "FP_ENV=prod" if prod_env(env) else "沒有標明（下載原始碼等開發入口還開著）",

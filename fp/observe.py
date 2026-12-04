@@ -115,6 +115,9 @@ def alerts(cfg):
         {"name": "FinPulseHandoffHigh", "severity": "warning", "for": "30m", "what": f"轉真人比例高於 {hr:.0%}（客服中心人力要準備；30 分鐘內至少 {MIN_N} 則才判斷）",
          "expr": f"max(rate(finpulse_conversations_handoff_total[30m])) / max(rate(finpulse_conversations_total[30m])) > {hr:g} {enough}",
          "check": lambda m: m["recent_n"] >= MIN_N and m["recent_ho"] / m["recent_n"] > hr},
+        {"name": "FinPulseRetentionStale", "severity": "warning", "for": "1h", "what": "個資保存期限的到期處理超過 2 天沒有成功執行（到期的客戶對話沒清掉，違反保存規範）",
+         "expr": "(time() - max(finpulse_retention_last_success_seconds)) > 172800 and on() (time() - min(finpulse_process_start_time_seconds)) > 172800 and on() max(finpulse_retention_enabled) == 1",
+         "check": lambda m: m["ret_on"] == 1 and time.time() - max(m["ret_ok"], START) > 172800},
         {"name": "FinPulseRateLimited", "severity": "info", "for": "10m", "what": "每位使用者的上限持續擋人（可能是腳本狂送，或上限設太低）",
          "expr": "sum(rate(finpulse_rate_limited_total[5m])) > 1", "check": lambda m: None},
     ]
@@ -132,13 +135,16 @@ def _now(store, ready):
     top = r.get("top", 0)
     rec = store.q("SELECT ok, handoff, latency_ms FROM conversations WHERE id > ? ORDER BY id", (max(0, top - RECENT),))  # 主鍵範圍，不掃整張表
     an = anchor.status(store)
+    from . import retention
+    rs = retention.status(store, store.snapshot())
     lat = sorted(x["latency_ms"] or 0 for x in rec)
     return {"recent_n": len(rec), "recent_ok": sum(x["ok"] for x in rec), "recent_ho": sum(x["handoff"] for x in rec),
             "recent_p95_s": (lat[max(0, int(len(lat) * 0.95) - 1)] / 1000) if lat else 0,
             "r": r, "http": http, "rl": rl, "sec": sec, "sec_recent": sec_recent, "breaker": br, "ready": 1 if ready else 0,
             "n": rollup.get(r, "c.n"), "ok": rollup.get(r, "c.ok"), "ho": rollup.get(r, "c.ho"), "p95_s": rollup.quantile(r, 0.95) / 1000,
             "http_total": sum(http.values()), "http_5xx": sum(v for (a, c), v in http.items() if c == "5xx"), "breaker_open": len(br),
-            "audit_ok": 1 if an["chain_ok"] else 0, "anchor_ext": 1 if an["external"] else 0, "anchor_last": an["last_ext_ok"], "anchor_err": an["errors"]}
+            "audit_ok": 1 if an["chain_ok"] else 0, "anchor_ext": 1 if an["external"] else 0, "anchor_last": an["last_ext_ok"], "anchor_err": an["errors"],
+            "ret_on": 1 if rs["enabled"] else 0, "ret_ok": rs["last_ok_ts"], "ret_total": rs["total"]}
 
 
 def render(store, ready=True, version=""):
@@ -170,6 +176,10 @@ def render(store, ready=True, version=""):
     metric("finpulse_audit_anchor_last_sent_seconds", "gauge", "Last time an audit anchor reached an external sink from this instance (unix seconds, 0 = never)",
            [({}, round(m["anchor_last"], 3))])
     metric("finpulse_audit_anchor_errors_total", "counter", "Audit anchors that failed to reach an external sink on this instance", [({}, m["anchor_err"])])
+    metric("finpulse_retention_enabled", "gauge", "1 if expired personal data is cleaned up daily (settings/retention)", [({}, m["ret_on"])])
+    metric("finpulse_retention_last_success_seconds", "gauge", "Last successful retention run (unix seconds, 0 = never; shared database, use max())", [({}, round(m["ret_ok"], 3))])
+    metric("finpulse_retention_rows_total", "counter", "Rows handled by retention since the database was created (shared database, use max())",
+           [({"action": "deidentify"}, m["ret_total"]["deid"]), ({"action": "delete"}, m["ret_total"]["deleted"])])
     metric("finpulse_ready", "gauge", "1 if this instance is ready to serve (same as /readyz)", [({}, m["ready"])])
     metric("finpulse_process_start_time_seconds", "gauge", "Start time of this instance (unix seconds)", [({}, round(START, 3))])
     return "\n".join(out) + "\n"
@@ -187,7 +197,9 @@ def view(store, cfg, ready=True):
             ("這台的請求數", f"{m['http_total']:,}（5xx {m['http_5xx']:,}）", "finpulse_http_requests_total"),
             ("行內系統斷路", "、".join(sorted(m["breaker"])) or "沒有", "finpulse_core_breaker_open"),
             ("資安告警（累計）", f"{m['sec']:,} 次", "finpulse_security_alerts_total"),
-            ("稽核紀錄完整", "是" if m["audit_ok"] else "否（看稽核紀錄頁）", "finpulse_audit_chain_ok")]
+            ("稽核紀錄完整", "是" if m["audit_ok"] else "否（看稽核紀錄頁）", "finpulse_audit_chain_ok"),
+            ("個資保存期限", ("每天執行；上次成功 " + time.strftime("%m/%d %H:%M", time.localtime(m["ret_ok"]))) if m["ret_on"] and m["ret_ok"] else "已啟用、還沒跑過" if m["ret_on"] else "未啟用",
+             "finpulse_retention_last_success_seconds")]
     return {"configured": bool(token()), "path": "/metrics",
             "key": [{"what": w, "now": v, "metric": k} for w, v, k in keys],
             "alerts": [{"name": a["name"], "severity": a["severity"], "for": a["for"], "what": a["what"], "expr": a["expr"], "firing": _try(a["check"], m)}
