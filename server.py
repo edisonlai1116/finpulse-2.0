@@ -142,7 +142,8 @@ def bootstrap(req):
     return {"user": req.user, "users": [req.user] if front and req.auth_mode != "demo" else [governance.user_of(STORE, u) for u in cfg["users"]], "policies": [] if front else list(cfg["policies"].values()),
             "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers, "write_actions": list(actions.catalog(cfg)), "carry_kinds": tools.CARRY_KINDS,
             "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"], "prod": prod_env(), "voice": voice.status(llm.CONN, GATE.hosted),
-            "auth": {"mode": req.auth_mode, "mode_name": accounts.MODES[req.auth_mode], "pinned": bool(accounts.pinned()), "must_change": req.must_change}}
+            "auth": {"mode": req.auth_mode, "mode_name": accounts.MODES[req.auth_mode], "pinned": bool(accounts.pinned()), "must_change": req.must_change},
+            "audit_roles": list(AUDIT_ROLES)}
 
 
 @route("GET", "/api/cfg/([a-z_]+)")
@@ -218,6 +219,14 @@ def impact(req, cid):
     return out
 
 
+AUDIT_ROLES = accounts.AUDIT_ROLES
+
+
+def _audit_reader(req):
+    if req.user.get("role") not in AUDIT_ROLES:
+        raise Http(403, "稽核紀錄只有稽核、風控法遵與系統管理員可以查看")
+
+
 def _audit_rows(q, limit):
     where, args = [], []
     for col, key in (("who", "who"), ("action", "action")):
@@ -239,6 +248,7 @@ def _audit_rows(q, limit):
 
 @route("GET", "/api/audit")
 def audit(req):
+    _audit_reader(req)
     total = STORE.q("SELECT COUNT(*) n FROM audit")[0]["n"]
     return {"items": _audit_rows(req.query, 300), "total": total, "anchor": anchor.status(STORE),
             "actions": [r["action"] for r in STORE.q("SELECT action, COUNT(*) n FROM audit GROUP BY action ORDER BY n DESC LIMIT 40")]}
@@ -247,6 +257,7 @@ def audit(req):
 @route("GET", "/api/audit/verify")
 def audit_verify(req):
     """從頭驗整條雜湊鏈，再拿錨點（資料庫裡的＋外部檔案的）對鏈尾：最後幾筆被刪、整條重算也驗得出來（審查 V11）。"""
+    _audit_reader(req)
     v = STORE.audit_verify()
     v["anchor"] = anchor.check(STORE)
     v["chain_ok"] = v["ok"]
@@ -257,12 +268,14 @@ def audit_verify(req):
 @route("GET", "/api/audit/drill")
 def audit_drill(req):
     """竄改演練：在記憶體副本上做五種竄改，比較只靠雜湊鏈與加上外部錨點抓不抓得到。不動正式紀錄。"""
+    _audit_reader(req)
     return anchor.drill(STORE)
 
 
 @route("GET", "/api/audit/export")
 def audit_export(req):
     """匯出成 CSV（Excel 可直接開）。匯出這件事本身也留紀錄；檔尾附上鏈的指紋，可交給外部系統留存比對。"""
+    _audit_reader(req)
     import csv
     import io
     rows = list(reversed(_audit_rows(req.query, 100000)))
@@ -1233,12 +1246,39 @@ def events(req):
     return {"ok": True}
 
 
+LIST_MAX, LIST_AUDIT = 5000, 200  # 對話清單一次最多 5,000 則；超過 200 則算「大量查看」要留稽核（審查 V8）
+
+
+def _once(key, window=600):
+    """同一件事 window 秒內只做一次（查看紀錄限頻用，避免畫面重整洗版）。"""
+    t = time.time()
+    with _VIEWS_LOCK:
+        if t - _VIEWS.get(key, 0) < window:
+            return False
+        _VIEWS[key] = t
+        for k in [k for k, v in _VIEWS.items() if t - v > 3600]:
+            del _VIEWS[k]
+    return True
+
+
+def _conv_viewed(req, c, how):
+    """同仁打開一則對話的逐字稿（含軌跡、OTLP 下載）：誰、何時、看了哪位客戶的哪一則都留稽核，和客戶 360 一樣算「查看客戶」、
+    短時間看很多位客戶一樣會告警。同一人十分鐘內重看同一則只記一次。示範與模擬客戶也照記，正式上線才不會漏。"""
+    if _once(("conv", req.user.get("id"), c["id"])):
+        STORE.audit(req.user, "查看對話紀錄", c.get("customer_id") or "", f"對話 #{c['id']}（{how}）")
+    if c.get("customer_id"):
+        _view_alert(req, c["customer_id"])
+
+
 @route("GET", "/api/conversations")
 def conversations(req):
     conds = (["review_status!=''"] if req.query.get("review") else []) + (["simulated=0"] if req.query.get("real") else [])
     where = ("WHERE " + " AND ".join(conds)) if conds else ""
+    n = max(1, min(int(req.query.get("limit", 100)), LIST_MAX))
     rows = STORE.q(f"SELECT id,session_id,at,channel,customer_id,text,agents,skills,ok,risk,handoff,latency_ms,tokens,review_reason,review_status,review_by,review_note,simulated FROM conversations {where} ORDER BY id DESC LIMIT ?",
-                   (int(req.query.get("limit", 100)),))
+                   (n,))
+    if n > LIST_AUDIT and _once(("convlist", req.user.get("id"), n, where)):  # 一次列出很多則客戶問題：留稽核（同一人同樣條件十分鐘一筆）
+        STORE.audit(req.user, "大量查看對話紀錄", f"{len(rows)} 則", ("只看實際對話" if req.query.get("real") else "全部對話") + f"，一次最多 {n} 則")
     names = {c["id"]: c["name"] for c in STORE.snapshot()["mock_customers"].values()}
     for r in rows:
         r["customer"] = names.get(r["customer_id"], r["customer_id"])
@@ -1289,11 +1329,12 @@ def conversations_csv(req):
 
 
 @route("GET", "/api/conversations/(\\d+)")
-def conversation(req, cid):
+def conversation(req, cid, how="逐字稿與執行軌跡"):
     rows = STORE.q("SELECT * FROM conversations WHERE id=?", (int(cid),))
     if not rows:
         raise Http(404, "找不到對話")
     c = rows[0]
+    _conv_viewed(req, c, how)
     c["reply"], c["guards"] = json.loads(c["reply"]), json.loads(c["guards"])
     t = STORE.q("SELECT spans FROM traces WHERE conv_id=?", (int(cid),))
     c.update(json.loads(t[0]["spans"]) if t else {})
@@ -1311,7 +1352,7 @@ def conversation(req, cid):
 @route("GET", "/api/conversations/(\\d+)/otlp")
 def conversation_otlp(req, cid):
     """把一則對話的執行軌跡轉成 OTLP/JSON（OpenTelemetry 標準格式，名稱對齊 GenAI 語意慣例，見 fp/otel.py）。"""
-    return otel.export(conversation(req, cid), STORE.snapshot(), __version__)
+    return otel.export(conversation(req, cid, "下載 OTLP 軌跡"), STORE.snapshot(), __version__)
 
 
 def _otlp_push(conv_id):
@@ -1790,15 +1831,8 @@ _VIEWS, _VIEWS_LOCK = {}, threading.Lock()
 
 def _viewed(req, cid):
     """同仁查看單一客戶資料要留軌跡（誰、何時、看了誰）。同一人十分鐘內重看同一位只記一次，避免畫面重整洗版。"""
-    import time
-    key, t = (req.user["id"], cid), time.time()
-    with _VIEWS_LOCK:
-        if t - _VIEWS.get(key, 0) < 600:
-            return
-        _VIEWS[key] = t
-        for k in [k for k, v in _VIEWS.items() if t - v > 3600]:
-            del _VIEWS[k]
-    STORE.audit(req.user, "查看客戶資料", cid, "客戶 360")
+    if _once((req.user["id"], cid)):
+        STORE.audit(req.user, "查看客戶資料", cid, "客戶 360")
 
 
 @route("GET", "/api/customers")
@@ -2160,6 +2194,8 @@ def live_get(req):
         f = live.focus(STORE, cfg, int(q["focus"]))
         if not f:
             raise Http(404, "找不到這則對話")
+        if q.get("pin"):  # 同仁點選某一則來看（自動跟著最新一則的不算，那是看板輪播）
+            _conv_viewed(req, {"id": f["id"], "customer_id": f.get("customer")}, "即時看板")
         return {"focus": f}
     res = live.board(STORE, cfg, since=int(q.get("since") or 0), poc=(cfg.get("settings", {}).get("poc") or {}).get("targets"))
     res["drip"] = DRIP["left"]

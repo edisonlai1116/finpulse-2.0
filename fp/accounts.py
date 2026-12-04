@@ -19,6 +19,8 @@ import threading
 import time
 
 COOKIE = "fp_user"
+AUDIT_ROLES = ("auditor", "risk", "admin")  # 稽核紀錄只給稽核、風控法遵、系統管理員；PM、數據團隊、主管看不到（審查 V8：最小權限）
+
 MODES = {"demo": "示範模式", "accounts": "帳號密碼", "sso": "單一登入"}
 ITER = 600_000  # OWASP 對 PBKDF2-HMAC-SHA256 的建議下限；自動化測試會調低
 DEFAULTS = {"min_len": 12, "classes": 3, "history": 5, "max_age_days": 90,

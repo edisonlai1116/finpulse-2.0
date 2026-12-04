@@ -165,6 +165,7 @@ def evidence(store, cfg, active=None, facts=None):
         "four_eyes": bool(cfg["settings"].get("governance", {}).get("four_eyes", True)),
         "roles": len(cfg["roles"]), "admins": len([u for u in cfg["users"].values() if cfg["roles"][u["role"]].get("admin") and u.get("enabled", True)]),
         "audit": chain, "audit_views": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='查看客戶資料'"),
+        "conv_views": _n(store, "SELECT COUNT(*) n FROM audit WHERE action IN ('查看對話紀錄', '大量查看對話紀錄', '下載同仁測試紀錄')"),
         "agents": len(cards), "agents_live": len(live), "agents_owner": len([c for c in cards if c["owner"]]), "cards_incomplete": [c["name"] for c in cards if c["missing"]],
         "levels": [[c["name"], c["risk"]["name"], c["status"]] for c in cards],
         # 對話相關的數字走預先彙總的計數器（fp/rollup.py：由對話紀錄即時補算，不是另一份資料），大量對話時合規頁不會拖慢客戶發問
@@ -196,6 +197,7 @@ def evidence(store, cfg, active=None, facts=None):
         "fraud": bool(on("input_fraud")), "others": bool(on("input_others")),
         "keys": _keys(store, cfg), "facts": facts or {}, "token_secret": identity.configured(),
         "trusted_clients": [c.get("name", c["id"]) for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True) and c.get("identity", "trusted") != "token"],
+        "audit_readers": [cfg["roles"][r]["name"] for r in accounts.AUDIT_ROLES if r in cfg["roles"]],
         "roles_front": len([r for r in cfg["roles"].values() if r.get("front_only")]), "roles_ro": len([r for r in cfg["roles"].values() if r.get("readonly")]),
         "otel": otel.PUSHER.info(),
     }
@@ -357,17 +359,17 @@ def sec_rows(e, rt, rt_ok):
               f"目前登入方式：{accounts.MODES.get(mode, mode)}；" + (f"允許網域 {len(e['sso_domains'])} 個；被拒 {e['sso_rejects']} 次；" if sso else "")
               + f"密碼至少 {pol.get('min_len', '—')} 碼、連錯 {pol.get('lock_after')} 次鎖 {pol.get('lock_minutes')} 分鐘、閒置 {pol.get('idle_minutes')} 分鐘登出",
               ("示範模式不用密碼，只能放模擬資料；" if mode == "demo" else "") + "本機帳號沒有多因子，正式上線要接行內單一登入", "roles"),
-        _item(S, "防線二｜最小權限", "人員與系統只拿得到工作需要的權限", "角色分權（設定、覆核、稽核唯讀、試用同仁只能用對話）；試用同仁能呼叫的 API 列成白名單、其餘入口統一拒絕；稽核角色在入口擋掉所有寫入",
-              PART, f"角色 {e['roles']} 個（唯讀 {e['roles_ro']}、只限對話 {e['roles_front']}）；系統管理員 {e['admins']} 位",
+        _item(S, "防線二｜最小權限", "人員與系統只拿得到工作需要的權限", "角色分權（設定、覆核、稽核唯讀、試用同仁只能用對話）；稽核紀錄只給負責查核的角色；試用同仁能呼叫的 API 列成白名單、其餘入口統一拒絕；稽核角色在入口擋掉所有寫入",
+              PART, f"角色 {e['roles']} 個（唯讀 {e['roles_ro']}、只限對話 {e['roles_front']}）；系統管理員 {e['admins']} 位；看得到稽核紀錄的角色：{'、'.join(e['audit_readers'])}",
               "還沒有「每個角色 × 每個寫入 API」的自動權限測試", "roles"),
         _item(S, "防線二｜API 金鑰與服務帳號", "API 金鑰要嚴管：最小範圍、定期輪替、監控異常使用",
               "每個用戶端有自己的金鑰（輪替時新舊兩把並存幾天）、限定通路、每分鐘上限與每日配額；金鑰有有效期限、只存雜湊；過期或停用的金鑰被拿來用會寫稽核；每個 Agent 有獨立身分，用了哪些工具都記在執行軌跡",
               PART, key_txt + f"；被限流擋下 {e['api_limited']} 次；Agent 有獨立身分 {e['identities']}／{e['agents']} 個",
               "；".join(x for x in (("有金鑰沒有到期日" if not k["expiry"] else ""), ("有過期的金鑰還沒撤銷" if k["expired"] else ""),
                                      "異常使用只看得到過期金鑰被使用、用量與限流；還沒有依來源位址或時段的異常偵測，Agent 身分也還沒接行內身分管理") if x), "api"),
-        _item(S, "防線三｜防越權", "使用者只能看到該看的客戶資料，大量查看要發現", "查看客戶資料逐筆寫稽核、每人每分鐘上限；10 分鐘查看超過門檻自動告警；試用同仁只看示範客戶的輪廓摘要；對外 API 的客戶身分由 App 後端簽發的短效權杖決定",
+        _item(S, "防線三｜防越權", "使用者只能看到該看的客戶資料，大量查看要發現", "查看客戶資料、打開對話逐字稿、一次列出大量對話都寫稽核，每人每分鐘上限；10 分鐘查看超過門檻自動告警；試用同仁只看示範客戶的輪廓摘要；對外 API 的客戶身分由 App 後端簽發的短效權杖決定",
               OK, (f"查看客戶資料每分鐘最多 {cv.get('per_min', '—')} 次、" if e["rate_limit"] else "查看客戶資料的限流已關閉；")
-              + f"10 分鐘超過 {lim.get('view_alert', '—')} 位就告警；已記錄查看 {e['audit_views']} 筆、告警 {e['view_alerts']} 次",
+              + f"10 分鐘超過 {lim.get('view_alert', '—')} 位就告警；已記錄查看客戶 {e['audit_views']} 筆、查看對話紀錄 {e['conv_views']} 筆、告警 {e['view_alerts']} 次",
               "；".join(x for x in (("限流已用 FP_RATE_LIMIT=0 關閉" if not e["rate_limit"] else ""), ("沒有設定大量查看告警門檻" if not lim.get("view_alert") else ""),
                                      ("客戶權杖的簽章金鑰還是示範金鑰（平台可以代簽），正式要設 FP_CUSTOMER_TOKEN_JWKS（行內 IdP 公鑰，RS256）" if not e["token_secret"] else ""),
                                      (("「" + "、".join(e["trusted_clients"]) + "」由呼叫端負責確認客戶身分（信任呼叫端帶的客戶代號）") if e["trusted_clients"] else "")) if x), "audit"),

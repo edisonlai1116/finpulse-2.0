@@ -79,13 +79,21 @@ async def main():
                 await pg.select_option(".navsel", "dash")
                 await pg.wait_for_timeout(500)
                 await pg.tap(".opsseg button >> nth=1")
+            elif name == "audit":  # 稽核紀錄只給稽核、風控法遵、系統管理員（審查 V8）：PM 的選單沒有，換成稽核同仁看
+                assert await pg.locator(".navsel option[value=audit]").count() == 0
+                await pg.evaluate("asUser('u_audit')")
+                await pg.evaluate("renderBack()")
+                await pg.wait_for_timeout(400)
+                await pg.select_option(".navsel", name)
             else:
                 await pg.select_option(".navsel", name)
             await pg.wait_for_timeout(700)
             assert await pg.locator("#main h1").count() == 1, name
             await no_sideways(name)
-            if name in ("dash", "learn", "kb", "c360", "models", "arch", "agents"):
+            if name in ("dash", "learn", "kb", "c360", "models", "arch", "agents", "audit"):
                 await shot(name)
+            if name == "audit":
+                await pg.evaluate("asUser('u_pm')")
         await pg.select_option(".navsel", "campaigns")
         await pg.wait_for_timeout(600)
         await pg.tap("#main tr.c >> nth=0")

@@ -196,6 +196,7 @@ async function need(...colls) { await Promise.all(colls.map(async c => { const r
 const byId = (coll, id) => (D[coll] || []).find(x => x.id === id);
 const skillNames = s => (s || '').split('、').filter(Boolean).map(i => byId('skills', i)?.name || i).join('、');
 const me = () => S.boot.user || S.boot.users.find(u => u.id === S.uid);
+const canAudit = () => ((S.boot && S.boot.audit_roles) || []).includes((me() || {}).role);  // 稽核紀錄只給稽核、風控法遵、系統管理員（伺服器同樣把關）
 const frontOnly = () => !!(S.boot && S.boot.user && S.boot.user.front_only);
 const chanOk = c => { const u = S.boot && S.boot.user; return !(u && u.channels && u.channels.length) || u.channels.includes(c); };
 /* 兩個入口：/ 是對話體驗，/admin 是管理平台。同一份程式，登入後依角色分流；試用帳號進不了 /admin（伺服器也會擋） */
@@ -732,7 +733,7 @@ const LV = {
       b.innerHTML = `<i>${esc(s.who)}<small>${esc(s.sub || '')}</small></i><span>${esc(s.text)}</span>`; talk.appendChild(b); }, gap * i));
     document.querySelectorAll('#lvTable tr[data-id], #lvStrip [data-id]').forEach(r => r.classList.toggle('cur', +r.dataset.id === f.id));
   },
-  async focus(id) { await guard(async () => { const r = await api('GET', '/api/live?focus=' + id); LV.pin = id; LV.t.forEach(clearTimeout); LV.t = []; LV.busy = false;
+  async focus(id) { await guard(async () => { const r = await api('GET', '/api/live?pin=1&focus=' + id); LV.pin = id; LV.t.forEach(clearTimeout); LV.t = []; LV.busy = false;
     $('lvPin').innerHTML = `正在看 #${id}，新對話先排隊 <button class="b s" data-fp="${ONK}" data-onclick="LV.unpin()">回到即時</button> <button class="b l s" data-fp="${ONK}" data-onclick="A.convo(${id})">完整軌跡 ›</button>`; LV.show(r.focus, !LV.calm()); }); },
   unpin() { LV.pin = null; $('lvPin').innerHTML = ''; const top = LV.d && LV.d.recent[0]; if (!LV.q.length && top) LV.focusLatest(top.id); else LV.next(); },
   async focusLatest(id) { const r = await api('GET', '/api/live?focus=' + id); if (!LV.pin) LV.show(r.focus, false); },
@@ -823,8 +824,8 @@ async function renderBack() {
   const m = await api('GET', '/api/metrics'); D.metrics = m;
   const badge = {learn: m.learn_pending, review: m.pending_changes, replies: m.pending_reviews, sem: m.unmatched, kb: m.kb_gaps};
   let g = '';
-  const groups = [...new Set(NAV.map(n => n[0]))];
-  $('nav').innerHTML = `<select class="navsel" aria-label="選擇頁面" data-fp="${ONK}" data-onchange="A.open(this.value)">${groups.map(gp => `<optgroup label="${gp}">${NAV.filter(n => n[0] === gp).map(n => `<option value="${n[1]}"${navOn(n[1]) ? ' selected' : ''}>${n[2]}${badge[n[1]] ? '（' + badge[n[1]] + '）' : ''}</option>`).join('')}</optgroup>`).join('')}</select>` + NAV.map(n => (n[0] !== g ? ((g = n[0]) === SYS ? `<div class="gp tg" id="navsys" data-fp="${ONK}" data-onclick="A.navSys()" title="帳號、稽核、合規、模型、對外 API 等系統管理頁">${g}<em>${sysOpen() ? '收合 ▾' : '展開 ▸'}</em></div>` : `<div class="gp">${g}</div>`) : '') + (n[0] === SYS && !sysOpen() ? '' : `<button class="${navOn(n[1]) ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`)).join('');
+  const navs = NAV.filter(n => n[1] !== 'audit' || canAudit()), groups = [...new Set(navs.map(n => n[0]))];
+  $('nav').innerHTML = `<select class="navsel" aria-label="選擇頁面" data-fp="${ONK}" data-onchange="A.open(this.value)">${groups.map(gp => `<optgroup label="${gp}">${navs.filter(n => n[0] === gp).map(n => `<option value="${n[1]}"${navOn(n[1]) ? ' selected' : ''}>${n[2]}${badge[n[1]] ? '（' + badge[n[1]] + '）' : ''}</option>`).join('')}</optgroup>`).join('')}</select>` + navs.map(n => (n[0] !== g ? ((g = n[0]) === SYS ? `<div class="gp tg" id="navsys" data-fp="${ONK}" data-onclick="A.navSys()" title="帳號、稽核、合規、模型、對外 API 等系統管理頁">${g}<em>${sysOpen() ? '收合 ▾' : '展開 ▸'}</em></div>` : `<div class="gp">${g}</div>`) : '') + (n[0] === SYS && !sysOpen() ? '' : `<button class="${navOn(n[1]) ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.open('${n[1]}')">${n[2]}${badge[n[1]] ? `<span>${badge[n[1]]}</span>` : ''}</button>`)).join('');
   let html;
   try { html = await P[S.page](); } catch (e) { html = `<div class="note r">${esc(e.message)}</div>`; }
   if (seq === renderSeq) { $('main').innerHTML = html; S.page === 'dash' && $('lv') ? LV.mount() : LV.stop(); }
@@ -1931,6 +1932,7 @@ const P = {
   },
 
   async audit() {
+    if (!canAudit()) return head('稽核紀錄', '誰在什麼時候做了什麼（含查看客戶資料、對話紀錄），每一筆都串成指紋鏈') + `<div class="card"><div class="note">稽核紀錄只有<b>稽核、風控法遵、系統管理員</b>可以查看（最小權限）；您目前的角色是「${esc(me().role_name || '')}」。您查看客戶資料、打開對話紀錄、下載紀錄等動作都會寫進稽核，由上述角色檢視。</div></div>`;
     const q = S.tab.aud || {}, qs = Object.entries(q).filter(([, v]) => v).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
     const r = await api('GET', '/api/audit' + (qs ? '?' + qs : '')), items = r.items, v = S.tab.audV, an = r.anchor, dr = S.tab.audD;
     const ak = v && v.anchor, akTxt = ak ? (ak.ok ? `；拿 ${ak.db_checked + ak.external_checked} 個錨點對鏈尾也一致${ak.explained ? `（${ak.explained} 個是示範重置前的舊紀錄）` : ''}` : `；但錨點對不上——${ak.problems.slice(0, 3).map(p => esc(p.what)).join('；')}`) : '';

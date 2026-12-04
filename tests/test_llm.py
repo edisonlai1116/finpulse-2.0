@@ -439,7 +439,8 @@ class LlmApiTest(Api):
 
     def test_key_does_not_leak_through_api_export_or_audit(self):
         self.call("PUT", "/api/llm", {"cloud": {"base_url": DEAD, "model": "m"}, "api_key": "sk-leak-check-7777"})
-        blob = "".join(json.dumps(self.call("GET", p)[1], ensure_ascii=False) for p in ("/api/llm", "/api/package/export", "/api/audit", "/api/bootstrap", "/api/metrics"))
+        blob = "".join(json.dumps(self.call("GET", p, user="u_audit" if p == "/api/audit" else "u_data")[1], ensure_ascii=False)
+                       for p in ("/api/llm", "/api/package/export", "/api/audit", "/api/bootstrap", "/api/metrics"))
         self.assertNotIn("sk-leak-check", blob)
         self.assertIn("更新模型連線", blob)
         self.assertIn("…7777", blob)

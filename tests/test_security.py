@@ -1002,3 +1002,85 @@ class CustomerViewLimitTest(unittest.TestCase):
         self.assertEqual(len(server.STORE.q("SELECT * FROM audit WHERE action LIKE '告警：短時間查看多位客戶%'")), 1)
         self.get("/api/customer/" + population.cid_of(100))
         self.assertEqual(len(server.STORE.q("SELECT * FROM audit WHERE action LIKE '告警：短時間查看多位客戶%'")), 1)  # 同一時段只記一次
+
+
+class TranscriptAccessTest(unittest.TestCase):
+    """審查 V8：稽核紀錄只給稽核、風控法遵、系統管理員；打開逐字稿、下載軌跡、一次列出大量對話都要留稽核。"""
+
+    def setUp(self):
+        server.make_store(":memory:", reset=True)
+        from fp import ratelimit
+        ratelimit.reset()
+        server._VIEW_WIN.clear()
+        server._VIEWS.clear()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def call(self, method, path, body=None, user="u_pm"):
+        req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"X-User": user, "Content-Type": "application/json", "X-FP-Request": "1"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if "json" in r.headers.get("Content-Type", "") else raw)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def rows(self, action):
+        return server.STORE.q("SELECT who, target, detail FROM audit WHERE action=? ORDER BY id", (action,))
+
+    def test_audit_log_is_limited_to_audit_roles(self):
+        for path in ("/api/audit", "/api/audit/verify", "/api/audit/drill", "/api/audit/export"):
+            for uid in ("u_pm", "u_data", "u_mgr"):
+                code, body = self.call("GET", path, user=uid)
+                self.assertEqual(code, 403, (path, uid))
+                self.assertIn("稽核", body["error"])
+            for uid in ("u_audit", "u_risk", "u_admin"):
+                self.assertEqual(self.call("GET", path, user=uid)[0], 200, (path, uid))
+        self.assertEqual(self.call("GET", "/api/bootstrap")[1]["audit_roles"], ["auditor", "risk", "admin"])
+
+    def test_reading_transcripts_is_audited(self):
+        conv = self.call("POST", "/api/chat", {"customer": "C001", "text": "這期卡費多少？"})[1]["conv_id"]
+        self.assertEqual(self.rows("查看對話紀錄"), [])  # 自己剛問的那一則不算「查看」
+        self.assertEqual(self.call("GET", f"/api/conversations/{conv}", user="u_data")[0], 200)
+        self.assertEqual(self.rows("查看對話紀錄"), [{"who": "李分析師", "target": "C001", "detail": f"對話 #{conv}（逐字稿與執行軌跡）"}])
+        self.call("GET", f"/api/conversations/{conv}", user="u_data")  # 十分鐘內重看同一則只記一次
+        self.call("GET", f"/api/conversations/{conv}/otlp", user="u_data")
+        self.assertEqual(len(self.rows("查看對話紀錄")), 1)
+        self.call("GET", f"/api/conversations/{conv}/otlp", user="u_mgr")
+        self.assertEqual(self.rows("查看對話紀錄")[-1], {"who": "黃經理", "target": "C001", "detail": f"對話 #{conv}（下載 OTLP 軌跡）"})
+        self.call("GET", f"/api/live?focus={conv}", user="u_risk")  # 看板自動跟著最新一則：不算查看
+        self.assertEqual(len(self.rows("查看對話紀錄")), 2)
+        self.call("GET", f"/api/live?pin=1&focus={conv}", user="u_risk")  # 同仁點選某一則來看：算
+        self.assertEqual(self.rows("查看對話紀錄")[-1]["detail"], f"對話 #{conv}（即時看板）")
+        self.assertEqual(self.call("GET", "/api/conversations/999999", user="u_data")[0], 404)
+        self.assertEqual(len(self.rows("查看對話紀錄")), 3)
+
+    def test_bulk_listing_is_capped_and_audited(self):
+        server.metrics.simulate(server.STORE, 30, seed=7)
+        self.assertEqual(len(self.call("GET", "/api/conversations?limit=120")[1]["items"]), 30)
+        self.assertEqual(self.rows("大量查看對話紀錄"), [])  # 畫面平常的清單（120 則）不算大量
+        code, r = self.call("GET", "/api/conversations?limit=99999999", user="u_data")
+        self.assertEqual(code, 200)
+        self.assertEqual(self.rows("大量查看對話紀錄"), [{"who": "李分析師", "target": "30 則", "detail": "全部對話，一次最多 5000 則"}])
+        self.call("GET", "/api/conversations?limit=99999999", user="u_data")
+        self.assertEqual(len(self.rows("大量查看對話紀錄")), 1)  # 同一人同樣條件十分鐘一筆
+        self.call("GET", "/api/conversations?limit=500&real=1", user="u_data")
+        self.assertEqual(len(self.rows("大量查看對話紀錄")), 2)
+        self.assertEqual(self.call("GET", "/api/conversations?limit=-5")[0], 200)  # 怪數字不 500
+
+    def test_many_transcripts_of_different_customers_raise_view_alert(self):
+        from fp import population
+        ids = []
+        for n in range(1, 23):  # 22 位不同客戶各一則（模擬母體）
+            server.STORE.x("INSERT INTO conversations(session_id, at, channel, customer_id, text, reply, guards, review_status, simulated) VALUES (?,?,?,?,?,?,?,?,1)",
+                           (f"s{n}", "2026-11-30 10:00:00", "cust", population.cid_of(n), "這期卡費多少", "{}", "[]", ""))
+            ids.append(server.STORE.q("SELECT MAX(id) n FROM conversations")[0]["n"])
+        for i in ids:
+            self.call("GET", f"/api/conversations/{i}", user="u_data")
+        self.assertEqual(len(server.STORE.q("SELECT 1 FROM audit WHERE action LIKE '告警：短時間查看多位客戶%'")), 1)

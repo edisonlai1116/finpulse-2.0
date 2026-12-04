@@ -649,7 +649,13 @@ async def main():
         assert await pg.evaluate("document.querySelectorAll('#nav button').length") <= 18
         await pg.click("#navsys")
         await settle()
+        assert await pg.is_visible("#nav button:has-text('合規對照')")
+        assert not await pg.is_visible("#nav button:has-text('稽核紀錄')"), "稽核紀錄只給稽核、風控法遵、系統管理員（審查 V8）"
+        await pg.select_option("#user", "u_audit")
+        await settle()
         assert await pg.is_visible("#nav button:has-text('稽核紀錄')")
+        await pg.select_option("#user", "u_pm")
+        await settle()
         await pg.click(".opsseg button:has-text('成效報告')")
         await pg.wait_for_selector("#rp_answer_rate")
         assert "on" in await pg.get_attribute("#nav button:has-text('總覽與監控')", "class")
@@ -730,12 +736,7 @@ async def main():
         await pg.wait_for_selector(".mode.on")
         assert "切換登入方式需要系統管理員" in await pg.inner_text("#main")
         await open_("audit")
-        await pg.click("text=驗證完整性")
-        await pg.wait_for_selector("#audv")
-        assert "指紋鏈完整" in await pg.inner_text("#audv")
-        body = await pg.inner_text("#main")
-        assert "發臨時密碼" in body and "登入失敗" in body and "切換登入方式" in body and tmp not in body, body[:300]
-        await shot("audit")
+        assert "只有稽核、風控法遵、系統管理員" in await pg.inner_text("#main")  # PM 看不到稽核紀錄（審查 V8）
         await pg.click("#btnOut")
         await pg.wait_for_selector("#aw_u")
         await pg.fill("#aw_u", "u_admin")
@@ -743,6 +744,13 @@ async def main():
         await pg.click(".awbox .b.g")
         await pg.wait_for_selector("#authwall", state="hidden")  # 密碼雜湊要算一下，等登入畫面真的收起來
         await pg.wait_for_selector("#whoName b")
+        await open_("audit")
+        await pg.click("text=驗證完整性")
+        await pg.wait_for_selector("#audv")
+        assert "指紋鏈完整" in await pg.inner_text("#audv")
+        body = await pg.inner_text("#main")
+        assert "發臨時密碼" in body and "登入失敗" in body and "切換登入方式" in body and tmp not in body, body[:300]
+        await shot("audit")
         await open_("roles")
         await pg.wait_for_selector(".mode.on")
         pg.once("dialog", lambda d: asyncio.ensure_future(d.accept()))
