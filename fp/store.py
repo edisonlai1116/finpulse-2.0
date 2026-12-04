@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS learn_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at T
 CREATE TABLE IF NOT EXISTS nudges_sent(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, rule_id TEXT, event TEXT, status TEXT, reason TEXT, text TEXT, ask TEXT, cta TEXT,
   opened_at TEXT, simulated INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, action TEXT, tool TEXT, shown TEXT, channel TEXT, conv_id INTEGER, by TEXT, result TEXT, asked_at TEXT, ask_id INTEGER, verified TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS consent_asks(id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT UNIQUE, at TEXT, exp REAL, customer_id TEXT, action TEXT, channel TEXT, conv_id INTEGER, by TEXT, shown TEXT, used_at TEXT);
+CREATE TABLE IF NOT EXISTS consent_asks(id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT UNIQUE, at TEXT, exp REAL, customer_id TEXT, action TEXT, channel TEXT, conv_id INTEGER, by TEXT, shown TEXT, used_at TEXT, target TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS redteam_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, report TEXT);
 CREATE TABLE IF NOT EXISTS ab_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, exp TEXT, arm TEXT, customer_id TEXT, kind TEXT, conv_id INTEGER, simulated INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ab_log_cust ON ab_log(exp, customer_id, kind);
@@ -93,6 +93,8 @@ class Store:
             if "asked_at" not in [r["name"] for r in self.db.execute("PRAGMA table_info(consents)")]:  # 舊版資料庫：同意紀錄補上「顯示確認的時間」
                 self.db.execute("ALTER TABLE consents ADD COLUMN asked_at TEXT")
                 self.db.execute("ALTER TABLE consents ADD COLUMN ask_id INTEGER")
+            if "target" not in [r["name"] for r in self.db.execute("PRAGMA table_info(consent_asks)")]:  # 舊版資料庫：確認時就記下要辦哪幾張卡
+                self.db.execute("ALTER TABLE consent_asks ADD COLUMN target TEXT DEFAULT ''")
             if "verified" not in [r["name"] for r in self.db.execute("PRAGMA table_info(consents)")]:  # 舊版資料庫：同意紀錄補上「用了哪種交易驗證」
                 self.db.execute("ALTER TABLE consents ADD COLUMN verified TEXT DEFAULT ''")
             if "ab" not in [r["name"] for r in self.db.execute("PRAGMA table_info(conversations)")]:  # 舊版資料庫：補上灰度分組欄位

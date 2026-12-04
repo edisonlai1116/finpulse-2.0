@@ -155,8 +155,11 @@ def sign(cid, ttl=600, secret=None, now=None):
 
 
 def verify(token, secret=None, now=None, jwks=None, iss=None):
-    """驗證並回傳客戶代號（說明見 claims）。"""
-    return str(claims(token, secret=secret, now=now, jwks=jwks, iss=iss)["sub"])
+    """驗證並回傳客戶代號（說明見 claims）。交易驗證（帶 txn 的）不能拿來當客戶身分權杖。"""
+    body = claims(token, secret=secret, now=now, jwks=jwks, iss=iss)
+    if "txn" in body:
+        raise TokenError("客戶身分權杖無效")
+    return str(body["sub"])
 
 
 def claims(token, secret=None, now=None, jwks=None, iss=None):

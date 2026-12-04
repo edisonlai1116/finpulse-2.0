@@ -114,9 +114,12 @@
   var pendingStepUp = null;
   window.FinPulseEmbed = Object.assign(window.FinPulseEmbed || {}, {stepUp: function (tok) { var p = pendingStepUp; pendingStepUp = null; if (p) (tok ? p.ok(String(tok)) : p.no(new Error('客戶取消了交易驗證，沒有辦理'))); }});
   function native() { return !!((window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.finpulse) || window.FinPulseAndroid || window.ReactNativeWebView); }
-  function stepUp(a, v) {
-    bridge({type: 'step_up_required', action: a.id, code: a.code || '', level: v.level, acr_values: v.acr_values, txn_digest: v.txn_digest});
-    if (native()) return new Promise(function (ok, no) { pendingStepUp = {ok: ok, no: no}; });
+  function stepUp(a, v, text) {
+    bridge({type: 'step_up_required', action: a.id, code: a.code || '', level: v.level, acr_values: v.acr_values, txn_digest: v.txn_digest, confirm_text: text});
+    if (native()) return new Promise(function (ok, no) {  // App 三分鐘沒回（例如舊版 App 不認得這個訊息）就放棄，按鈕恢復可按
+      var t = setTimeout(function () { if (pendingStepUp) { pendingStepUp = null; no(new Error('沒有完成手機上的確認，這次沒有辦理；可以再按一次「同意」重新驗證')); } }, 180000);
+      pendingStepUp = {ok: function (x) { clearTimeout(t); ok(x); }, no: function (e) { clearTimeout(t); no(e); }};
+    });
     var s = sys('（預覽：模擬客戶在手機上用指紋確認這一筆）');
     return call('stepup-demo', {txn_digest: v.txn_digest}).then(function (d) { s.textContent = '✓ 已在手機上完成指紋確認（預覽模擬）'; return d.step_up_token; });
   }
@@ -126,17 +129,18 @@
     if (a.type === 'link') { bridge({type: 'open_feature', code: a.code || a.target || '', params: a.params || {}, id: a.id, target: a.target || ''}); hint('（App 會開啟「' + a.label + '」功能頁，代號 ' + (a.code || '未對應') + '）'); return; }
     btn.disabled = true;
     call('act', {action: a.id, conversation_ref: r.conversation_ref}).then(function (q) {
-      var c = add('cf', '<div class="ct">請確認</div>' + md(q.confirm_text) + '<div class="acts"><button type="button" class="pri">同意，幫我辦</button><button type="button">先不要</button></div>');
+      var vr = (q.verification || {}).required;
+      var c = add('cf', '<div class="ct">請確認</div>' + md(q.confirm_text) + (vr ? '<p class="nt">為了安全，按同意後要在手機上用指紋或臉部辨識再確認一次。</p>' : '') + '<div class="acts"><button type="button" class="pri">同意，幫我辦</button><button type="button">先不要</button></div>');
       var bs = c.querySelectorAll('button');
       bs[0].addEventListener('click', function () {
         bs[0].disabled = bs[1].disabled = true;
         var v = q.verification || {};
-        (v.required ? stepUp(a, v) : Promise.resolve(null)).then(function (su) {
+        (v.required ? stepUp(a, v, q.confirm_text) : Promise.resolve(null)).then(function (su) {
           return call('act', {action: a.id, conversation_ref: r.conversation_ref, confirm: true, consent_token: q.consent_token, step_up_token: su || undefined});
         }).then(function (d) {
           add('mb a', '<p>' + md(d.message) + '</p>' + (d.undo ? '<p class="nt">' + md(d.undo) + '</p>' : ''));
           bridge({type: 'action_done', action: a.id, code: a.code || ''});
-        }).catch(function (e) { if (e.message !== 'ended') sys(e.message, true); });
+        }).catch(function (e) { if (e.message === 'ended') return; sys(e.message, true); bs[0].disabled = bs[1].disabled = false; });  // 驗證沒過或取消：同意代碼還有效，可以再按一次
       });
       bs[1].addEventListener('click', function () { bs[0].disabled = bs[1].disabled = true; btn.disabled = false; sys('好的，沒有辦理。'); });
     }).catch(function (e) { btn.disabled = false; if (e.message !== 'ended') sys(e.message, true); });

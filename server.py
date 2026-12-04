@@ -625,7 +625,7 @@ def _v1_act(h, cfg, client, b, cid=None):
                             step_up=b.get("step_up_token") or h.headers.get("X-Step-Up-Token"))
         return {"action": name, "done": True, "message": r["done"], "undo": r.get("undo", "")}
     except actions.StepUpNeeded as e:  # RFC 9470 的錯誤名稱：insufficient_user_authentication（沒帶或不夠強）、step_up_invalid（帶了但不對）
-        raise apigw.ApiError(401, e.code, str(e))
+        raise apigw.ApiError(503 if e.code == "step_up_busy" else 401, e.code, str(e), 2 if e.code == "step_up_busy" else None)
     except actions.ActionError as e:
         raise apigw.ApiError(400, "action_failed", str(e))
 
@@ -703,7 +703,12 @@ def _embed_api(h, method, path):
         if method == "POST" and path == "/embed/api/stepup-demo":  # 管理畫面的手機框預覽沒有真的 App：模擬指紋確認（只有示範金鑰時）
             if prod_env() or not stepup.can_demo_sign():
                 raise apigw.ApiError(404, "not_found", "正式的交易驗證由 App 完成")
-            return 200, {"step_up_token": stepup.demo_sign(s["customer_id"], str(b.get("txn_digest", ""))[:64]), "simulated": True}, []
+            cid, txn = s["customer_id"], str(b.get("txn_digest", ""))[:64]
+            r = actions.demo_txn(STORE, {"id": f"api:{client['id']}:{cid}"}, cid, txn)
+            if not r:
+                raise apigw.ApiError(400, "bad_request", "找不到要驗證的這一筆，請重新按一次按鈕")
+            STORE.audit({"id": f"api:{client['id']}:{cid}", "name": "App 嵌入頁預覽", "role_name": "對外 API"}, "模擬交易驗證（示範）", f"{cid}：{r['action']}", "手機框預覽代簽")
+            return 200, {"step_up_token": stepup.demo_sign(cid, txn), "simulated": True}, []
         if method == "POST" and path == "/embed/api/feedback":
             if b.get("value") not in ("up", "down"):
                 raise apigw.ApiError(400, "bad_request", "value 必須是 up 或 down")
@@ -2322,7 +2327,7 @@ def act(req):
             return actions.ask(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"))
         return actions.perform(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"), token=str(b.get("token") or ""), step_up=b.get("step_up"))
     except actions.StepUpNeeded as e:
-        raise Http(403, str(e))
+        raise Http(503 if e.code == "step_up_busy" else 403, str(e))
     except actions.ActionError as e:
         raise Http(400, str(e))
 
@@ -2332,9 +2337,13 @@ def act_stepup_demo(req):
     """示範：模擬客戶在手機上用指紋確認這一筆（平台用示範金鑰代簽）。設了正式的身分驗證後一律不能用。"""
     if prod_env() or not stepup.can_demo_sign():
         raise Http(404, "正式的交易驗證由 App 與行內身分系統完成，平台不能代簽")
-    cid = str(req.body.get("customer", ""))
+    cid, txn = str(req.body.get("customer", "")), str(req.body.get("txn_digest", ""))[:64]
     _front_customer(req, cid)
-    return {"step_up": stepup.demo_sign(cid, str(req.body.get("txn_digest", ""))[:64]), "simulated": True}
+    r = actions.demo_txn(STORE, req.user, cid, txn)  # 只替自己剛發起、還沒用掉的那一筆簽，不替任意內容簽
+    if not r:
+        raise Http(400, "找不到要驗證的這一筆（可能已過期或已辦理），請重新按一次按鈕")
+    STORE.audit(req.user, "模擬交易驗證（示範）", f"{cid}：{r['action']}", "示範金鑰代簽「手機指紋確認」；正式環境由 App 與行內身分系統完成")
+    return {"step_up": stepup.demo_sign(cid, txn), "simulated": True}
 
 
 @route("POST", "/api/nudge-sim")

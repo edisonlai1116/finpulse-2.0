@@ -386,7 +386,7 @@ SKILLS = [
          {"when": "not cs.restore and not cs.unclear and not cs.ask and not cs.frozen and not cs.can_act", "text": "請先別擔心。請按「轉接專員」，由專員先幫您暫停卡片。"},
          {"when": "not cs.restore and not cs.unclear and not cs.ask and cs.frozen", "text": "您的{cs.card}目前已經暫停交易，新的刷卡會被拒絕。"},
          {"when": "not cs.restore and not cs.unclear", "action": "前往掛失", "text": "確定找不回來要掛失補發，需要先完成**身分驗證**，我帶您到掛失頁面，也可以直接轉接專員。"},
-         {"when": "cs.restore and cs.frozen and cs.can_act", "action": "{'恢復全部卡片' if cs.all else '恢復這張卡'}", "text": "找到卡片就好。要恢復{cs.card}的交易，請按下方確認（正式上線時，恢復前會再驗證一次身分）；如果還有不明的交易，建議先轉專員確認再恢復。"},
+         {"when": "cs.restore and cs.frozen and cs.can_act", "action": "{'恢復全部卡片' if cs.all else '恢復這張卡'}", "text": "找到卡片就好。要恢復{cs.card}的交易，請按下方確認，之後在手機上用指紋或臉部辨識再確認一次；如果還有不明的交易，建議先轉專員確認再恢復。"},
          {"when": "cs.restore and cs.frozen and not cs.can_act", "text": "要恢復{cs.card}的交易，請按「轉接專員」由專員協助。"},
          {"when": "cs.restore and not cs.frozen and not cs.none_frozen and cs.ask", "await": "card", "text": "您有不只一張卡，請告訴我要恢復哪一張（直接回卡片名稱就可以，例如「{cs.first}」）。"},
          {"when": "cs.restore and not cs.frozen and (cs.none_frozen or not cs.ask)", "text": "{('您的' + cs.card) if cs.card else '您持有的卡'}目前沒有暫停，可以正常刷卡。如果卡片又不見了，跟我說「卡片掉了」就能先暫停。"},

@@ -203,7 +203,7 @@ const chanOk = c => { const u = S.boot && S.boot.user; return !(u && u.channels 
 const setPath = () => { const want = S.view === 'back' ? '/admin' : '/'; if (location.pathname !== want) history.replaceState(null, '', want + location.hash); };
 const demoMode = () => !S.boot || !S.boot.auth || S.boot.auth.mode === 'demo';
 /* ---- 登入畫面（帳號密碼模式才會出現）---- */
-const VERIFY_TXT = '這個動作會讓卡片重新可以刷，按同意之後還要在手機上用指紋或臉部辨識確認「這一筆」（驗證綁定這次的確認內容，換了內容就不算數）。';
+const VERIFY_TXT = '為了安全，恢復卡片要在手機上用指紋或臉部辨識再確認一次。';
 function ssoTab(acc) {
   const o = acc.oidc, st = o.status, roles = D.roles, rn = id => esc((roles.find(r => r.id === id) || {}).name || id);
   if (!S.tab.ssoRows) S.tab.ssoRows = o.mapping.map(r => ({group: r.group, role: r.role}));
@@ -1083,11 +1083,11 @@ const DEMOS = [
         return {say: '目前沒有接 AI 模型（規則模式）。' + MODEL_GAIN + '行內示範時，在這一頁填公司模型的網址與金鑰，按「上場前檢查」約 1–3 分鐘就知道能不能上場（連線、改寫、模型規劃、題庫兩種模式並列、紅隊抽樣、速度與資料去向）。', btn: '打開模型連線', fn: () => A.llmQuick()}; }
       await A.toPreflight('u_data'); const pf = S.pfLast && S.pfLast.result;
       return {say: `目前接的是 ${S.boot.llm.model || '模型'}：回覆下方標「AI 產生」的才是模型寫的，執行軌跡第 7 步看得到它改了什麼。${pf ? '上一次上場前檢查的結論：' + ({ok: '可以上場', warn: '要留意', fail: '先不要上場'}[pf.verdict] || pf.verdict) + '。' : '還沒做過上場前檢查，按這一頁的「上場前檢查」約 1–3 分鐘。'}`, btn: '打開模型連線', fn: () => A.llmQuick()}; }},
-  {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡 → 王先生打字回「好」，助理帶出確認內容（按同意才執行）→ 轉真人。再看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄、之後可恢復），再轉真人，這則對話也進入回覆審核清單。這段對話也不再推銷，App 上方的「為您推薦」收起來了。',
+  {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡 → 王先生打字回「好」，助理帶出確認內容（按同意才執行）→ 轉真人。幾天後找到卡：恢復要在手機上再驗一次身分。最後看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄），再轉真人，這則對話也進入回覆審核清單。恢復卡片會讓卡重新可以刷，按同意之後還要在手機上用指紋確認這一筆。這段對話也不再推銷，App 上方的「為您推薦」收起來了。',
     run: async () => { say('切換到客戶：王先生'); await toFront('C003'); const lastA = () => [...S.msgs].reverse().find(m => m.a), agree = async (act) => {
         const l = lastA(); if (!l || !l.a.reply.actions.includes(act)) return false; await A.actAsk(l.a.conv_id, act); await wait(1500);
         const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { say('王先生按「同意，幫我辦」才會執行'); await A.actDo(i, true); await wait(1200);
-          if (S.msgs[i].c.state === 'verify') { say('恢復卡片會讓卡重新可以刷：按同意之後，還要在手機上用指紋確認這一筆'); await wait(1600); await A.actVerify(i); await wait(1200); } } return true; };
+          if (S.msgs[i].c.state === 'verify') { say('恢復卡片會讓卡重新可以刷：按同意之後，還要在手機上用指紋確認這一筆'); await wait(2800); await A.actVerify(i); await wait(1200); } } return true; };
       if ((S.prof.cards || []).some(k => k.frozen)) { say('王先生的卡在上次示範暫停了，先請他恢復（一樣要按同意）'); await askQ('卡片找到了，恢復這張卡', 900); await agree('恢復這張卡'); }
       await askQ('這筆不是我刷的', 1800);
       say('王先生直接打字回「好，先幫我暫停」：助理帶出確認內容，一樣要按「同意」才執行'); await askQ('好，先幫我暫停', 1500);
@@ -2257,7 +2257,10 @@ const A = {
     if (yes && m.c.verification && m.c.verification.required && !m.c.su) { m.c.state = 'verify'; renderFront(); const el = $('stepup' + mi); if (el) el.scrollIntoView({block: 'nearest'});
       if (S.call) await speakText('恢復卡片要在手機上再驗一次身分，請用指紋確認。'); return; }
     if (!yes) { m.c.state = 'no'; renderFront(); if (S.call && await speakText('好的，沒有幫您變更。') && voiceCaps().stt && !S.demoing) listen(); return; }
-    await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token, step_up: m.c.su || undefined}); m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; m.c.verified = !!m.c.su; m.c.su = ''; await loadFront(); renderFront();
+    const had = !!m.c.su;
+    await guard(async () => { let r; try { r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token, step_up: m.c.su || undefined}); }
+      catch (x) { if (had) { m.c.su = ''; m.c.state = 'verify'; renderFront(); } throw x; }  // 驗證沒過：回到「再驗一次身分」，同意代碼還有效
+      m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; m.c.verified = !!m.c.su; m.c.su = ''; await loadFront(); renderFront();
       if (S.call && await speakText(r.done) && voiceCaps().stt && !S.demoing) listen(); }); },
   async actVerify(mi) { const m = S.msgs[mi]; if (!m || m.c.state !== 'verify') return;
     await guard(async () => { const r = await api('POST', '/api/act/stepup-demo', {customer: S.cust, txn_digest: m.c.verification.txn_digest}); m.c.su = r.step_up; m.c.state = 'ask'; }); if (m.c.su) await A.actDo(mi, true); },

@@ -19,19 +19,27 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
+import sqlite3
 import time
 
 from . import identity
 
-DDL = "CREATE TABLE IF NOT EXISTS stepup_used(jti TEXT PRIMARY KEY, at INTEGER);"
+DDL = """CREATE TABLE IF NOT EXISTS stepup_used(jti TEXT PRIMARY KEY, at INTEGER);
+CREATE INDEX IF NOT EXISTS stepup_used_at ON stepup_used(at);"""
 
+TYP = "fp-stepup+jwt"   # 標頭的 typ（RFC 8725 明確型別）：交易驗證不能拿去當客戶身分權杖，反過來也不行
+BIO = {"fpt", "face", "iris"}
+AMR_OK = {"hwk", "swk", "fpt", "face", "iris", "otp", "sms", "pin", "pwd", "mfa", "user", "pop", "tel", "geo", "kba"}  # RFC 8176
+# 每一級可以接受的組合：(全部都要有, 至少要有一個)
 LEVELS = {
-    "device": {"name": "裝置綁定＋生物辨識", "acr": "urn:finpulse:acr:device", "ok": ({"hwk"},),
+    "device": {"name": "裝置綁定＋生物辨識", "acr": "urn:finpulse:acr:device", "ok": (({"hwk"}, BIO),),
                "how": "App 用綁定的裝置金鑰＋指紋或臉部辨識確認"},
-    "otp": {"name": "動態密碼", "acr": "urn:finpulse:acr:otp", "ok": ({"otp"}, {"sms"}, {"hwk"}),
+    "otp": {"name": "動態密碼", "acr": "urn:finpulse:acr:otp", "ok": (({"otp"}, set()), ({"sms"}, set()), ({"hwk"}, BIO)),
             "how": "App 推播或簡訊動態密碼（裝置綁定＋生物辨識也算）"},
 }
+DIGEST_RE = re.compile(r"[A-Za-z0-9_\-]{43}")
 MAX_AGE = 300  # 驗證完 5 分鐘內要用掉
 
 
@@ -49,9 +57,11 @@ def attach(store):
         store.db.commit()
 
 
-def digest(cid, action, shown, ask_hash):
-    """這一筆的指紋：客戶、動作、確認文字原文、同意代碼（雜湊）。任何一樣不同，指紋就不同。"""
-    raw = json.dumps([str(cid), str(action), str(shown), str(ask_hash)], ensure_ascii=False, separators=(",", ":"))
+def digest(cid, action, shown, ask_hash, target=None):
+    """這一筆的指紋：客戶、動作、確認文字原文、同意代碼（雜湊）、要辦的對象（卡片代號清單）。任何一樣不同，指紋就不同。
+    算法（App／IdP 可以自己重算核對）：base64url（不補等號）( SHA-256( UTF-8( JSON 陣列 [客戶代號, 動作, 確認文字, 同意代碼雜湊, 對象清單或 null]，
+    逗號與冒號後面不留空白、中文不跳脫 ) ) )；同意代碼雜湊＝SHA-256("fp-consent:"＋consent_token) 的 16 進位小寫。"""
+    raw = json.dumps([str(cid), str(action), str(shown), str(ask_hash), target], ensure_ascii=False, separators=(",", ":"))
     return base64.urlsafe_b64encode(hashlib.sha256(raw.encode("utf-8")).digest()).rstrip(b"=").decode("ascii")
 
 
@@ -62,9 +72,13 @@ def describe(level):
     return {"required": True, "level": level, "level_name": lv["name"], "acr_values": lv["acr"], "how": lv["how"]}
 
 
+def _amr(v):
+    return [a for a in v if isinstance(a, str) and a in AMR_OK][:10] if isinstance(v, list) else []
+
+
 def _enough(level, amr):
-    have = {str(a) for a in amr} if isinstance(amr, list) else set()
-    return any(need <= have for need in LEVELS[level]["ok"])
+    have = set(_amr(amr))
+    return any(need <= have and (not one or have & one) for need, one in LEVELS[level]["ok"])
 
 
 def verify(store, token, cid, txn, level, now=None):
@@ -74,13 +88,17 @@ def verify(store, token, cid, txn, level, now=None):
     if not token:
         raise StepUpError("insufficient_user_authentication", f"這個動作要先在 App 完成交易驗證（{LEVELS[level]['name']}）", level)
     try:
+        head = json.loads(identity._unb64(str(token).split(".")[0]))
         c = identity.claims(str(token), now=now)
-    except identity.TokenError:
+    except (identity.TokenError, ValueError, TypeError, IndexError):
         raise StepUpError("step_up_invalid", "交易驗證無效或已過期，請重新驗證", level)
+    if not isinstance(head, dict) or head.get("typ") != TYP:
+        raise StepUpError("step_up_invalid", f"交易驗證的型別不對（標頭 typ 要是 {TYP}）", level)
     t = int(now if now is not None else time.time())
     if str(c.get("sub")) != str(cid):
         raise StepUpError("step_up_invalid", "交易驗證不是這位客戶的", level)
-    if not hmac.compare_digest(str(c.get("txn") or ""), str(txn)):
+    got = c.get("txn")
+    if not isinstance(got, str) or not DIGEST_RE.fullmatch(got) or not hmac.compare_digest(got.encode(), str(txn).encode()):
         raise StepUpError("step_up_invalid", "交易驗證的內容和這次要辦的不一樣，請重新確認", level)
     if t - int(c.get("iat", 0)) > MAX_AGE:
         raise StepUpError("step_up_invalid", "交易驗證已超過 5 分鐘，請重新驗證", level)
@@ -89,13 +107,15 @@ def verify(store, token, cid, txn, level, now=None):
     jti = str(c.get("jti") or "")
     if not jti or len(jti) > 128:
         raise StepUpError("step_up_invalid", "交易驗證缺少一次性代號", level)
-    with store.lock:
-        store.x("DELETE FROM stepup_used WHERE at < ?", (t - 86400,))
-        try:
-            store.x("INSERT INTO stepup_used(jti, at) VALUES(?, ?)", (hashlib.sha256(jti.encode()).hexdigest(), t))
-        except Exception:  # noqa: BLE001  主鍵重複＝同一張驗證用第二次
-            raise StepUpError("step_up_invalid", "這次交易驗證已經用過，請重新驗證", level)
-    return [str(a) for a in c.get("amr")]
+    try:
+        if secrets.randbelow(50) == 0:  # 偶爾順手清掉一天前的（不必每次都清，多台同時清會搶鎖）
+            store.x("DELETE FROM stepup_used WHERE at < ?", (t - 86400,))
+        store.x("INSERT INTO stepup_used(jti, at) VALUES(?, ?)", (hashlib.sha256(jti.encode()).hexdigest(), t))
+    except sqlite3.IntegrityError:  # 主鍵重複＝同一張驗證用第二次（多台共用資料庫也只有一台成功）
+        raise StepUpError("step_up_invalid", "這次交易驗證已經用過，請重新驗證", level)
+    except sqlite3.OperationalError:  # 資料庫忙碌：不要說成「用過了」
+        raise StepUpError("step_up_busy", "系統忙碌，請稍後再試一次", level)
+    return _amr(c.get("amr"))
 
 
 def can_demo_sign():
@@ -107,7 +127,7 @@ def demo_sign(cid, txn, amr=("hwk", "fpt"), now=None):
     if not can_demo_sign():
         raise StepUpError("step_up_invalid", "已設定正式的身分驗證，平台不能代簽交易驗證")
     t = int(now if now is not None else time.time())
-    head = identity._b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    head = identity._b64(json.dumps({"alg": "HS256", "typ": TYP}, separators=(",", ":")).encode())
     body = identity._b64(json.dumps({"sub": str(cid), "aud": identity.AUD, "iat": t, "exp": t + 120, "txn": txn, "amr": list(amr),
                                      "jti": secrets.token_urlsafe(12)}, separators=(",", ":")).encode())
     sig = hmac.new(identity._secret(), f"{head}.{body}".encode("ascii"), hashlib.sha256).digest()

@@ -106,11 +106,37 @@ def ask(store, cfg, user, cid, name, channel="cust", conv_id=None):
         raise ActionError("這段對話太久了，請重新問一次再辦理")
     ttl = int((cfg.get("settings", {}).get("actions") or {}).get("consent_ttl_s") or TTL_S)
     token = secrets.token_urlsafe(24)
-    store.x("INSERT INTO consent_asks(hash,at,exp,customer_id,action,channel,conv_id,by,shown,used_at) VALUES(?,?,?,?,?,?,?,?,?,NULL)",
-            (_h(token), now(), time.time() + ttl, cid, name, channel, conv_id, user.get("id", ""), shown["confirm"]))
+    tgt = _targets(store, cfg, cid, conv_id, (catalog(cfg).get(name) or {}).get("tool"))  # 確認時就定好要辦哪幾張卡：執行時只辦這幾張
+    store.x("INSERT INTO consent_asks(hash,at,exp,customer_id,action,channel,conv_id,by,shown,used_at,target) VALUES(?,?,?,?,?,?,?,?,?,NULL,?)",
+            (_h(token), now(), time.time() + ttl, cid, name, channel, conv_id, user.get("id", ""), shown["confirm"], json.dumps(tgt)))
     lv = level(cfg, name, channel)
-    ver = dict(stepup.describe(lv), txn_digest=stepup.digest(cid, name, shown["confirm"], _h(token))) if lv else {"required": False}
+    ver = dict(stepup.describe(lv), txn_digest=stepup.digest(cid, name, shown["confirm"], _h(token), tgt)) if lv else {"required": False}
     return dict(shown, token=token, ttl_s=ttl, verification=ver)
+
+
+def _targets(store, cfg, cid, conv_id, tool):
+    """這次實際會動到哪幾張卡（排序好的代號清單）；不是卡片類動作回 None。"""
+    if tool not in CARD_TOOLS:
+        return None
+    card = _target(store, cfg, cid, conv_id)
+    if card != "*":
+        return [card]
+    bank = connectors.bank(cfg)
+    held, fz = [k["id"] for k in bank.customer(cid)["cards"]], set(bank.frozen(cid))
+    return sorted(k for k in held if (k in fz) == (tool == "unfreeze_card"))
+
+
+def demo_txn(store, user, cid, txn):
+    """示範用的「模擬指紋確認」只替這個人自己發起、還沒用掉、還沒過期、而且要交易驗證的那一筆代簽（不替任意內容簽）。"""
+    for r in store.q("SELECT * FROM consent_asks WHERE customer_id=? AND by=? AND used_at IS NULL AND exp > ? ORDER BY id DESC LIMIT 20",
+                     (cid, user.get("id", ""), time.time())):
+        try:
+            tgt = json.loads(r.get("target") or "null")
+        except ValueError:
+            tgt = None
+        if stepup.digest(cid, r["action"], r["shown"], r["hash"], tgt) == txn:
+            return r
+    return None
 
 
 def level(cfg, name, channel):
@@ -154,15 +180,6 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
     if not a:
         raise ActionError(f"沒有這個動作：{name}")
     asked = _check_token(store, user, cid, name, channel, conv_id, token)
-    lv, amr = level(cfg, name, channel), []
-    if lv:  # 交易驗證：綁定這次的確認文字與同意代碼（動態連結）；失敗不作廢同意代碼，客戶重新驗證就好
-        try:
-            amr = stepup.verify(store, step_up, cid, stepup.digest(cid, name, asked["shown"], asked["hash"]), lv)
-        except stepup.StepUpError as e:
-            if e.code == "step_up_invalid":
-                store.audit(user, "交易驗證失敗", f"{cid}：{name}", str(e))
-            raise StepUpNeeded(e)
-    asked["verified"] = (stepup.LEVELS[lv]["name"] + "（" + "、".join(amr) + "）") if lv else ""
     tool = cfg.get("tools", {}).get(a["tool"])
     if not tool or not tool.get("enabled", True):
         raise ActionError("這個動作的工具目前停用")
@@ -172,6 +189,23 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
     c = cfg.get("mock_customers", {}).get(cid)
     if not c:
         raise ActionError("PoC 只開放三位示範客戶代為辦理")
+    try:
+        tgt = json.loads(asked.get("target") or "null")
+    except ValueError:
+        tgt = None
+    if a["tool"] in CARD_TOOLS and tgt != _targets(store, cfg, cid, asked["conv_id"], a["tool"]):
+        store.audit(user, "代辦同意驗證失敗", f"{cid}：{name}", "確認之後卡片狀態變了（確認的對象和現在要辦的不同）")
+        raise ActionError("卡片狀態剛剛有變動（例如另一個通路已經處理），為了安全請重新確認一次")
+    lv, amr = level(cfg, name, channel), []
+    if lv:  # 交易驗證：綁定這次的確認文字、同意代碼與對象（動態連結）；失敗不作廢同意代碼，客戶重新驗證就好
+        try:
+            amr = stepup.verify(store, step_up, cid, stepup.digest(cid, name, asked["shown"], asked["hash"], tgt), lv)
+        except stepup.StepUpError as e:
+            if e.code == "step_up_invalid":
+                store.audit(user, "交易驗證失敗", f"{cid}：{name}", str(e))
+            raise StepUpNeeded(e)
+    asked["verified"] = (stepup.LEVELS[lv]["name"] + "（" + "、".join(amr) + "）") if lv else ("行員依作業程序核對客戶身分" if a.get("verify") else "")
+    asked["targets"] = tgt
     bank = connectors.bank(cfg)
     if bank.remote:  # 設了 FP_CORE_URL：照介面規格呼叫行內系統辦理，狀態以行內系統為準
         return _perform_remote(store, cfg, user, cid, name, channel, a, asked, agents, bank)

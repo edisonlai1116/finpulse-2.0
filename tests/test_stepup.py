@@ -16,14 +16,14 @@ from fp import apigw, governance, identity, ratelimit, stepup  # noqa: E402
 import customer_token  # noqa: E402
 
 
-def tok(cid, txn, amr=("hwk", "fpt"), jti="j1", iat=None, sub=None):
+def tok(cid, txn, amr=("hwk", "fpt"), jti="j1", iat=None, sub=None, typ="fp-stepup+jwt"):
     import time
     t = int(iat if iat is not None else time.time())
     import base64
     import hashlib
     import hmac
     b = lambda d: base64.urlsafe_b64encode(json.dumps(d, separators=(",", ":")).encode()).rstrip(b"=").decode()
-    h, body = b({"alg": "HS256", "typ": "JWT"}), b({"sub": sub or cid, "aud": "finpulse", "iat": t, "exp": t + 120, "txn": txn, "amr": list(amr), "jti": jti})
+    h, body = b({"alg": "HS256", "typ": typ}), b({"sub": sub or cid, "aud": "finpulse", "iat": t, "exp": t + 120, "txn": txn, "amr": list(amr), "jti": jti})
     sig = base64.urlsafe_b64encode(hmac.new(identity._secret(), f"{h}.{body}".encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
     return f"{h}.{body}.{sig}"
 
@@ -49,6 +49,17 @@ class UnitTest(unittest.TestCase):
                     stepup.verify(self.s, t, "C003", d, "device")
                 self.assertEqual(e.exception.code, code, t)
         self.assertEqual(stepup.verify(self.s, tok("C003", d, amr=("otp",), jti="j5"), "C003", d, "otp"), ["otp"])  # 動態密碼等級：otp 可以
+        for bad_amr, j in ((("hwk",), "k1"), (("fpt",), "k2"), (("hwk", "pin"), "k3")):  # 只有裝置金鑰、只有指紋、裝置金鑰＋PIN：都不是「裝置綁定＋生物辨識」
+            with self.assertRaises(stepup.StepUpError) as e:
+                stepup.verify(self.s, tok("C003", d, amr=bad_amr, jti=j), "C003", d, "device")
+            self.assertEqual(e.exception.code, "insufficient_user_authentication", bad_amr)
+        with self.assertRaises(stepup.StepUpError):  # 標頭型別不對（例如拿客戶身分權杖的格式）
+            stepup.verify(self.s, tok("C003", d, jti="k4", typ="JWT"), "C003", d, "device")
+        with self.assertRaises(stepup.StepUpError) as e:  # txn 是中文也不能 500
+            stepup.verify(self.s, tok("C003", "中文", jti="k5"), "C003", d, "device")
+        self.assertEqual(e.exception.code, "step_up_invalid")
+        with self.assertRaises(identity.TokenError):  # 交易驗證不能當客戶身分權杖
+            identity.verify(stepup.demo_sign("C002", d))
 
     def test_weakening_is_high_risk_and_values_checked(self):
         cfg = self.s.snapshot()
@@ -56,6 +67,11 @@ class UnitTest(unittest.TestCase):
         after = json.loads(json.dumps(before))
         after["items"]["恢復這張卡"].pop("verify")
         self.assertEqual(governance.risk_of(cfg, "settings", before, after), "高")
+        for f in (lambda a: a["items"]["恢復這張卡"].update(verify_channels=["staff"]), lambda a: a["items"]["先暫停這張卡"].update(tool="unfreeze_card"),
+                  lambda a: a["items"].update({"另一個恢復": {"tool": "unfreeze_card", "confirm": "x", "done": "y"}})):
+            x = json.loads(json.dumps(before))
+            f(x)
+            self.assertEqual(governance.risk_of(cfg, "settings", before, x), "高")  # 換通路、換工具、新增沒寫 verify 的恢復動作，都算降低
         after["items"]["恢復這張卡"]["verify"] = "face"
         with self.assertRaises(governance.Invalid):
             governance.validate(cfg, "settings", after)
@@ -118,6 +134,28 @@ class V1Test(unittest.TestCase):
         spec = self.call("GET", "/v1/openapi.json")[1]
         self.assertIn("step_up_token", spec["components"]["schemas"]["ActRequest"]["properties"])
         self.assertIn("verification", spec["components"]["schemas"]["ActResponse"]["properties"])
+
+    def test_target_cards_are_bound_and_demo_sign_only_own_pending(self):
+        from fp import actions
+        cfg = self.s.snapshot()
+        c1 = cfg["mock_customers"]["C001"]
+        held = [k["id"] for k in c1["cards"]]
+        self.assertGreater(len(held), 1)
+        self.s.put("mock_customers", "C001", dict(c1, frozen=[held[0]]), "測試")
+        cid = self.s.x("INSERT INTO conversations(at, customer_id, channel, reply) VALUES(datetime('now','localtime'), 'C001', 'cust', ?)",
+                       (json.dumps({"actions": ["恢復全部卡片"], "action_card": "*"}, ensure_ascii=False),))
+        u = {"id": "u_test", "name": "測試"}
+        ask = actions.ask(self.s, self.s.snapshot(), u, "C001", "恢復全部卡片", conv_id=cid)
+        self.assertIsNone(actions.demo_txn(self.s, {"id": "someone_else"}, "C001", ask["verification"]["txn_digest"]))  # 別人發起的不代簽
+        self.assertIsNone(actions.demo_txn(self.s, u, "C001", "x" * 43))  # 任意內容不代簽
+        self.assertTrue(actions.demo_txn(self.s, u, "C001", ask["verification"]["txn_digest"]))
+        su = stepup.demo_sign("C001", ask["verification"]["txn_digest"])
+        cur = self.s.snapshot()["mock_customers"]["C001"]
+        self.s.put("mock_customers", "C001", dict(cur, frozen=held), "另一個通路把另一張也暫停了")
+        with self.assertRaises(actions.ActionError) as e:  # 確認時看到的是一張，現在變兩張：不辦，請重新確認
+            actions.perform(self.s, self.s.snapshot(), u, "C001", "恢復全部卡片", conv_id=cid, token=ask["token"], step_up=su)
+        self.assertIn("重新確認", str(e.exception))
+        self.assertEqual(sorted(self.s.snapshot()["mock_customers"]["C001"]["frozen"]), sorted(held))
 
     def test_freeze_needs_no_step_up_and_platform_cannot_sign_when_configured(self):
         cfg = self.s.snapshot()

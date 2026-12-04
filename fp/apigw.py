@@ -568,9 +568,11 @@ def _openapi(version, channels):
                                                 "step_up_invalid（401：交易驗證無效、過期、已用過、不是這位客戶，或 txn 和這次要辦的內容不一樣——同意代碼不會作廢，重新驗證後再送即可）、"
                                                 "unknown_action、action_failed（400：同意代碼無效、過期、已用過或與辦理內容不符）、not_found（404：不是這位客戶在這個用戶端的對話）、rate_limited（429）。"
                                                 "交易驗證（step-up）：恢復卡片這類會打開風險的動作，第一次回應的 verification.required 為 true。App 讓客戶按同意後，用 App 自己的交易驗證（裝置金鑰＋指紋／臉部；"
-                                                "level=otp 時動態密碼也可），由 App 登入系統（和 customer_token 同一把簽章金鑰）簽 step_up_token：JWT，sub＝客戶代號、aud＝finpulse、txn＝verification.txn_digest、"
-                                                "amr＝驗證方式（RFC 8176：hwk 裝置金鑰、fpt 指紋、face 臉部、otp 動態密碼）、iat／exp（5 分鐘內）、jti（一次性）。txn_digest 綁定客戶、動作、確認文字原文與這次同意代碼（動態連結）："
-                                                "確認畫面顯示的就是要執行的，換了內容就驗不過。平台永遠拿不到指紋、密碼與卡號。",
+                                                "level=otp 時動態密碼也可），由 App 登入系統（和 customer_token 同一把簽章金鑰）簽 step_up_token：JWT，標頭 typ＝fp-stepup+jwt（和客戶身分權杖分開，互相不能冒用）、sub＝客戶代號、aud＝finpulse、txn＝verification.txn_digest、"
+                                                "amr＝驗證方式（RFC 8176；level=device 要有 hwk 裝置金鑰＋fpt／face／iris 其中一個生物辨識；level=otp 要 otp 或 sms，或同前）、iat／exp（5 分鐘內）、jti（一次性）。"
+                                                "txn_digest 綁定客戶、動作、確認文字原文、這次同意代碼與要辦的卡片（動態連結）：確認畫面顯示的就是要執行的，換了內容或確認後卡片狀態變了都辦不了。"
+                                                "算法（App／IdP 可自行重算核對）：base64url 不補等號( SHA-256( UTF-8( JSON 陣列 [customer_id, action, confirm_text, consent_hash, targets] ) ) )，"
+                                                "JSON 逗號冒號後不留空白、中文不跳脫；consent_hash＝SHA-256(\"fp-consent:\"＋consent_token) 的小寫 16 進位；targets＝卡片代號清單（不是卡片類動作為 null）。平台永遠拿不到指紋、密碼與卡號。",
                                  "responses": {"200": {"description": "confirm 為 false：回確認內容與同意代碼；confirm 為 true：回辦理結果",
                                                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActResponse"}}}},
                                                "400": err, "401": err, "403": err, "404": err, "429": err}}},
@@ -634,11 +636,11 @@ def _openapi(version, channels):
                     "type": {"type": "string", "enum": ["ready", "handoff", "open_feature", "open_offer", "open_url", "action_done", "session_ended", "close", "step_up_required"],
                              "description": "ready＝畫面好了；handoff＝要轉真人（conversation_ref、handoff_code）；open_feature＝開 App 功能頁（code、params、id、target）；"
                                             "open_offer＝客戶點了推薦（offer_id、title）；open_url＝開官網（url，只會是本行網域）；action_done＝代辦完成（action、code）；session_ended＝對話結束（reason）；close＝客戶按關閉；"
-                                            "step_up_required＝要交易驗證（action、code、level、acr_values、txn_digest）：App 驗完呼叫 window.FinPulseEmbed.stepUp(step_up_token) 交回嵌入頁，客戶取消傳 null。這是唯一一個 App 要回呼的訊息"},
+                                            "step_up_required＝要交易驗證（action、code、level、acr_values、txn_digest、confirm_text＝驗證畫面要顯示的確認內容）：App 驗完呼叫 window.FinPulseEmbed.stepUp(step_up_token) 交回嵌入頁，客戶取消傳 null。這是唯一一個 App 要回呼的訊息"},
                     "conversation_ref": {"type": "string"}, "handoff_code": {"type": "string"}, "code": {"type": "string", "description": "同 ActionItem.code"},
                     "params": {"type": "object"}, "id": {"type": "string", "description": "按鈕文字（舊欄位，請改用 code）"}, "target": {"type": "string", "description": "同 code（舊欄位）"},
                     "offer_id": {"type": "string"}, "title": {"type": "string"}, "url": {"type": "string"}, "action": {"type": "string"}, "reason": {"type": "string"},
-                    "level": {"type": "string"}, "acr_values": {"type": "string"}, "txn_digest": {"type": "string"}}},
+                    "level": {"type": "string"}, "acr_values": {"type": "string"}, "txn_digest": {"type": "string"}, "confirm_text": {"type": "string"}}},
                 "ChatResponse": {"type": "object", "required": ["session_id", "answered", "handoff", "risk", "format", "messages", "actions", "action_items", "sources", "generated_by", "disclosure"], "properties": {
                     "preview": {"type": "boolean", "description": "true＝先回後補的預覽（規則模式答案，沒有按鈕與推薦，conversation_id 為 null）；完整回答請用 pending.poll_url 拿"},
                     "pending": {"type": "object", "description": "先回後補時才有", "properties": {"id": {"type": "string"}, "poll_url": {"type": "string"},

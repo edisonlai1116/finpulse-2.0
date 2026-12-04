@@ -74,9 +74,26 @@ def risk_of(cfg, coll, before, after):
 
 
 def _weaker_verify(before, after):
+    """改前改後比「每個動作、每個通路」實際要求的交易驗證等級，以及「每個工具、每個通路」最低的等級
+    （新增一個指到恢復卡片工具、卻沒寫 verify 的動作，或把工具換掉、把通路拿掉，都算降低）。"""
+    from . import actions as _act
     rank = {"": 0, "otp": 1, "device": 2}
-    b, a = (before or {}).get("items") or {}, (after or {}).get("items") or {}
-    return any(rank.get(str(a.get(k, {}).get("verify") or ""), 0) < rank.get(str(v.get("verify") or ""), 0) for k, v in b.items() if isinstance(v, dict))
+    chans = ("cust", "staff")
+
+    def levels(doc):
+        items = (doc or {}).get("items") or {}
+        cfg = {"settings": {"actions": {"items": items}}}
+        per = {(k, ch): rank.get(_act.level(cfg, k, ch), 0) for k in items for ch in chans}
+        tool = {}
+        for k, v in items.items():
+            for ch in chans:
+                key = ((v or {}).get("tool"), ch)
+                tool[key] = min(tool.get(key, 9), per[(k, ch)])
+        return per, tool
+
+    bp, bt = levels(before)
+    ap, at = levels(after)
+    return any(ap.get(k, 0) < v for k, v in bp.items() if k in ap) or any(at.get(k, 0) < v for k, v in bt.items() if v and k in at)
 
 
 # ---------------------------------------------------------------- 驗證
@@ -124,6 +141,9 @@ def validate(cfg, coll, body):
             for k, v in (body.get("items") or {}).items():
                 if isinstance(v, dict) and str(v.get("verify") or "") not in ("", "device", "otp"):
                     raise Invalid(f"代辦「{k}」的交易驗證只能是 device（裝置綁定＋生物辨識）、otp（動態密碼）或不要求")
+                vc = (v or {}).get("verify_channels") if isinstance(v, dict) else None
+                if vc is not None and (not isinstance(vc, list) or not vc or any(c not in cfg.get("channels", {}) for c in vc)):
+                    raise Invalid(f"代辦「{k}」要交易驗證的通路要是已登錄的通路，而且至少一個（不要求就把 verify 拿掉，會走高風險覆核）")
         elif coll == "settings" and body["id"] == "sso":
             from . import oidc as _oidc
             bad = _oidc.check_mapping(cfg, body)
