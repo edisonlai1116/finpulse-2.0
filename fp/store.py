@@ -76,6 +76,11 @@ class Store:
         self.path = path
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        if path != ":memory:" and os.environ.get("FP_DB_WAL", "1") != "0":
+            # WAL：寫入先記在日誌檔，讀的人不用等寫的人（線上備份、離線比對工具讀資料庫時不擋客戶發問）；當機後自動重播，不會半套
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA busy_timeout=5000")
+        self.db.execute("PRAGMA secure_delete=ON")  # 刪掉或去識別化的內容當場清零：空頁裡不殘留客戶原話，備份也不會帶出去
         self.lock = threading.RLock()
         self._snap = None
         self.on_audit = None  # 寫完一筆稽核後呼叫（fp/anchor.py 用來在幾秒內送出錨點）

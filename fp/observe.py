@@ -118,6 +118,9 @@ def alerts(cfg):
         {"name": "FinPulseRetentionStale", "severity": "warning", "for": "1h", "what": "個資保存期限的到期處理超過 2 天沒有成功執行（到期的客戶對話沒清掉，違反保存規範）",
          "expr": "(time() - max(finpulse_retention_last_success_seconds)) > 172800 and on() (time() - min(finpulse_process_start_time_seconds)) > 172800 and on() max(finpulse_retention_enabled) == 1",
          "check": lambda m: m["ret_on"] == 1 and time.time() - max(m["ret_ok"], START) > 172800},
+        {"name": "FinPulseBackupStale", "severity": "warning", "for": "1h", "what": "資料庫超過 30 小時沒有成功備份（磁碟或機器壞了會救不回來）",
+         "expr": "(time() - max(finpulse_db_backup_last_success_seconds)) > 108000 and on() (time() - min(finpulse_process_start_time_seconds)) > 108000 and on() max(finpulse_db_backup_configured) == 1",
+         "check": lambda m: m["bk_on"] == 1 and time.time() - max(m["bk_ok"], START) > 108000},
         {"name": "FinPulseRateLimited", "severity": "info", "for": "10m", "what": "每位使用者的上限持續擋人（可能是腳本狂送，或上限設太低）",
          "expr": "sum(rate(finpulse_rate_limited_total[5m])) > 1", "check": lambda m: None},
     ]
@@ -135,7 +138,7 @@ def _now(store, ready):
     top = r.get("top", 0)
     rec = store.q("SELECT ok, handoff, latency_ms FROM conversations WHERE id > ? ORDER BY id", (max(0, top - RECENT),))  # 主鍵範圍，不掃整張表
     an = anchor.status(store)
-    from . import retention
+    from . import dbbackup, retention
     rs = retention.status(store, store.snapshot())
     lat = sorted(x["latency_ms"] or 0 for x in rec)
     return {"recent_n": len(rec), "recent_ok": sum(x["ok"] for x in rec), "recent_ho": sum(x["handoff"] for x in rec),
@@ -144,6 +147,7 @@ def _now(store, ready):
             "n": rollup.get(r, "c.n"), "ok": rollup.get(r, "c.ok"), "ho": rollup.get(r, "c.ho"), "p95_s": rollup.quantile(r, 0.95) / 1000,
             "http_total": sum(http.values()), "http_5xx": sum(v for (a, c), v in http.items() if c == "5xx"), "breaker_open": len(br),
             "audit_ok": 1 if an["chain_ok"] else 0, "anchor_ext": 1 if an["external"] else 0, "anchor_last": an["last_ext_ok"], "anchor_err": an["errors"],
+            "bk_on": 1 if dbbackup.config()["on"] else 0, "bk_ok": dbbackup.last_ok_ts(store),
             "ret_on": 1 if rs["enabled"] else 0, "ret_ok": rs["last_ok_ts"], "ret_total": rs["total"]}
 
 
@@ -180,6 +184,8 @@ def render(store, ready=True, version=""):
     metric("finpulse_retention_last_success_seconds", "gauge", "Last successful retention run (unix seconds, 0 = never; shared database, use max())", [({}, round(m["ret_ok"], 3))])
     metric("finpulse_retention_rows_total", "counter", "Rows handled by retention since the database was created (shared database, use max())",
            [({"action": "deidentify"}, m["ret_total"]["deid"]), ({"action": "delete"}, m["ret_total"]["deleted"])])
+    metric("finpulse_db_backup_configured", "gauge", "1 if the database is backed up daily (FP_DB_BACKUP_DIR)", [({}, m["bk_on"])])
+    metric("finpulse_db_backup_last_success_seconds", "gauge", "Last successful database backup (unix seconds, 0 = never; shared database, use max())", [({}, round(m["bk_ok"], 3))])
     metric("finpulse_ready", "gauge", "1 if this instance is ready to serve (same as /readyz)", [({}, m["ready"])])
     metric("finpulse_process_start_time_seconds", "gauge", "Start time of this instance (unix seconds)", [({}, round(START, 3))])
     return "\n".join(out) + "\n"

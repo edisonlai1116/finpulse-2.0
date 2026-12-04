@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -1701,6 +1701,32 @@ def retention_run(req):
     return r
 
 
+@route("GET", "/api/dbbackup")
+def dbbackup_get(req):
+    """資料庫備份與還原：WAL、每日備份設定與上次結果、最近一次還原演練。不給檔案路徑以外的內容。"""
+    st = dbbackup.status(STORE)
+    return dict(st, can_drill=req.user.get("role") in RETENTION_DRILL_ROLES, mem=STORE.path == ":memory:", db_mb=round(sum(os.path.getsize(f) for f in (STORE.path, STORE.path + "-wal") if STORE.path != ":memory:" and os.path.isfile(f)) / 1048576, 1))
+
+
+@route("POST", "/api/dbbackup/drill")
+def dbbackup_drill(req):
+    """立即備份並做還原演練：有設 FP_DB_BACKUP_DIR 就備份到那裡（算一份正式備份），沒有就備份到暫存資料夾、演練完刪掉。"""
+    if req.user.get("role") not in RETENTION_DRILL_ROLES:
+        raise governance.Forbidden(f"備份與還原演練給系統管理員、數據團隊與風控法遵，{req.user.get('role_name', '')}沒有這個權限")
+    try:
+        r = dbbackup.drill(STORE, __version__)
+    except ValueError as e:
+        raise Http(400, str(e))
+    if r is None:
+        raise Http(409, "另一個人正在演練，請稍後再按")
+    v = r["verify"]
+    STORE.audit(req.user, "資料庫備份與還原演練", r["file"], f"{r['size'] / 1048576:.1f} MB、備份 {r['backup_ms']:,} 毫秒、還原檢查 {v['rto_ms']:,} 毫秒；"
+                + ("全部通過" if v["ok"] else "沒過：" + "、".join(s["what"] for s in v["steps"] if not s["ok"])) + f"；{r['where']}")
+    if r["kept"]:
+        STORE.x("INSERT OR REPLACE INTO sysmeta(k, v) VALUES('db_backup_last', ?)", (json.dumps({"at": r["at"], "ts": time.time(), "ok_ts": time.time(), "file": r["file"], "size": r["size"], "ms": r["backup_ms"], "ok": True}),))
+    return r
+
+
 @route("GET", "/api/capacity")
 def capacity_get(req):
     """容量評估：最近一次實測、依假設推算到正式規模、搬到多台機器前要知道的事。"""
@@ -3105,6 +3131,7 @@ def main():
     if not prod_env() and connectors.mode() == "mock":  # 模擬客戶母體只給示範與測試；正式環境、接了行內系統都不建
         _later(90, lambda: population.index_async(STORE))  # 另開程序（最低優先）建立模擬客戶的索引，不擋住啟動
     _later(30, lambda: knowledge.health(STORE.snapshot()))  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
+    dbbackup.start(STORE, __version__)  # 設了 FP_DB_BACKUP_DIR 才開：每天線上備份資料庫一次（多台只有一台做）
     retention.start(STORE)  # 個資保存期限：每天到點把到期的對話內容去識別化、其他紀錄刪除（多台時只有一台在跑）
     anchor.start(STORE)  # 稽核鏈尾定期送到外部（FP_AUDIT_ANCHOR）＋背景驗證，被刪尾或重算會發資安告警
     threading.Thread(target=lambda: rollup.refresh(STORE), daemon=True).start()  # 舊資料庫升級後第一次：在背景把監控計數器補算好（每批放開鎖，不擋發問）

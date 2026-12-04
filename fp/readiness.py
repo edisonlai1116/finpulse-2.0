@@ -166,7 +166,21 @@ def checks(store, cfg, boot=None, env=None):
               "正式資料庫只能由行內流程備份還原", "啟動指令拿掉 --reset"))
     add(_item("資料", "rate_limit", "每位使用者的上限有開", MUST, ratelimit.enabled(), "開" if ratelimit.enabled() else "FP_RATE_LIMIT=0 關掉了",
               "一個人狂送不會吃光伺服器與模型額度", "拿掉 FP_RATE_LIMIT"))
-    from . import retention
+    from . import dbbackup, retention
+    bc = dbbackup.config(env)
+    same_disk = False
+    if bc["on"] and store.path != ":memory:" and os.path.isdir(bc["dir"]):
+        try:
+            same_disk = os.stat(bc["dir"]).st_dev == os.stat(os.path.dirname(os.path.abspath(store.path))).st_dev
+        except OSError:
+            pass
+    add(_item("資料", "db_backup", "資料庫每天備份到另一個位置", SHOULD, bc["on"] and not same_disk,
+              ("備份目錄和資料庫在同一顆磁碟（磁碟壞了一起不見）" if same_disk else f"每天 {bc['hour']} 點備份到 FP_DB_BACKUP_DIR、留 {bc['keep']} 份")
+              if bc["on"] else "沒有設（機器或磁碟壞了就救不回來）",
+              "備份目錄在另一顆加密磁碟或網路儲存；正式換行內資料庫時改用其連續備份", "設 FP_DB_BACKUP_DIR；上線前在「系統架構 → 備份與還原」做一次還原演練"))
+    wal = (store.q("PRAGMA journal_mode") or [{}])[0].get("journal_mode", "")
+    add(_item("資料", "db_wal", "資料庫用 WAL 模式（當機不會寫一半、備份不擋發問）", SHOULD, wal == "wal" or store.path == ":memory:",
+              "WAL" if wal == "wal" else "記憶體（測試）" if store.path == ":memory:" else f"{wal or '未知'}（FP_DB_WAL=0 關掉了？）", "WAL", "拿掉 FP_DB_WAL=0"))
     rp = retention.policy(cfg)
     add(_item("資料", "retention", "個資保存期限有開（到期的客戶對話自動去識別化、其他紀錄刪除）", SHOULD, bool(rp.get("enabled")),
               f"開：對話內容 {rp['days']['conv_content']} 天後去識別化、每天 {rp.get('run_hour', 3)} 點執行" if rp.get("enabled") else "關閉（到期的個資不會被清）",

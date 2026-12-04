@@ -315,6 +315,8 @@ def _run(store, cfg, by, today, audit, record, me=""):
         with store.lock:  # 先回後補的背景回答：平常新增時順便清 5 分鐘前的；沒有新請求時由這裡清掉一小時前的
             store.db.execute("DELETE FROM pending_replies WHERE at < ?", (time.time() - 3600,))
             store.db.commit()
+            if store.path != ":memory:" and sum(counts.values()):
+                store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # 日誌檔裡改之前的舊頁一起清掉
     except sqlite3.Error as e:
         err = type(e).__name__
     ms = round((time.perf_counter() - t0) * 1000)
