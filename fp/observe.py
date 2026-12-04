@@ -144,7 +144,8 @@ def _now(store, ready):
 def render(store, ready=True, version=""):
     """/metrics 的內容（Prometheus 文字格式 0.0.4）。"""
     m = _now(store, ready)
-    out = [rollup.prometheus(m["r"], version=version, channels=set(store.snapshot().get("channels", {}))).rstrip("\n")]
+    out = [rollup.prometheus(m["r"], version=version, channels=set(store.snapshot().get("channels", {})),
+                                 agents=set(store.snapshot().get("agents", {}))).rstrip("\n")]
 
     def metric(name, kind, help_, rows):
         out.append(f"# HELP {name} {help_}")
@@ -177,6 +178,7 @@ def view(store, cfg, ready=True):
     keys = [("對話（累計）", f"{n:,} 則", "finpulse_conversations_total"),
             ("答得出來率", f"{m['ok'] / n:.1%}" if n else "—", "finpulse_conversations_answered_total ÷ total"),
             ("轉真人比例", f"{m['ho'] / n:.1%}" if n else "—", "finpulse_conversations_handoff_total ÷ total"),
+            ("Agent 接力（累計）", f"{rollup.get(m['r'], 'c.ah'):,} 次（沿用客戶講過的 {rollup.get(m['r'], 'c.carry'):,} 次）", "finpulse_agent_handoffs_total"),
             ("回覆時間 P95", f"約 {m['p95_s'] * 1000:,.0f} 毫秒" if n else "—", "finpulse_reply_duration_seconds（分桶估算）"),
             ("這台的請求數", f"{m['http_total']:,}（5xx {m['http_5xx']:,}）", "finpulse_http_requests_total"),
             ("行內系統斷路", "、".join(sorted(m["breaker"])) or "沒有", "finpulse_core_breaker_open"),

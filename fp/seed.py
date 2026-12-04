@@ -183,7 +183,7 @@ SKILLS = [
          {"when": "d.tier_pending", "text": "您的{d.tier_pending.id|card}{d.tier_pending.tier}加碼（再加 {d.tier_pending.add}%，最高 {d.tier_pending.rate_after}%）要先完成指定任務，還差：{d.tier_pending.missing}；目前以 {d.tier_pending.base}% 計算。"},
          {"kind": "note", "text": "以上是一般消費回饋；特定通路的加碼活動以官網公告為準。"},
          {"when": "d.best.tier", "kind": "note", "text": "等級加碼有適用範圍與排除項目，以官網公告為準。"}]},
-    {"id": "limit", "name": "額度與調額", "risk": "中", "order": 2, "triggers": ["LIMIT"],
+    {"id": "limit", "name": "額度與調額", "risk": "中", "order": 2, "triggers": ["LIMIT"], "carry": ["amount"],
      "examples": ["額度還剩多少？可以調高嗎？"], "rule": "回覆可用額度；預算不明先追問；不足時導向臨時調額申請，不承諾核准", "action_note": "導向申請頁",
      "steps": [{"tool": "check_limit", "as": "l"}],
      "reply": [
@@ -899,6 +899,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r92", "customer": "C002", "turns": ["有沒有適合網購的卡"], "expect_contains": ["DAWAY"], "source": "反例：真的問辦卡推薦照常推"},
     {"id": "r93", "customer": "C001", "channel": "staff", "turns": ["下週去東京，刷哪張卡最划算？", "那最近走勢怎麼樣？"], "expect_skills": ["market"], "expect_contains": ["日圓近一個月"], "source": "多 Agent 交接：市場資訊 Agent 接手時沿用上一句的日本（主線 8）"},
     {"id": "r94", "customer": "C001", "channel": "staff", "turns": ["韓國刷哪張卡", "這期帳單多少", "點數有多少", "額度還剩多少", "那最近走勢怎麼樣？"], "expect_skills": ["market"], "expect_not": ["韓元"], "source": "反例：隔三句以上就不沿用地區（主線 8）"},
+    {"id": "r95", "customer": "C001", "channel": "staff", "turns": ["下週去東京大概刷5萬，刷哪張卡最划算？", "那最近走勢怎麼樣？", "那這張卡額度夠嗎？"], "expect_skills": ["limit"], "expect_contains": ["預計 NT$50,000", "還差約"], "source": "多 Agent 交接：交回信用卡 Agent 查額度時沿用兩句前講的 5 萬（情境設定 carry: amount，主線 8 第二步）"},
+    {"id": "r96", "customer": "C001", "channel": "staff", "turns": ["帳單5000可以分期嗎", "額度還剩多少"], "expect_skills": ["limit"], "expect_not": ["預計"], "source": "反例：分期、帳單的金額不是要刷的錢，不沿用到額度（主線 8 第二步）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},

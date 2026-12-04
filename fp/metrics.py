@@ -19,6 +19,7 @@ def summary(store):
     shown, clicked = rollup.prefixed(r, "e.shown."), rollup.prefixed(r, "e.click.")
     offers = [{"offer": k, "shown": v, "clicked": clicked.get(k, 0), "ctr": round(clicked.get(k, 0) / v * 100, 1)} for k, v in sorted(shown.items(), key=lambda e: -e[1])]
     ch_names = {c["id"]: c["name"] for c in cfg["channels"].values()}
+    ag_names = {a["id"]: a["name"] for a in cfg["agents"].values()}
     last_eval = store.q("SELECT passed,total,at FROM evalruns ORDER BY id DESC LIMIT 1")
     return {
         "conversations": n, "simulated": r["sim"],
@@ -29,6 +30,9 @@ def summary(store):
         "tokens": rollup.get(r, "c.tok"), "cost": round(rollup.get(r, "c.cost"), 2),
         "by_skill": sorted(by_skill, key=lambda d: -d["n"]),
         "by_agent": [{"agent": k, "n": v} for k, v in sorted(rollup.prefixed(r, "a.").items(), key=lambda e: -e[1])],
+        "agent_handoffs": rollup.get(r, "c.ah"), "context_carried": rollup.get(r, "c.carry"),
+        "handoff_pairs": [{"from": ag_names.get(a, a), "to": ag_names.get(b, b), "n": v} for (a, b), v in
+                          sorted(((tuple(k.split(">", 1)), v) for k, v in rollup.prefixed(r, "ah.").items() if ">" in k), key=lambda e: -e[1])],
         "by_channel": [{"channel": ch_names.get(k, k), "n": v} for k, v in rollup.prefixed(r, "ch.").items()],
         "guards": [{"guard": k, "n": v} for k, v in sorted(rollup.prefixed(r, "g.").items(), key=lambda e: -e[1])],
         "offers": offers, "reco_shown": sum(shown.values()), "reco_clicked": sum(clicked.values()),

@@ -1,4 +1,4 @@
-"""多 Agent 交接（主線 8 第一步）：同一段對話換 Agent 接手時，客戶講過的脈絡（地區）帶過去；交接留紀錄、看得到。"""
+"""多 Agent 交接（主線 8）：同一段對話換 Agent 接手時，客戶講過的脈絡（地區、金額）帶過去；交接留紀錄、看得到、監控數得到。"""
 import copy
 import json
 import os
@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from fp import live, runtime, seed  # noqa: E402
+from fp import governance, live, metrics, observe, rollup, runtime, seed, tools  # noqa: E402
 from fp.store import Store  # noqa: E402
 
 
@@ -99,6 +99,80 @@ class HandoffTest(unittest.TestCase):
         out = apigw.public_reply(r, self.cfg["channels"]["cust"], cfg=self.cfg)
         self.assertNotIn("agent_handoff", json.dumps(out, ensure_ascii=False))  # 對外 API 是承諾：這次不加欄位
         self.assertEqual(out["agents"], ["外匯 Agent"])
+
+    def test_amount_carried_back_to_card_agent(self):
+        """第二步：「下週去東京大概刷 5 萬」→ 外匯 → 市場資訊 → 交回信用卡問額度，直接拿 5 萬比，不用客戶重講。"""
+        sess = {}
+        for q in ("下週去東京大概刷5萬，刷哪張卡最划算？", "那匯率現在多少？", "那最近走勢怎麼樣？"):
+            self.ask(sess, q)
+        r = self.ask(sess, "那這張卡額度夠嗎？")
+        self.assertEqual(r["reply"]["agent_handoff"]["to"], "信用卡 Agent")
+        self.assertEqual(r["reply"]["agent_handoff"]["carried"], {"金額": "NT$50,000"})
+        self.assertIn("預計 NT$50,000", self.text(r))
+        self.assertEqual(r["trace"]["carried"], {"金額": "NT$50,000"})
+
+    def test_same_agent_carry_is_shown(self):
+        """同一個 Agent（海外消費 → 額度）沒有換手，也要讓人看得到沿用了哪個數字。"""
+        sess = {}
+        self.ask(sess, "下週去東京大概刷5萬，刷哪張卡最划算？")
+        r = self.ask(sess, "那這張卡額度夠嗎？")
+        self.assertIsNone(r["reply"]["agent_handoff"])
+        self.assertEqual(r["reply"]["carried"], {"金額": "NT$50,000"})
+
+    def test_bill_amount_not_carried(self):
+        """反例：帳單、分期的金額不是要刷的錢；「調高到 10 萬」是想要的額度。都不沿用。"""
+        for first in ("帳單5000可以分期嗎", "額度調高到10萬"):
+            sess = {}
+            self.ask(sess, first)
+            r = self.ask(sess, "額度夠嗎？")
+            self.assertNotIn("預計", self.text(r), first)
+
+    def test_borrowed_context_only_for_carry_skills(self):
+        """借來的脈絡只套用到設了 carry 的情境，同一句的其他情境照客戶這句原本講的（獨立審查 2026-12-04）。"""
+        class C:
+            region, amount, travel_date = None, None, None
+        ctx = C()
+        base = {"region": None, "amount": None, "travel_date": None}
+        runtime.carry_apply(ctx, {"carry": ["region"]}, {"region": "JP", "amount": 50000}, base)
+        self.assertEqual((ctx.region, ctx.amount), ("JP", None))
+        runtime.carry_apply(ctx, {}, {"region": "JP", "amount": 50000}, base)
+        self.assertEqual((ctx.region, ctx.amount), (None, None))
+
+    def test_old_session_format(self):
+        """舊版對話狀態（只記地區）照樣接得上。"""
+        sess = {"topic": {"region": "JP", "age": 0}, "agent": {"id": "credit_card", "name": "信用卡 Agent"}, "shown": []}
+        r = self.ask(sess, "那匯率現在多少？")
+        self.assertIn("JPY", self.text(r))
+        self.assertEqual(sess["topic"]["region"]["v"], "JP")
+
+    def test_carry_setting_validated(self):
+        sk = copy.deepcopy(self.cfg["skills"]["limit"])
+        sk["carry"] = ["amount", "region"]
+        governance.validate(self.cfg, "skills", sk)
+        sk["carry"] = ["salary"]
+        with self.assertRaises(governance.Invalid):
+            governance.validate(self.cfg, "skills", sk)
+        self.assertEqual(set(tools.CARRY_KINDS), {"region", "amount", "travel_date"})
+
+    def test_handoffs_counted_for_monitoring(self):
+        """交接次數進預先彙總的計數器：總覽、即時看板、/metrics 都數得到（Agent 代號是設定裡的，標籤數量固定）。"""
+        self.s.put("agents", "fx", self.cfg["agents"]["fx"], "test")
+        sid = None
+        for q in ("下週去東京大概刷5萬，刷哪張卡最划算？", "那匯率現在多少？", "那最近走勢怎麼樣？", "那這張卡額度夠嗎？"):
+            r = runtime.turn(self.s, "C001", q, channel="staff", session_id=sid, log=True)
+            sid = r["session_id"]
+        r = rollup.read(self.s)
+        self.assertEqual(rollup.get(r, "c.ah"), 3)
+        self.assertEqual(rollup.get(r, "c.carry"), 3)
+        self.assertEqual(rollup.get(r, "ah.credit_card>fx"), 1)
+        m = metrics.summary(self.s)
+        self.assertEqual(m["agent_handoffs"], 3)
+        self.assertIn({"from": "信用卡 Agent", "to": "外匯 Agent", "n": 1}, m["handoff_pairs"])
+        self.assertEqual(live.board(self.s, self.s.snapshot())["kpi"]["agent_handoffs"], 3)
+        text = observe.render(self.s)
+        self.assertIn('finpulse_agent_handoffs_total{from_agent="credit_card",to_agent="fx"} 1', text)
+        self.assertIn("finpulse_context_carried_total 3", text)
+        self.assertNotIn("東京", text)
 
 
 if __name__ == "__main__":

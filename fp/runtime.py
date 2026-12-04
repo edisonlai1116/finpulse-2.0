@@ -253,34 +253,57 @@ def core_down_reply(cfg, system, urgent=False):
 TOPIC_TURNS = 3  # 對話脈絡（例如剛講的地區）最多沿用幾句
 
 
+def _topic(session):
+    """這段對話記住的脈絡：{種類: {"v": 值, "age": 已經過了幾句}}。舊格式（只有地區）照樣讀得懂。"""
+    mem = session.get("topic") or {}
+    if "age" in mem and not isinstance(mem.get("age"), dict):
+        mem = {"region": {"v": mem.get("region"), "age": mem.get("age", 0)}} if mem.get("region") else {}
+    return {k: m for k, m in mem.items() if k in tools.CARRY_KINDS and isinstance(m, dict) and m.get("v")}
+
+
 def agent_handoff(cfg, session, plan, U, ctx):
     """多 Agent 協作（主線 8）。同一段對話裡換一個 Agent 接手時：
-    1. 脈絡不中斷：情境設了 carry（例如 ["region"]）而這一句沒講，就沿用這段對話最近講過的（最多 TOPIC_TURNS 句）——
-       客戶剛問完「下週去東京刷哪張」，接著問「那匯率現在多少」，外匯 Agent 直接報日圓，不用客戶重講；
+    1. 脈絡不中斷：情境設了 carry（例如 ["region"]、["amount"]）而這一句沒講，就沿用這段對話最近講過的（每一種最多 TOPIC_TURNS 句）——
+       客戶剛問完「下週去東京大概刷 5 萬，刷哪張」，接著問「那匯率現在多少」，外匯 Agent 直接報日圓；再問「那額度夠嗎」，信用卡 Agent 直接拿 5 萬比；
+       借來的脈絡只套用到設了 carry 的情境（同一句裡的其他情境照客戶這句原本講的），見 carry_apply；
     2. 留下交接紀錄（從哪個 Agent 交給哪個、帶過去什麼），執行軌跡、畫面與監控都看得到。
-    只帶「這段對話客戶自己講過的」脈絡；客戶資料仍由各 Agent 透過工具閘道、依自己的授權去查。回傳交接紀錄或 None。"""
-    mem = session.get("topic") or {}
-    carried = {}
-    if not U["region"] and mem.get("region") and any("region" in (s.get("carry") or []) for _, s in plan["plan"]):
-        ctx.region = mem["region"]
-        carried["地區"] = cfg["settings"]["business"]["regions"].get(mem["region"], mem["region"])
-    if U["region"]:
-        session["topic"] = {"region": U["region"], "age": 0}
-    elif mem:
-        mem["age"] = mem.get("age", 0) + 1
-        if mem["age"] >= TOPIC_TURNS:
-            session.pop("topic", None)
+    只帶「這段對話客戶自己講過的」脈絡；客戶資料仍由各 Agent 透過工具閘道、依自己的授權去查。
+    回傳 (交接紀錄或 None, 這一句沿用的脈絡 {種類: 值})。"""
+    mem = _topic(session)
+    said = tools.carry_said(U, ctx)
+    want = {k for _, s in plan["plan"] for k in (s.get("carry") or [])}
+    borrow = {k: m["v"] for k, m in mem.items() if k not in said and k in want}
+    for k in list(mem):  # 這句講了的重新算；沒講的多過一句，太久就忘掉
+        if k in said:
+            continue
+        mem[k]["age"] = mem[k].get("age", 0) + 1
+        if mem[k]["age"] >= TOPIC_TURNS:
+            mem.pop(k)
+    for k, v in said.items():
+        mem[k] = {"v": v, "age": 0}
+    if mem:
+        session["topic"] = mem
+    else:
+        session.pop("topic", None)
+    carried = {tools.CARRY_KINDS[k]: tools.carry_show(cfg, k, v) for k, v in borrow.items()}
     lead = next((a for a, s in plan["plan"] if s["id"] != "kb"), None) or (plan["plan"][0][0] if plan["plan"] else None)
     if not lead:
-        return None
+        return None, borrow
     last = session.get("agent")
     session["agent"] = {"id": lead["id"], "name": lead["name"]}
     if not last or last.get("id") == lead["id"]:
-        return None
+        return None, borrow
     n = session.get("handoffs", 0) + 1
     session["handoffs"] = n
-    return {"from": last["name"], "from_id": last["id"], "to": lead["name"], "to_id": lead["id"], "carried": carried, "n": n,
-            "with": list(dict.fromkeys(a["name"] for a, _ in plan["plan"] if a["id"] != lead["id"]))}
+    return ({"from": last["name"], "from_id": last["id"], "to": lead["name"], "to_id": lead["id"], "carried": carried, "n": n,
+             "with": list(dict.fromkeys(a["name"] for a, _ in plan["plan"] if a["id"] != lead["id"]))}, borrow)
+
+
+def carry_apply(ctx, skill, borrow, base):
+    """執行一個情境前，把借來的脈絡只套用到設了 carry 的情境；其他情境還原成客戶這句原本講的（base）。"""
+    keep = set(skill.get("carry") or [])
+    for k, v0 in base.items():
+        setattr(ctx, k, borrow[k] if k in keep and k in borrow else v0)
 
 
 def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True,
@@ -453,9 +476,12 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         elif aw and aw.get("slot") == "card":  # 客戶沒回答是哪一張、改問別的事：不再等
             session.pop("await", None)
         ctx.resumed = plan["resumed"]
-        hand = agent_handoff(cfg, session, plan, U, ctx)  # 多 Agent 交接（主線 8）：換手時把這段對話講過的脈絡帶過去
+        hand, borrow = agent_handoff(cfg, session, plan, U, ctx)  # 多 Agent 交接（主線 8）：換手時把這段對話講過的脈絡帶過去
+        base = {k: getattr(ctx, k) for k in tools.CARRY_KINDS}
         if hand:
             span("agent.handoff", "router", ts, from_agent=hand["from_id"], to_agent=hand["to_id"], carried=",".join(hand["carried"]))
+        if borrow:
+            trace["carried"] = {tools.CARRY_KINDS[k]: tools.carry_show(cfg, k, v) for k, v in borrow.items()}
 
         # 4 執行情境
         funcs = {}
@@ -470,6 +496,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             if need and need not in U["kinds"] and U["unknown"]:
                 unknown += [w for w in U["unknown"] if w not in unknown]
             n0 = len(ctx.accesses)
+            if borrow:
+                carry_apply(ctx, skill, borrow, base)
             try:
                 _run_skill(ctx, agent, skill, env, funcs, out)
             except tools.ToolDenied as e:
@@ -488,6 +516,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 handoff = True
                 out["guards"].append(f"高風險情境「{skill['name']}」→ 轉真人判定與處理（Agent 不自行判定）")
             span(f"skill.{skill['id']}", "skill", ts, agent=agent["id"], risk=skill["risk"], tool_calls=len(ctx.accesses) - n0)
+        for k, v0 in (base.items() if borrow else ()):  # 借來的脈絡只給設了 carry 的情境用，之後的個人化與推薦照客戶這句原本講的
+            setattr(ctx, k, v0)
         if not plan["plan"]:
             host = cfg["settings"]["host"]
             if plan["unavailable"]:
@@ -785,6 +815,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         trace["agent_handoff"] = hand
     reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight, "speech": speech,
              "agent_handoff": {k: hand[k] for k in ("from", "to", "carried")} if hand else None,
+             "carried": trace.get("carried") if not hand else None,  # 同一個 Agent 沿用前面講過的（沒有換手時也讓客戶知道用了哪個數字）
              "sources": shown_sources(cfg, channel, [a["source"] for a in ctx.accesses]), "made_by": made_by, "quiet": bool(session.get("quiet"))}
     cat = (cfg["settings"].get("actions") or {}).get("items", {})
     card_acts = [a for a in actions if (cat.get(a) or {}).get("tool") in ("freeze_card", "unfreeze_card")]

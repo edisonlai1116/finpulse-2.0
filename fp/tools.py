@@ -23,6 +23,36 @@ def tool(id):
     return deco
 
 
+# 情境可以設定「接手時沿用這段對話講過的」哪幾種脈絡（情境設定 carry，主線 8）：種類 → 白話名稱。
+# 對到 Ctx 同名欄位；只帶客戶在這段對話自己講過的話，不帶客戶資料（客戶資料仍由各 Agent 經工具閘道依授權去查）。
+CARRY_KINDS = {"region": "地區", "amount": "金額", "travel_date": "出發日"}
+
+
+def carry_said(U, ctx):
+    """這一句客戶自己講了哪些可以沿用的脈絡。「額度調高到 10 萬」的 10 萬是想要的額度、不是要刷的金額，不沿用。"""
+    said = {}
+    if U.get("region"):
+        said["region"] = U["region"]
+    # 金額只記「要花多少」：同一句有講去哪裡、在哪刷，或本來就在談額度。帳單、分期、繳款的金額不沿用到別的情境（避免「分期 5,000」被當成要刷的錢）
+    spend = U.get("region") or U.get("category") or "LIMIT" in (U.get("ids") or [])
+    if U.get("amount") and spend and not TARGET_LIMIT.search(ctx.text or ""):
+        said["amount"] = U["amount"]
+    if ctx.travel_date:
+        said["travel_date"] = ctx.travel_date
+    return said
+
+
+def carry_show(cfg, kind, v):
+    """沿用的脈絡在畫面、軌跡上怎麼寫（白話）。"""
+    if kind == "region":
+        return cfg["settings"]["business"]["regions"].get(v, v)
+    if kind == "amount":
+        return expr.fmt_nt(v)
+    if kind == "travel_date":
+        return expr.fmt_md(v)
+    return str(v)
+
+
 class Ctx:
     """單次對話回合的執行環境。"""
 

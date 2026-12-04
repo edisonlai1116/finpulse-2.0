@@ -497,7 +497,9 @@ function renderFront() {
     const ho = rp.agent_handoff, hoC = ho ? Object.entries(ho.carried || {}).map(([, v]) => esc(v)).join('、') : '';
     const hoTxt = !ho ? '' : staff ? `↪ ${esc(ho.from)} 交給 <b>${esc(ho.to)}</b>${hoC ? '・帶過去：' + Object.entries(ho.carried).map(([k, v]) => esc(k) + ' ' + esc(v)).join('、') : ''}`
       : `↪ 由<b>${esc(ho.to.replace(/\s*Agent$/, '助理'))}</b>接手${hoC ? `（沿用您剛才說的${hoC}）` : ''}`;
-    let h = `<div class="m a">${ho ? `<div class="hof">${hoTxt}</div>` : ''}${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}${r.failed ? '<div class="mut sm">（AI 整理沒有完成，這是依規則產生的答案；這一則沒有記錄成功，可以再問一次）</div>' : ''}
+    const cr = !ho && rp.carried ? Object.entries(rp.carried) : [];
+    const crTxt = cr.length ? (staff ? '↪ 沿用這段對話講過的：' + cr.map(([k, v]) => esc(k) + ' ' + esc(v)).join('、') : `↪ 沿用您剛才說的${cr.map(([, v]) => esc(v)).join('、')}`) : '';
+    let h = `<div class="m a">${ho ? `<div class="hof">${hoTxt}</div>` : crTxt ? `<div class="hof">${crTxt}</div>` : ''}${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}${r.failed ? '<div class="mut sm">（AI 整理沒有完成，這是依規則產生的答案；這一則沒有記錄成功，可以再問一次）</div>' : ''}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => `<button class="cta" data-a="${esc(a)}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>` : ''}
       <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}${r.trace && !frontOnly() ? `<button class="trb" title="這一則怎麼產生的（執行軌跡）" data-fp="${ONK}" data-onclick="A.trOpen(${mi})">🔍 怎麼產生的</button>` : ''}${r.wait && !frontOnly() ? `<span class="mut sm" title="有接模型時先給依規則的答案，AI 整理好再換上，客戶不用空等（示範用資訊，客戶畫面不顯示）">先給答案 ${r.wait.first < 1000 ? r.wait.first + ' 毫秒' : (r.wait.first / 1000).toFixed(1) + ' 秒'}・${rp.made_by === 'model' ? 'AI 版' : '確認完成（模型這次沒有改寫）'} ${(r.wait.full / 1000).toFixed(1)} 秒</span>` : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
     if (m.spoken && rp.speech) h += `<div class="spk"><b>🔊 唸給客戶聽的</b>${esc(rp.speech)}</div>`;
@@ -615,7 +617,7 @@ function traceHtml(t) {
                 : `<div class="kv2"><span class="tag bad">未採用</span><span class="sm">${esc(P.why_not || P.error || '')}</span><span class="mut sm">→ 用規則模式的回覆</span></div>`)
       + (P.rule_reply ? `<details class="rr"><summary>${P.used ? '對照：規則模式原本會這樣回答' : '規則模式的回覆'}</summary><div class="diff">${esc(P.rule_reply)}</div></details>` : ''), !P.used);
   return st(++n, '聽懂問題｜語意層', u.models['意圖判斷'], (t.understand.carried ? `<div class="kv2"><span class="tag m">${esc(t.understand.carried)}</span><span class="mut">實際查詢：${esc(t.understand.asked_as)}</span></div>` : '') + ((t.understand.fixed || []).length ? `<div class="kv2"><span class="tag g">錯字更正：${t.understand.fixed.map(f => esc(f.said) + ' → ' + esc(f.as)).join('、')}</span><span class="mut">實際查詢：${esc(t.understand.asked_as)}</span></div>` : '') + hits + (t.unknown && t.unknown.length ? `<div class="kv2"><span class="tag bad">對不到：${esc(t.unknown.join('、'))}</span><button class="b l s" data-fp="${ONK}" data-onclick="A.open('sem')">到語意層歸入 ›</button></div>` : ''), t.unknown && t.unknown.length)
-    + st(++n, 'Host 路由｜選 Agent 與情境', '', `<div class="kv2">${t.route.agents.map(a => `<span class="tag p">${esc(a)}</span>`).join('')}${sk}${t.route.resumed ? '<span class="tag m">接續上一題的追問</span>' : ''}</div>${t.agent_handoff ? `<div class="kv2"><span class="tag m">Agent 交接</span><b>${esc(t.agent_handoff.from)} → ${esc(t.agent_handoff.to)}</b>${Object.keys(t.agent_handoff.carried || {}).length ? `<span class="mut">帶過去：${Object.entries(t.agent_handoff.carried).map(([k, v]) => esc(k) + ' ' + esc(v)).join('、')}（這段對話客戶講過的，不用重講）</span>` : '<span class="mut">沒有需要帶過去的脈絡</span>'}</div>` : ''}${t.route.kb_reason ? `<div class="mut">${esc(t.route.kb_reason)}</div>` : ''}` + (t.understand.travel_date ? `<div class="mut">時間解析：出發日 ${mdd(t.understand.travel_date)}</div>` : ''))
+    + st(++n, 'Host 路由｜選 Agent 與情境', '', `<div class="kv2">${t.route.agents.map(a => `<span class="tag p">${esc(a)}</span>`).join('')}${sk}${t.route.resumed ? '<span class="tag m">接續上一題的追問</span>' : ''}</div>${t.agent_handoff ? `<div class="kv2"><span class="tag m">Agent 交接</span><b>${esc(t.agent_handoff.from)} → ${esc(t.agent_handoff.to)}</b>${Object.keys(t.agent_handoff.carried || {}).length ? `<span class="mut">帶過去：${Object.entries(t.agent_handoff.carried).map(([k, v]) => esc(k) + ' ' + esc(v)).join('、')}（這段對話客戶講過的，不用重講）</span>` : '<span class="mut">沒有需要帶過去的脈絡</span>'}</div>` : t.carried ? `<div class="kv2"><span class="tag m">沿用脈絡</span><span class="mut">${Object.entries(t.carried).map(([k, v]) => esc(k) + ' ' + esc(v)).join('、')}（這段對話客戶講過的，情境設定了「接手時沿用」）</span></div>` : ''}${t.route.kb_reason ? `<div class="mut">${esc(t.route.kb_reason)}</div>` : ''}` + (t.understand.travel_date ? `<div class="mut">時間解析：出發日 ${mdd(t.understand.travel_date)}</div>` : ''))
     + plan()
     + st(++n, '工具取得資料', '經工具閘道・唯讀・' + t.accesses.length + ' 次', t.accesses.map(a => `<div class="kv"><b class="navy">${esc(a.what)}</b><span class="tag b">${esc(a.source)}</span><span>${esc(a.result)}</span></div>`).join('') || '<span class="mut">本情境不需查詢資料</span>')
     + st(++n, '依規則比較', '', t.calcs.map(c => `<div>• ${esc(c)}</div>`).join('') || '<span class="mut">無需比較</span>')
@@ -669,7 +671,7 @@ const LV = {
     const t0 = performance.now(), go = now => { const k = Math.min(1, (now - t0) / 650), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(from + (to - from) * e); if (k < 1) requestAnimationFrame(go); }; requestAnimationFrame(go); },
   head(k, grew) {
     const h = $('lvHead'); if (!h) return;
-    if (!h.dataset.ok) { h.dataset.ok = 1; h.innerHTML = `<div class="lvid"><i>FP</i><div><b>FinPulse Agent 平台</b><span>${esc((LV.agents || []).join('・') || '已上架的 Agent')}</span></div></div>
+    if (!h.dataset.ok) { h.dataset.ok = 1; h.innerHTML = `<div class="lvid"><i>FP</i><div><b>FinPulse Agent 平台</b><span>${esc((LV.agents || []).join('・') || '已上架的 Agent')}</span><span class="lvah" id="lvAh"></span></div></div>
       <div class="lvbig"><small>答得出來率</small><b id="lvRate">0%</b><span id="lvSub"></span><em id="lvNew"></em></div>
       <div class="lvgov"><b>治理</b><span id="lvGov"></span><i>護</i></div>`;
       $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關'], ['nudge', '主動提醒']].map(([id, t]) => `<div class="lvkc ${id}"><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
@@ -681,6 +683,7 @@ const LV = {
     $('lvRate').className = goal && k.n ? (k.answer_rate >= goal ? 'up' : 'dn') : '';
     if (grew > 0) { const e = $('lvNew'); e.textContent = '+' + grew + ' 則'; e.className = 'on'; clearTimeout(LV.nt); LV.nt = setTimeout(() => e.className = '', 2400); }
     $('lvGov').innerHTML = `護欄觸發 ${k.guarded}・攔下 ${k.blocked}<br>抽樣待審 ${k.pending_reviews} 則`;
+    $('lvAh').textContent = k.agent_handoffs ? `Agent 接力 ${k.agent_handoffs.toLocaleString()} 次・沿用客戶講過的 ${(k.carried || 0).toLocaleString()} 次` : '';
     const ok = Math.round(k.n * k.answer_rate / 100);
     [['n', k.n], ['ok', ok], ['handoff', k.handoff], ['blocked', k.blocked], ['excluded', k.excluded], ['nudge', k.nudge_sent || 0]].forEach(([id, v]) => LV.num($('lvk_' + id), v, x => Math.round(x).toLocaleString()));
     $('lvki_handoff').textContent = '高風險或客戶要求'; $('lvki_blocked').textContent = '不當輸入、禁用詞'; $('lvki_excluded').textContent = '不該推的商品沒推'; $('lvki_n').textContent = ''; $('lvki_ok').textContent = ''; $('lvki_nudge').textContent = `點開 ${k.nudge_open || 0}・治理擋下 ${k.nudge_blocked || 0}`;
@@ -1145,14 +1148,14 @@ const DEMOS = [
             say('切換身分：稽核同仁 → 稽核紀錄 →「竄改演練」（在記憶體副本上做，不動正式紀錄）'); await toPage('audit', 'u_audit'); await A.auditDrill(); const dr = S.tab.audD;
             const tail = dr.cases.find(c => c.name.indexOf('刪最後兩筆，之後') === 0) || {}, all = dr.cases.filter(c => c.caught).length;
             return {say: `五種竄改手法，指紋鏈自己抓到 ${dr.cases.filter(c => c.chain_ok).length} 種；「刪最後兩筆」剩下的鏈仍然接得起來，只靠指紋鏈${tail.chain_ok ? '抓得到' : '抓不到'}——平台把鏈尾的序號與指紋定期送到行內日誌平台（外部錨點），拿外面那份一對就知道少了哪幾筆。加上錨點共抓到 ${all}／${dr.cases.length} 種。最後一種（連資料庫裡的錨點一起改）只有平台以外那份抓得到：送到 WORM 檔案時平台背景比對就抓得到；送到日誌平台或 SIEM 時平台讀不回來，由稽核單位匯出錨點、用離線比對工具抓${dr.external ? '' : '（這台示範機還沒設外部錨點，正式環境範本預設送日誌平台）'}。背景每 ${Math.round((dr.every || 300) / 60)} 分鐘比對讀得到的錨點，對不上就發資安告警（監控也會叫人）。`}; }}; }}; }},
-  {t: '三個 Agent 接力，客戶不用重講', d: '行員助理陪林先生：先問東京刷哪張（信用卡 Agent）→「那匯率現在多少？」交給外匯 Agent →「那最近走勢怎麼樣？」交給市場資訊 Agent。後面兩句都沒說「日本」。', done: '同一段對話裡換了三個 Agent，每一則上方的「↪」標出交給誰、帶過去什麼：外匯 Agent 直接報日圓、市場資訊 Agent 直接給日本的重點，客戶不用重講。帶過去的只有這段對話客戶自己講過的話（例如地區）；客戶資料仍由各 Agent 照自己的授權、經工具閘道去查。每個 Agent 都是設定，上架、下架、改授權都走變更單。',
+  {t: '三個 Agent 接力，客戶不用重講', d: '行員助理陪林先生：先問「下週去東京大概刷 5 萬，刷哪張」（信用卡 Agent）→「那匯率現在多少？」交給外匯 Agent →「那最近走勢怎麼樣？」交給市場資訊 Agent →「那這張卡額度夠嗎？」交回信用卡 Agent。後面幾句都沒再說「日本」「5 萬」。', done: '同一段對話裡換了三個 Agent，每一則上方的「↪」標出交給誰、帶過去什麼：外匯 Agent 直接報日圓、市場資訊 Agent 直接給日本的重點、交回信用卡 Agent 時直接拿 5 萬跟可用額度比。帶過去的只有這段對話客戶自己講過的話（地區、金額、出發日）；客戶資料仍由各 Agent 照自己的授權、經工具閘道去查。哪個情境沿用哪些脈絡是設定（情境頁「接手時沿用」），不用改程式；交接次數也進即時看板與行內監控。',
     run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx');
       if (a.status !== '已上架') { say('外匯 Agent 還是草稿：李分析師送單上架（同第 7 段）'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(800);
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(700); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(700); } }
       say('切換到行員助理：理專陪林先生'); await toFront('C001'); A.chan('staff'); await wait(700);
-      await askQ('下週去東京，刷哪張卡最划算？', 1400); await askQ('那匯率現在多少？', 1800); await askQ('那最近走勢怎麼樣？', 1800);
+      await askQ('下週去東京大概刷 5 萬，刷哪張卡最划算？', 1400); await askQ('那匯率現在多少？', 1800); await askQ('那最近走勢怎麼樣？', 1800);
       return {say: (innerWidth <= 820 ? '每則上方' : '每則上方與右邊執行軌跡') + '的「Agent 交接」：信用卡 Agent → 外匯 Agent（帶過去：地區 日本）→ 市場資訊 Agent。後兩句都沒說日本，答案仍是日圓與日本的市場重點。', btn: '再問額度：交回信用卡 Agent',
-        fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent 查額度。整段對話的交接也記在即時看板與執行軌跡，出事時查得到是哪個 Agent 回答的。'}; }}; }},
+        fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。'}; }}; }},
 ];
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
 const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
@@ -1311,6 +1314,7 @@ const P = {
         ${isNew ? `<div class="fr"><label>代號</label><div><input type="text" id="f_id" value="${esc(s._newId || '')}" placeholder="英數字，例如 autopay"></div></div>` : ''}
         ${field(['name', '名稱', 'text'], s)}${field(['risk', '風險', 'select', ['低', '中', '高'], '高風險情境一律轉真人，變更需風控法遵核准'], s)}
         ${field(['triggers', '觸發概念', 'multi', intents.map(g => [g.id, g.name]), '客戶的問題對到這些概念時啟動（概念在語意層維護）'], s)}
+        ${field(['carry', '接手時沿用', 'multi', Object.entries(S.boot.carry_kinds || {}), '客戶這句沒講、但同一段對話前面講過（三句內），就直接沿用，不用客戶重講。例如外匯「匯率查詢」沿用地區、「額度與調額」沿用金額；只沿用客戶自己講過的話，客戶資料仍經工具閘道依授權去查'], s)}
         ${field(['rule', '白話規則', 'text'], s)}${field(['examples', '範例問法', 'tags'], s)}
         <div class="fr"><label>啟用</label><div><label class="chk"><input type="checkbox" id="f_enabled" ${s.enabled === false ? '' : 'checked'}> 啟用（停用後這類問題改為轉接客服）</label></div></div>
         <div class="h2" style="margin-top:4px">① 取得資料<small>依序呼叫工具，結果存成代號給回覆使用</small></div>
@@ -1968,7 +1972,8 @@ function drawer(html) { const d = $('drawer'); d.innerHTML = html; d.classList.a
 const closeBtn = t => `<div class="pt"><h1 style="font-size:17px">${t}</h1><div class="sp"></div><button class="b l" data-fp="${ONK}" data-onclick="$('drawer').classList.remove('on')">關閉</button></div>`;
 function syncRows() {
   const s = S.draft.skills; if (!s || !$('re_reply')) return;
-  ['name', 'risk', 'triggers', 'rule', 'examples'].forEach(k => { const spec = {name: 'text', risk: 'select', triggers: 'multi', rule: 'text', examples: 'tags'}[k]; Object.assign(s, collect([[k, k, spec]], s)); });
+  ['name', 'risk', 'triggers', 'carry', 'rule', 'examples'].forEach(k => { const spec = {name: 'text', risk: 'select', triggers: 'multi', carry: 'multi', rule: 'text', examples: 'tags'}[k]; Object.assign(s, collect([[k, k, spec]], s)); });
+  if (s.carry && !s.carry.length) delete s.carry;
   s.enabled = $('f_enabled').checked;
   if ($('f_id')) s._newId = $('f_id').value;
   const read = (id, fn) => [...$(id).querySelectorAll('.rw')].map(fn);

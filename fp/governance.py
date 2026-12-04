@@ -156,6 +156,8 @@ def validate(cfg, coll, body):
             for t in body["triggers"]:
                 if t not in cfg["glossary"]:
                     raise Invalid(f"觸發概念 {t} 不在詞庫裡")
+            if not isinstance(body.get("carry", []), list) or any(k not in tools.CARRY_KINDS for k in body.get("carry", [])):
+                raise Invalid("「接手時沿用」只能選：" + "、".join(tools.CARRY_KINDS.values()))
             for s in body.get("steps", []):
                 if s["tool"] not in tools.REGISTRY:
                     raise Invalid(f"工具 {s['tool']} 不存在")

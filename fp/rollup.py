@@ -12,18 +12,22 @@
 計數器是由對話紀錄導出的，不是另一份資料：清空對話（--reset）、還原備份、改了計算方式（VERSION）時整份重算。
 """
 import json
+import re
 import sqlite3
 import time
 
 from . import live
 
-VERSION = 2  # 計數器的定義改了就加一，下次讀的時候整份重算
+VERSION = 3  # 計數器的定義改了就加一（3：多 Agent 交接次數、沿用脈絡），下次讀的時候整份重算
 BATCH = 5000
 SETTLE_S = 120
 # 回覆時間的桶子上緣（毫秒）。規則模式多在 5–100 毫秒、接模型在 1–10 秒；最後一桶是「更久」
 # 驗收門檻（5 秒）附近切細，P95 估得準；畫面一律標「約」
 BUCKETS = (5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000,
            5250, 5500, 6000, 6500, 7000, 8000, 9000, 10000, 12500, 15000, 20000, 30000, 45000, 60000, 90000, 120000)
+
+
+HANDOFF = re.compile(r'"from_id": "([A-Za-z0-9_\-]+)".*?"to_id": "([A-Za-z0-9_\-]+)"')
 
 
 def _bucket(ms):
@@ -60,6 +64,11 @@ def _conv(acc, c, excluded):
         _add(acc, "s.ok." + s, c["ok"])
     for a in filter(None, (c["agents"] or "").split("、")):
         _add(acc, "a." + a)
+    ah = HANDOFF.search(c["ah"] or "")
+    if ah:  # 多 Agent 交接（主線 8）：同一段對話換了 Agent 接手，記「從哪個交給哪個」（Agent 代號是設定裡的，數量固定）
+        _add(acc, "c.ah")
+        _add(acc, f"ah.{ah.group(1)}>{ah.group(2)}")
+    _add(acc, "c.carry", c["carry"])
     _add(acc, "ch." + (c["channel"] or ""))
     raw = c["guards"] or "[]"
     try:
@@ -166,7 +175,9 @@ def refresh(store, max_batches=None):
     wm = int(marks.get("@c", 0))
     while wm < top and (max_batches is None or batches < max_batches):
         rows = store.q("SELECT c.id, c.at, c.skills, c.agents, c.channel, c.ok, c.handoff, c.latency_ms, c.tokens, c.cost, c.guards, c.review_reason,"
-                       " t.conv_id IS NOT NULL AS has_t, COALESCE(instr(t.spans, '\"excluded\": [{'), 0) > 0 AS excl"
+                       " t.conv_id IS NOT NULL AS has_t, COALESCE(instr(t.spans, '\"excluded\": [{'), 0) > 0 AS excl,"
+                       " CASE WHEN instr(t.spans, '\"agent_handoff\": {\"from\"') > 0 THEN substr(t.spans, instr(t.spans, '\"agent_handoff\": {\"from\"'), 400) ELSE '' END AS ah,"
+                       " COALESCE(instr(t.spans, '\"carried\": {\"'), 0) > 0 AS carry"
                        " FROM conversations c LEFT JOIN traces t ON t.conv_id = c.id WHERE c.id > ? ORDER BY c.id LIMIT ?", (wm, BATCH))
         if not rows:
             break
@@ -247,7 +258,7 @@ def quantile(r, q):
     return BUCKETS[-1]
 
 
-def prometheus(r, version="", channels=None):
+def prometheus(r, version="", channels=None, agents=None):
     """Prometheus 文字格式（也可被 OpenTelemetry Collector 的 prometheus receiver 讀）。只有數字，不含客戶內容。"""
     out = []
 
@@ -271,6 +282,14 @@ def prometheus(r, version="", channels=None):
         by_ch[key] = by_ch.get(key, 0) + v
     metric("finpulse_conversations_by_channel_total", "counter", "Turns by channel", [({"channel": k}, v) for k, v in sorted(by_ch.items())])
     metric("finpulse_skill_turns_total", "counter", "Turns per skill", [({"skill": k}, v) for k, v in sorted(prefixed(r, "s.n.").items())])
+    ahs = {}
+    for k, v in prefixed(r, "ah.").items():  # 標籤只用設定裡有的 Agent 代號，其他一律 other
+        a, _, b = k.partition(">")
+        key = (a if agents is None or a in agents else "other", b if agents is None or b in agents else "other")
+        ahs[key] = ahs.get(key, 0) + v
+    metric("finpulse_agent_handoffs_total", "counter", "Turns where another agent took over the conversation (multi-agent handoff)",
+           [({"from_agent": a, "to_agent": b}, v) for (a, b), v in sorted(ahs.items())] or [({}, 0)])
+    metric("finpulse_context_carried_total", "counter", "Turns that reused context the customer gave earlier in the same conversation", [({}, get(r, "c.carry"))])
     metric("finpulse_gen_ai_tokens_total", "counter", "Model tokens used (0 in rule mode)", [({}, get(r, "c.tok"))])
     metric("finpulse_conversations_simulated", "gauge", "Turns marked as simulated/demo traffic", [({}, r.get("sim", 0))])
     metric("finpulse_reviews_pending", "gauge", "Replies waiting for human review", [({}, r.get("pending_reviews", 0))])

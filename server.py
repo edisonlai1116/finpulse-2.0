@@ -140,7 +140,7 @@ def bootstrap(req):
         customers.append({"id": c["id"], "name": c["name"], "age": c["age"], "samples": c["samples"], "segment": f["segment"], "personas": f["personas"]})
     front = req.user.get("front_only")
     return {"user": req.user, "users": [req.user] if front and req.auth_mode != "demo" else [governance.user_of(STORE, u) for u in cfg["users"]], "policies": [] if front else list(cfg["policies"].values()),
-            "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers, "write_actions": list(actions.catalog(cfg)),
+            "business": cfg["settings"]["business"], "channels": list(cfg["channels"].values()), "customers": customers, "write_actions": list(actions.catalog(cfg)), "carry_kinds": tools.CARRY_KINDS,
             "version": __version__, "population": population.N, "gate": GATE.enabled, "llm": llm.CONN.public()["active"], "prod": prod_env(), "voice": voice.status(llm.CONN, GATE.hosted),
             "auth": {"mode": req.auth_mode, "mode_name": accounts.MODES[req.auth_mode], "pinned": bool(accounts.pinned()), "must_change": req.must_change}}
 

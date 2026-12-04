@@ -123,7 +123,9 @@ def diagnose(cfg, q, customer=None):
     # ⑤ 情境：認得這個意圖之後，有沒有情境接手並寫好有／沒有的回答
     skills = [s for s in cfg.get("skills", {}).values() if intent and intent["id"] in s.get("triggers", [])]
     if skills:
-        steps["skill"] = ("ok", "由情境「" + "、".join(s["name"] for s in skills) + "」回答", "", "")
+        from .tools import CARRY_KINDS
+        kinds = list(dict.fromkeys(CARRY_KINDS[k] for s in skills for k in (s.get("carry") or []) if k in CARRY_KINDS))  # 接手時沿用：這句沒講的會沿用前面講過的
+        steps["skill"] = ("ok", "由情境「" + "、".join(s["name"] for s in skills) + "」回答" + (f"；客戶這句沒講{'、'.join(kinds)}時，沿用同一段對話前面講過的" if kinds else ""), "", "")
     elif personal:
         steps["skill"] = ("need", f"沒有情境處理「{topic}」", f"新增情境「{topic}」：觸發概念選「{topic}」，步驟用上面的工具，分別寫好「有」「沒有」「條件不符」的回答",
                           "客戶有、沒有、條件不符時，各要怎麼回答？要不要轉真人？")

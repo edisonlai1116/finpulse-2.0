@@ -164,7 +164,7 @@ def board(store, cfg, since=0, n=40, poc=None):
     total, ok = rollup.get(r, "c.n"), rollup.get(r, "c.ok")
     agg = {"top": r["top"]}
     kpi = {"n": total, "sim": r["sim"], "answer_rate": round(ok / total * 100, 1) if total else 0, "handoff": rollup.get(r, "c.ho"),
-           "guarded": rollup.get(r, "c.guarded"), "blocked": rollup.get(r, "c.blocked"), "pending_reviews": r["pending_reviews"]}
+           "guarded": rollup.get(r, "c.guarded"), "agent_handoffs": rollup.get(r, "c.ah"), "carried": rollup.get(r, "c.carry"), "blocked": rollup.get(r, "c.blocked"), "pending_reviews": r["pending_reviews"]}
     nb = {x["status"]: x["n"] for x in store.q("SELECT status, COUNT(*) n FROM nudges_sent GROUP BY status")}
     # 沒答的拆開看：正確擋下的攻擊、平台還不認得的詞（AI 學習會處理）、真的答不出來（審查 R13：首屏數字要講得清楚）
     miss = {k: rollup.get(r, "m." + k) for k in ("blocked", "fraud", "badout", "unknown", "nokb", "core")}
