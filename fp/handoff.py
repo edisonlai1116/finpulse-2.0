@@ -23,7 +23,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (名稱, 用途, 正式環境：必要／建議／選用／不要設, 機密)
 ENV = [
     ("FP_ENV", "設 prod 表示正式環境：啟動檢查不合格就不啟動、關掉下載原始碼、不准 --reset", "必要", False),
-    ("FP_AUTH", "登入方式：sso（行內單一登入，經反向代理帶員工代號）或 accounts（帳號密碼）", "必要", False),
+    ("FP_AUTH", "登入方式：oidc（行內單一登入，平台走 OIDC、AD 群組對應角色，建議）、sso（經反向代理帶員工代號）或 accounts（帳號密碼）", "必要", False),
+    ("FP_OIDC_ISSUER", "FP_AUTH=oidc：行內身分系統的 issuer（https，例如 AD FS 的 https://adfs.行內網域/adfs）", "建議", False),
+    ("FP_OIDC_CLIENT_ID", "FP_AUTH=oidc：在身分系統登錄的應用程式代號", "建議", False),
+    ("FP_OIDC_CLIENT_SECRET", "FP_AUTH=oidc：應用程式密鑰", "建議", True),
+    ("FP_OIDC_REDIRECT", "FP_AUTH=oidc：回呼網址 https://平台網域/auth/oidc/callback（和身分系統登錄的一字不差；正式環境必填）", "建議", False),
+    ("FP_OIDC_GROUPS_CLAIM", "FP_AUTH=oidc：權杖裡放 AD 群組的欄位（預設 groups）", "選用", False),
+    ("FP_OIDC_USER_CLAIM", "FP_AUTH=oidc：權杖裡放員工代號的欄位（預設 preferred_username）", "選用", False),
+    ("FP_OIDC_SCOPES", "FP_AUTH=oidc：要求的範圍（預設 openid profile email）", "選用", False),
+    ("FP_OIDC_CA_FILE", "FP_AUTH=oidc：身分系統用行內 CA 簽的 https 憑證時，CA 檔路徑", "選用", False),
     ("FP_SSO_HEADER", "單一登入時，反向代理帶員工代號的標頭名稱（預設 X-Forwarded-User）", "選用", False),
     ("FP_SSO_PROXIES", "單一登入時，信任哪些代理位址帶來的員工代號（逗號分隔，預設本機）", "建議", False),
     ("FP_SSO_DOMAINS", "單一登入允許的帳號網域（逗號分隔）", "建議", False),
@@ -122,6 +130,8 @@ TABLES = {
     "pending_replies": ("先回後補的背景回答（5 分鐘到期）", "含個資", "到期後清除"),
     "credentials": ("帳號密碼雜湊（帳號密碼登入時）", "員工資料", "正式走行內單一登入，不需要"),
     "auth_sessions": ("管理平台登入工作階段（只存雜湊）", "無", "到期後清除"),
+    "sso_sessions": ("行內單一登入（OIDC）的工作階段：員工代號、姓名、AD 群組（代碼只存雜湊，不存 IdP 權杖）", "員工資料", "閒置或到期即失效；登出、強制登出時刪除"),
+    "oidc_pending": ("導去行內身分系統、還沒回來的登入（state 雜湊、nonce、PKCE 驗證碼）", "無", "10 分鐘到期，下一次登入時清除"),
     "migrations": ("環境搬遷紀錄", "無", "永久保存"),
     "sysmeta": ("系統參數（登入方式、版本）", "無", "—"),
     "sqlite_sequence": ("資料庫內部編號（SQLite 自動建立）", "無", "—"),
@@ -237,7 +247,7 @@ def _env_template():
     L = ["# FinPulse 正式環境變數範本（機密請由金鑰管理系統注入，不要寫進這個檔案後提交）"]
     for n, d, lv, sec in ENV:
         if lv in ("必要", "建議"):
-            val = "<請填入>" if sec else {"FP_ENV": "prod", "FP_AUTH": "sso", "FP_ACCESS_LOG": "json", "FP_CLIENT_IP_HEADER": "X-Real-IP"}.get(n, "<請填入>")
+            val = "<請填入>" if sec else {"FP_ENV": "prod", "FP_AUTH": "oidc", "FP_ACCESS_LOG": "json", "FP_CLIENT_IP_HEADER": "X-Real-IP"}.get(n, "<請填入>")
             L += [f"# {lv}：{d}", f"{n}={val}"]
     return "\n".join(L) + "\n"
 
@@ -271,11 +281,13 @@ metadata:
   name: finpulse-config
 data:
   FP_ENV: "prod"
-  FP_AUTH: "sso"
+  FP_AUTH: "oidc"                      # 行內單一登入：平台自己走 OIDC（不需要另外的認證代理），角色由 AD 群組對應
+  FP_OIDC_ISSUER: "https://<行內身分系統，例如 AD FS 的 https://adfs.行內網域/adfs>"
+  FP_OIDC_CLIENT_ID: "<在身分系統登錄的應用程式代號>"
+  FP_OIDC_REDIRECT: "https://<平台網域>/auth/oidc/callback"
   FP_ACCESS_LOG: "json"
   FP_CLIENT_IP_HEADER: "X-Real-IP"
   FP_TRUSTED_PROXY_CIDRS: "<Ingress 控制器所在的網段，例如 10.0.0.0/16>"   # 只有從這裡來的連線才採用 X-Real-IP
-  FP_SSO_PROXIES: "127.0.0.1"          # 單一登入：員工代號由同一個 Pod 的認證代理（下面 sso-proxy）帶進來
   FP_DRAIN_SECONDS: "12"               # ≥ readinessProbe 週期 5 秒 × 失敗 2 次＋緩衝
   FP_VAULT: "/data/knowledge"
   FP_LLM_ALLOW: "<行內 AI 閘道主機>"
@@ -291,6 +303,7 @@ metadata:
 type: Opaque
 stringData:            # 正式請改用行內金鑰管理系統（External Secrets 等）注入，不要把值寫在這裡
   FP_AUDIT_KEY: "<請填入>"
+  FP_OIDC_CLIENT_SECRET: "<請填入>"
   FP_CORE_TOKEN: "<請填入>"
   FP_LLM_API_KEY: "<請填入>"
   FP_METRICS_TOKEN: "<請填入>"   # Prometheus 抓 /metrics 用（prometheus-scrape.yml 讀同一把）
@@ -322,13 +335,10 @@ spec:
       terminationGracePeriodSeconds: 40   # ≥ FP_DRAIN_SECONDS＋FP_DRAIN_WAIT＋緩衝
       securityContext: {{runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {{type: RuntimeDefault}}}}
       containers:
-        # 單一登入：行內認證代理（例如 oauth2-proxy 接行內 IdP）驗完員工身分，帶 X-Forwarded-User 轉給 127.0.0.1:8080。
-        # /v1、/embed、/healthz、/readyz 不經員工登入（/v1 驗 API 金鑰、/embed 驗開啟票），請在代理設定跳過這些路徑。
+        # 單一登入走平台內建的 OIDC（FP_AUTH=oidc），不需要認證代理 sidecar。
+        # 另一種做法（FP_AUTH=sso）：在這裡加行內認證代理（例如 oauth2-proxy）驗完身分、帶 X-Forwarded-User 轉給 127.0.0.1:8080，
+        # 並設 FP_SSO_PROXIES=127.0.0.1；/v1、/embed、/healthz、/readyz 要在代理設定跳過。
         # /metrics 不放行：Prometheus 在叢集內直接抓 8080（prometheus-scrape.yml），外部入口（Ingress）也不要轉送 /metrics。
-        - name: sso-proxy
-          image: <行內認證代理映像檔>
-          ports: [{{containerPort: 4180}}]
-          args: ["--upstream=http://127.0.0.1:8080", "--pass-user-headers=true", "--skip-auth-route=^/(v1|embed|healthz|readyz)"]
         - name: finpulse
           image: <行內映像檔倉庫>/finpulse:{version}
           ports: [{{containerPort: 8080}}]
@@ -364,7 +374,7 @@ metadata:
   name: finpulse
 spec:
   selector: {{app: finpulse}}
-  ports: [{{port: 80, targetPort: 4180}}]   # 經認證代理；App 後端呼叫 /v1 也走這裡（代理放行 /v1）
+  ports: [{{port: 80, targetPort: 8080}}]   # 管理平台（OIDC 登入）與 App 後端呼叫的 /v1（驗 API 金鑰）都走這裡
 # 注意：SQLite 檔請放在區塊儲存（ReadWriteOnce），不要放 NFS 等網路檔案系統（檔案鎖不可靠）。
 """
 

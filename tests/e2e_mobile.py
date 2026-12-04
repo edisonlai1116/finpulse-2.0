@@ -94,6 +94,16 @@ async def main():
                 await shot(name)
             if name == "audit":
                 await pg.evaluate("asUser('u_pm')")
+        # 單一登入與 AD 群組（主線 6 身分）：系統管理員看群組對應表＋演練結果，手機不能橫向捲動
+        await pg.evaluate("(async () => { await asUser('u_admin'); S.tab.acc = 'sso'; S.page = 'roles'; await renderBack(); })()")
+        await pg.wait_for_selector("#ssomap")
+        await pg.select_option("#sso_tamper", "nonce")
+        await pg.tap("#ssoGo")
+        await pg.wait_for_selector("#ssores")
+        assert "已拒絕" in await pg.inner_text("#ssores")
+        await no_sideways("單一登入與 AD 群組")
+        await shot("sso")
+        await pg.evaluate("(async () => { S.tab.acc = 'acc'; S.tab.ssoDrill = null; await asUser('u_pm'); await renderBack(); })()")
         await pg.select_option(".navsel", "campaigns")
         await pg.wait_for_timeout(600)
         await pg.tap("#main tr.c >> nth=0")

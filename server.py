@@ -10,6 +10,7 @@
 import argparse
 import contextlib
 import hashlib
+import html
 import ipaddress
 import json
 import mimetypes
@@ -26,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -158,7 +159,7 @@ def cfg_list(req, coll):
 
 
 def _account_coll(req, coll, doc_id):
-    if coll == "users" or (coll == "settings" and doc_id == "security"):
+    if coll == "users" or (coll == "settings" and doc_id in ("security", "sso")):
         not_in_demo(req, "新增或修改帳號與密碼政策")
     if coll == "settings" and doc_id in ("retention", "legal_hold"):  # 縮短保存期限＝提早刪資料；示範模式任何人都能冒充風控法遵核准
         not_in_demo(req, "修改資料保存期限與保全名單")
@@ -911,9 +912,19 @@ def auth_login(req):
 def auth_logout(req):
     if req.user:
         STORE.audit(req.user, "登出", req.user["id"])
+    if req.auth_mode == "oidc":  # 平台的工作階段刪掉；有 IdP 登出網址就讓瀏覽器順便登出行內身分系統
+        end = oidc.logout(STORE, req._cookie(oidc.COOKIE))
+        req.out_headers.append(("Set-Cookie", _sso_cookie(req, oidc.COOKIE, "", 0)))
+        return {"ok": True, "redirect": end}
     accounts.logout(STORE, req._cookie(accounts.COOKIE))
     _session_cookie(req, "", clear=True)
     return {"ok": True}
+
+
+def _sso_cookie(req, name, val, age=None):
+    """單一登入的 Cookie：HttpOnly；SameSite=Lax（從行內身分系統導回來是跨站的一般導頁，Strict 會收不到）。"""
+    https = req.headers.get("X-Forwarded-Proto", "") == "https" or oidc.config()["redirect"].startswith("https://")
+    return f"{name}={val}; Path=/; HttpOnly; SameSite=Lax" + (f"; Max-Age={age}" if age is not None else "") + ("; Secure" if https else "")
 
 
 @route("POST", "/api/auth/password")
@@ -935,7 +946,48 @@ def accounts_list(req):
     return {"mode": req.auth_mode, "modes": accounts.MODES, "pinned": bool(accounts.pinned()), "on_server": on_server(req), "mode_req": _mode_req(), "policy": accounts.policy(cfg), "labels": accounts.LABELS,
             "limits": accounts.LIMITS, "sso": {"header": os.environ.get("FP_SSO_HEADER", "X-Forwarded-User"), "proxies": os.environ.get("FP_SSO_PROXIES", "127.0.0.1,::1"), "domains": os.environ.get("FP_SSO_DOMAINS", "")},
             "audit_signed": bool(os.environ.get("FP_AUDIT_KEY")),
+            "oidc": _sso_info(req, cfg),
             "items": accounts.status(STORE, cfg) if can else [a for a in accounts.status(STORE, cfg) if a["id"] == req.user["id"]]}
+
+
+SSO_DRILL_ROLES = ("admin", "risk")  # 稽核是唯讀角色，入口統一擋寫入；演練結果在稽核紀錄看得到
+
+
+def _sso_info(req, cfg):
+    """單一登入（OIDC）分頁：設定是否齊全、群組對應、線上人員、可演練的模擬員工。不含任何金鑰。"""
+    role = req.user["role"]
+    out = {"status": oidc.status(), "mapping": oidc.mapping(cfg), "can_edit": role == "admin" and req.auth_mode != "demo",
+           "can_drill": role in SSO_DRILL_ROLES and not prod_env(), "tampers": oidc.TAMPERS,
+           "people": [{"id": k, "name": v["name"], "dept": v["dept"], "groups": v["groups"], "enabled": v["enabled"]} for k, v in oidc.MOCK_PEOPLE.items()],
+           "online": oidc.online(STORE, cfg, accounts.policy(cfg)) if (req.user.get("admin") or req.user.get("readonly")) else [],
+           "rejects": STORE.q("SELECT COUNT(*) n FROM audit WHERE action='單一登入被拒'")[0]["n"]}
+    return out
+
+
+@route("POST", "/api/sso/drill")
+def sso_drill(req):
+    """在記憶體裡用模擬的行內身分系統完整走一次 OIDC 登入（含攻擊演練）。不改登入方式、不留工作階段。"""
+    if req.user["role"] not in SSO_DRILL_ROLES:
+        raise governance.Forbidden(f"{req.user['role_name']}不能執行單一登入演練（系統管理員、風控法遵可以）")
+    if prod_env():
+        raise Http(404, "正式環境不提供模擬身分系統")
+    try:
+        out = oidc.drill(STORE, STORE.snapshot(), str(req.body.get("who", "")), str(req.body.get("tamper", "")))
+    except oidc.Denied as e:
+        raise Http(422, str(e))
+    STORE.audit(req.user, "單一登入演練", out["who"], f"{out['tamper']}：{'通過' if out['ok'] else '拒絕'}（{'符合預期' if out['expected'] else '不符預期'}）")
+    return out
+
+
+@route("POST", "/api/sso/revoke")
+def sso_revoke(req):
+    admin_only(req)
+    uid = str(req.body.get("uid", ""))[:128]
+    if not uid:
+        raise Http(400, "缺少要登出的人")
+    oidc.revoke(STORE, uid)
+    STORE.audit(req.user, "強制登出（單一登入）", uid, "立即生效；對方要重新經行內身分系統登入")
+    return {"ok": True}
 
 
 @route("POST", "/api/accounts/([A-Za-z0-9_\\-]+)/(temp|unlock|revoke)")
@@ -1042,9 +1094,9 @@ def security_mode(req):
             accounts.set_password(STORE, cfg, req.user["id"], req.body.get("password", ""))
             accounts.set_mode(STORE, want)
             _session_cookie(req, accounts.start_session(STORE, req.user["id"], req._client()))
-        elif want == "sso":
+        elif want in ("sso", "oidc"):
             if not accounts.pinned():
-                raise accounts.Denied("單一登入要搭配行內的反向代理，請在部署時用環境變數 FP_AUTH=sso 指定，不能在畫面上切換")
+                raise accounts.Denied("單一登入要在部署時用環境變數 FP_AUTH=sso（閘道）或 FP_AUTH=oidc 指定，不能在畫面上切換")
         else:
             accounts.set_mode(STORE, want)
             _session_cookie(req, "", clear=True)
@@ -1638,7 +1690,7 @@ def handoff_get(req):
         raise governance.Forbidden(f"交接包只給系統管理員、數據團隊、風控法遵與稽核下載，{req.user.get('role_name', '')}沒有這個權限")
     cfg = STORE.snapshot()
     data, name, files = handoff.build(STORE, cfg, {
-        "version": __version__, "who": f"{req.user.get('name', '')}（{req.user.get('role_name', '')}）", "auth_mode": {"demo": "示範模式", "accounts": "帳號密碼", "sso": "行內單一登入"}.get(req.auth_mode, req.auth_mode),
+        "version": __version__, "who": f"{req.user.get('name', '')}（{req.user.get('role_name', '')}）", "auth_mode": {"demo": "示範模式", "accounts": "帳號密碼", "sso": "行內單一登入（閘道）", "oidc": "行內單一登入（OIDC＋AD 群組）"}.get(req.auth_mode, req.auth_mode),
         "boot": START_ARGS, "openapi_v1": apigw.openapi(__version__, list(cfg["channels"]), cfg), "limits": ratelimit.status(cfg),
         "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH}})
     STORE.audit(req.user, "下載交接包", __version__, f"{len(files)} 個檔案")
@@ -2718,6 +2770,8 @@ class Handler(BaseHTTPRequestHandler):
             s = accounts.session(STORE, cfg, self._cookie(accounts.COOKIE), touch=not (method == "GET" and path in QUIET))
             if s:
                 self.user, self.must_change = governance.user_of(STORE, s["uid"], strict=True), s["must_change"]
+        elif self.auth_mode == "oidc":
+            self.user = oidc.session(STORE, cfg, self._cookie(oidc.COOKIE), accounts.policy(cfg), touch=not (method == "GET" and path in QUIET))
         else:
             uid, why = accounts.sso_check(cfg, self.headers, self.client_address[0])
             if uid:
@@ -2824,6 +2878,31 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, data, "application/zip" if zipped else "text/x-python; charset=utf-8",
                           [("Content-Disposition", f"attachment; filename=\"FinPulse_v{__version__}.{'zip' if zipped else 'py'}\"; filename*=UTF-8''{quote(name)}")])
 
+    def _oidc(self, method, u):
+        """行內單一登入（OIDC）的兩個導頁：/auth/oidc/login 導去身分系統、/auth/oidc/callback 收授權碼。
+        只有 FP_AUTH=oidc 才開；失敗一律顯示白話原因、寫稽核「單一登入被拒」，不外露例外。"""
+        if method != "GET" or accounts.mode(STORE) != "oidc":
+            return self._send(404, {"error": "找不到這個頁面"})
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        self.out_headers = []
+        try:
+            if u.path.endswith("/login"):
+                url, state = oidc.begin(STORE, _base_url(self), q.get("back", "/"))
+                return self._send(302, b"", headers=[("Location", url), ("Set-Cookie", _sso_cookie(self, oidc.STATE_COOKIE, state, oidc.PENDING_TTL))])
+            if q.get("error"):
+                raise oidc.Denied("身分系統回報：" + re.sub(r"[^A-Za-z0-9_\-]", "", q["error"])[:40], "authorize")
+            cfg = STORE.snapshot()
+            token, user, back, extra = oidc.finish(STORE, cfg, _base_url(self), q.get("state", ""), self._cookie(oidc.STATE_COOKIE), q.get("code", ""), self._client())
+            STORE.audit(user, "單一登入", user["id"], f"OIDC；AD 群組「{extra['group']}」→ {user['role_name']}" + (f"；同時符合 {len(extra['others'])} 個其他角色，依順序採用第一個" if extra["others"] else ""))
+            return self._send(302, b"", headers=[("Location", back), ("Set-Cookie", _sso_cookie(self, oidc.COOKIE, token)),
+                                                 ("Set-Cookie", _sso_cookie(self, oidc.STATE_COOKIE, "", 0))])
+        except oidc.Denied as e:
+            _sso_denied(f"OIDC {e.step or '未知'}：{e}", str(e))
+            page = ("<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>無法登入</title></head>"
+                    "<body style=\"font-family:sans-serif;padding:40px;line-height:1.8;max-width:560px;margin:auto\"><h2>無法用行內帳號登入</h2><p>" + html.escape(str(e)) +
+                    "</p><p><a href=\"/auth/oidc/login\">重新登入</a></p><p style=\"color:#888;font-size:13px\">錯誤代碼 " + html.escape(self.rid) + "（請提供給資訊處）</p></body></html>")
+            return self._send(403, page.encode("utf-8"), "text/html; charset=utf-8", [("Set-Cookie", _sso_cookie(self, oidc.STATE_COOKIE, "", 0))])
+
     def _static(self, path):
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
@@ -2900,6 +2979,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if method == "GET" and u.path in ("/download/package", "/download/installer"):
             return self._download(u.path)
+        if u.path in ("/auth/oidc/login", "/auth/oidc/callback"):
+            return self._oidc(method, u)
         if not u.path.startswith("/api/"):
             return self._static(u.path) if method == "GET" else self._send(405, {"error": "不支援的方法"})
         self.query = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -2918,7 +2999,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.unknown_user:
                     return self._send(401, {"error": "沒有這個使用者代號", "auth": "demo"})
                 if self.user is None:
-                    return self._send(401, {"error": "請先登入" if self.auth_mode == "accounts" else "單一登入沒有帶入可辨識的員工代號，請洽系統管理員", "auth": self.auth_mode})
+                    return self._send(401, {"error": "請先登入" if self.auth_mode in ("accounts", "oidc") else "單一登入沒有帶入可辨識的員工代號，請洽系統管理員", "auth": self.auth_mode})
                 if self.must_change:
                     return self._send(403, {"error": "請先變更密碼", "must_change": True})
                 if self.user.get("front_only") and not any(method == m and (u.path == p or (p.endswith("/") and u.path.startswith(p))) for m, p in FRONT_API):
@@ -3038,6 +3119,7 @@ def make_store(path, reset=False):
     STORE = Store(path)
     population.attach(STORE)
     accounts.attach(STORE)
+    oidc.attach(STORE)
     apigw.attach(STORE)
     embed.attach(STORE)
     migrate.attach(STORE)
@@ -3051,7 +3133,7 @@ def make_store(path, reset=False):
         STORE.reset(seed.CONFIG)
     else:
         added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies", "api_clients"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
-        missing = [d for d in seed.CONFIG["settings"] if d["id"] in ("security", "poc") and d["id"] not in STORE.snapshot().get("settings", {})]
+        missing = [d for d in seed.CONFIG["settings"] if d["id"] in ("security", "poc", "sso") and d["id"] not in STORE.snapshot().get("settings", {})]
         if missing:
             added += STORE.ensure({"settings": missing}, ("settings",))
         if added:

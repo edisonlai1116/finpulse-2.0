@@ -87,9 +87,22 @@ def checks(store, cfg, boot=None, env=None):
 
     # ---- 身分與登入
     m = accounts.mode(store)
-    mname = {"demo": "示範模式（右上角可以切換成任何人）", "accounts": "帳號密碼", "sso": "行內單一登入"}.get(m, m)
+    mname = {"demo": "示範模式（右上角可以切換成任何人）", "accounts": "帳號密碼", "sso": "行內單一登入（閘道）", "oidc": "行內單一登入（OIDC＋AD 群組）"}.get(m, m)
     add(_item("身分與登入", "auth_mode", "管理平台不是示範模式", MUST, m != "demo", mname,
-              "帳號密碼或行內單一登入；示範模式任何人都能冒充主管核准變更", "設環境變數 FP_AUTH=sso（行內單一登入）或 FP_AUTH=accounts"))
+              "帳號密碼或行內單一登入；示範模式任何人都能冒充主管核准變更", "設環境變數 FP_AUTH=oidc（行內單一登入）或 FP_AUTH=accounts"))
+    if m == "oidc":
+        from . import oidc as _oidc
+        oc = _oidc.config()
+        if env is not os.environ:
+            oc = dict(oc, issuer=(env.get("FP_OIDC_ISSUER") or "").strip().rstrip("/"), client_id=(env.get("FP_OIDC_CLIENT_ID") or "").strip(),
+                      secret=env.get("FP_OIDC_CLIENT_SECRET") or "", redirect=(env.get("FP_OIDC_REDIRECT") or "").strip())
+        bad = _oidc.problems(oc) + (["應用程式密鑰太短或是佔位字"] if oc["secret"] and (placeholder(oc["secret"]) or len(oc["secret"]) < 16) else [])
+        add(_item("身分與登入", "oidc_config", "行內單一登入（OIDC）設定齊全", MUST, not bad, "；".join(bad) if bad else f"身分系統已設定、回呼網址 {'已固定' if oc['redirect'] else '由網址推算'}",
+                  "issuer、應用程式代號與密鑰、https 回呼網址都設好", "設 FP_OIDC_ISSUER、FP_OIDC_CLIENT_ID、FP_OIDC_CLIENT_SECRET、FP_OIDC_REDIRECT"))
+        grp = _oidc.mapping(cfg)
+        add(_item("身分與登入", "oidc_groups", "AD 群組對應已換成行內實際群組", SHOULD, bool(grp) and not all(r["group"].startswith("SG-FinPulse-") for r in grp),
+                  f"{len(grp)} 條對應" + ("（還是範例群組名稱）" if grp and all(r["group"].startswith("SG-FinPulse-") for r in grp) else ""),
+                  "群組名稱用行內 AD 實際的群組，沒對到的一律不給權限", "帳號與權限 → 單一登入與 AD 群組，送高風險變更單"))
     pin = accounts.pinned()
     add(_item("身分與登入", "auth_pinned", "登入方式由部署設定固定", SHOULD, bool(pin), f"FP_AUTH={pin}" if pin else "沒有固定（畫面上可以切換）",
               "部署時指定，畫面上不能切回示範模式", "設 FP_AUTH"))

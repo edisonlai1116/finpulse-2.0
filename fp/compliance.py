@@ -194,6 +194,8 @@ def evidence(store, cfg, active=None, facts=None):
         "sso_domains": sorted(accounts.sso_domains()), "rate_limit": ratelimit.enabled(), "limits": cfg["settings"].get("limits") or {},
         "view_alerts": _n(store, "SELECT COUNT(*) n FROM audit WHERE action LIKE '告警：%'"),
         "sso_rejects": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='單一登入被拒'"),
+        "sso_groups": len(((cfg.get("settings") or {}).get("sso") or {}).get("group_roles") or []),
+        "sso_drills": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='單一登入演練'"),
         "login_locks": _n(store, "SELECT COUNT(*) n FROM credentials WHERE locked_until > 0") if store.q("SELECT name FROM sqlite_master WHERE name='credentials'") else 0,
         "fraud": bool(on("input_fraud")), "others": bool(on("input_others")),
         "keys": _keys(store, cfg), "facts": facts or {}, "token_secret": identity.configured(),
@@ -365,11 +367,13 @@ def sec_rows(e, rt, rt_ok):
               PART, "第三方套件 0 個；單元測試與題庫基準每次推送由 CI 自動跑，畫面、手機版與示範腳本測試在每次開發完成時手動跑",
               "弱點掃描、滲透測試、原始碼檢測還沒做；畫面測試還沒進 CI；作業系統與 Python 版本的修補由行內維運負責", "arch"),
         _item(S, "防線二｜身分與多因子驗證", "管理者與重要系統的登入要多因子驗證",
-              "正式環境走行內單一登入（多因子由行內身分系統提供），只比對完整 email 或允許網域；本機帳號有密碼政策、錯誤鎖定、閒置登出",
+              "正式環境走行內單一登入（OIDC 授權碼＋PKCE，多因子由行內身分系統提供；角色由 AD 群組對應、沒對到的不給權限）；本機帳號有密碼政策、錯誤鎖定、閒置登出",
               PART if mode != "demo" else TODO,
               f"目前登入方式：{accounts.MODES.get(mode, mode)}；" + (f"允許網域 {len(e['sso_domains'])} 個；被拒 {e['sso_rejects']} 次；" if sso else "")
+              + (f"AD 群組對應 {e['sso_groups']} 條；被拒 {e['sso_rejects']} 次；" if mode == "oidc" else "")
+              + (f"單一登入演練 {e['sso_drills']} 次；" if e["sso_drills"] else "")
               + f"密碼至少 {pol.get('min_len', '—')} 碼、連錯 {pol.get('lock_after')} 次鎖 {pol.get('lock_minutes')} 分鐘、閒置 {pol.get('idle_minutes')} 分鐘登出",
-              ("示範模式不用密碼，只能放模擬資料；" if mode == "demo" else "") + "本機帳號沒有多因子，正式上線要接行內單一登入", "roles"),
+              ("示範模式不用密碼，只能放模擬資料；" if mode == "demo" else "") + ("多因子與帳號停用由行內身分系統負責，要請資訊處在 IdP 設定" if mode in ("oidc", "sso") else "本機帳號沒有多因子，正式上線要接行內單一登入（FP_AUTH=oidc）"), "roles"),
         _item(S, "防線二｜最小權限", "人員與系統只拿得到工作需要的權限", "角色分權（設定、覆核、稽核唯讀、試用同仁只能用對話）；稽核紀錄只給負責查核的角色；試用同仁能呼叫的 API 列成白名單、其餘入口統一拒絕；稽核角色在入口擋掉所有寫入",
               PART, f"角色 {e['roles']} 個（唯讀 {e['roles_ro']}、只限對話 {e['roles_front']}）；系統管理員 {e['admins']} 位；看得到稽核紀錄的角色：{'、'.join(e['audit_readers'])}",
               "還沒有「每個角色 × 每個寫入 API」的自動權限測試", "roles"),

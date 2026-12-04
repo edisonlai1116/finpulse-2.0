@@ -69,6 +69,11 @@ SETTINGS = [
      "ab": {"min_per_arm": 100, "conv_min_per_arm": 30, "min_harm_pp": 3, "auto_stop": True}},
     # 登入與密碼政策（帳號密碼模式才用得到）；改這份屬高風險，只有系統管理員能送、風控法遵核准
     {"id": "security", "min_len": 12, "classes": 3, "history": 5, "max_age_days": 90, "lock_after": 5, "lock_minutes": 15, "idle_minutes": 15, "session_hours": 8},
+    # 行內單一登入（OIDC）時：AD 群組 → 平台角色（照順序，前面的優先；沒有對到的一律不給權限）。群組名稱是示意，上線前由資訊處換成行內實際的群組
+    {"id": "sso", "name": "單一登入的 AD 群組對應", "group_roles": [
+        {"group": "SG-FinPulse-Admin", "role": "admin"}, {"group": "SG-FinPulse-Risk", "role": "risk"}, {"group": "SG-FinPulse-Manager", "role": "manager"},
+        {"group": "SG-FinPulse-Data", "role": "data"}, {"group": "SG-FinPulse-PM", "role": "pm"}, {"group": "SG-FinPulse-Audit", "role": "auditor"},
+        {"group": "SG-FinPulse-Pilot", "role": "tester"}]},
     # AI 學習：enabled 開關；min_count 出現幾次才成為建議；auto_apply＋auto_min_count 自動套用的條件；review_cap 每週最多請人審幾件；every_n 每幾則對話學一輪
     # 評測：pass_rate_min 發布門檻（題庫通過率）；guidelines 給「模型裁判」逐條檢查的規範，用白話寫
     {"id": "eval", "pass_rate_min": 0.85, "guidelines": [

@@ -683,6 +683,22 @@ async def main():
         await settle()
         assert await pg.evaluate("location.pathname") == "/admin"
 
+        # 14b 單一登入與 AD 群組：群組對應表、正常登入演練、竄改權杖被擋（主線 6 身分）
+        await pg.select_option("#user", "u_admin")
+        await settle()
+        await pg.evaluate("(async () => { S.tab.acc = 'sso'; S.page = 'roles'; await renderBack(); })()")
+        await pg.wait_for_selector("#ssomap")
+        assert "SG-FinPulse-Admin" in await pg.inner_text("#ssomap")
+        await pg.click("#ssoGo")
+        await pg.wait_for_selector("#ssores")
+        assert "登入成功" in await pg.inner_text("#ssores") and "符合預期" in await pg.inner_text("#ssores")
+        await pg.select_option("#sso_tamper", "groups")
+        await pg.click("#ssoGo")
+        await pg.wait_for_function("document.querySelector('#ssores') && document.querySelector('#ssores').innerText.includes('已拒絕')")
+        assert "簽章不對" in await pg.inner_text("#ssosteps")
+        if SHOTS:
+            await pg.screenshot(path=os.path.join(SHOTS, "sso.png"), full_page=True)
+        await pg.evaluate("(async () => { S.tab.acc = 'acc'; S.tab.ssoDrill = null; await renderBack(); })()")
         # 15 帳號與登入：切到帳號密碼 → 發臨時密碼 → 登出 → 錯誤密碼 → 臨時密碼登入被要求先改 → 稽核可驗證 → 切回示範模式
         n_err = len(errs)
         pw_admin, pw_pm = "Tulip-River-2026!", "Maple-Bridge-4471"

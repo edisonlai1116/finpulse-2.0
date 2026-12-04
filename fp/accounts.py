@@ -3,7 +3,8 @@
 三種登入方式（同一套角色與權限，只差「怎麼確認你是誰」）：
   demo      示範模式：右上角自由切換身分，不用密碼。給展示與教育訓練用。
   accounts  帳號密碼：每人一組帳號，密碼雜湊保存，錯誤鎖定、閒置逾時、定期更換。
-  sso       單一登入：由行內的反向代理（AD／OIDC 閘道）驗證後，用標頭把員工代號帶進來。
+  sso       單一登入（閘道）：由行內的反向代理（AD／OIDC 閘道）驗證後，用標頭把員工代號帶進來。
+  oidc      行內單一登入（OIDC）：平台自己走 OpenID Connect 授權碼流程，角色由 AD 群組對應（fp/oidc.py）。
 
 密碼只存 PBKDF2-HMAC-SHA256 的雜湊（每人一把鹽），資料庫與設定匯出都看不到明碼；
 工作階段代碼只存雜湊，資料庫外洩也不能拿來登入。
@@ -21,7 +22,7 @@ import time
 COOKIE = "fp_user"
 AUDIT_ROLES = ("auditor", "risk", "admin")  # 稽核紀錄只給稽核、風控法遵、系統管理員；PM、數據團隊、主管看不到（審查 V8：最小權限）
 
-MODES = {"demo": "示範模式", "accounts": "帳號密碼", "sso": "單一登入"}
+MODES = {"demo": "示範模式", "accounts": "帳號密碼", "sso": "單一登入（閘道）", "oidc": "行內單一登入（OIDC）"}
 ITER = 600_000  # OWASP 對 PBKDF2-HMAC-SHA256 的建議下限；自動化測試會調低
 DEFAULTS = {"min_len": 12, "classes": 3, "history": 5, "max_age_days": 90,
             "lock_after": 5, "lock_minutes": 15, "idle_minutes": 15, "session_hours": 8}

@@ -184,7 +184,7 @@ async function api(method, path, body) {
     j = await r.json().catch(() => ({error: '伺服器沒有回應'}));
   } finally { setTimeout(() => INFLIGHT--, 0); }
   if (r.status === 401 && j.login) { location.href = '/login'; throw new Error('請先輸入存取密碼'); }
-  if (r.status === 401 && j.auth && !path.startsWith('/api/auth/')) { authWall(j.auth === 'accounts' ? 'login' : 'sso', j.error); throw new Error(j.error); }
+  if (r.status === 401 && j.auth && !path.startsWith('/api/auth/')) { authWall(j.auth === 'accounts' ? 'login' : j.auth === 'oidc' ? 'oidc' : 'sso', j.error); throw new Error(j.error); }
   if (r.status === 403 && j.must_change && !path.startsWith('/api/auth/')) { authWall('change'); throw new Error(j.error); }
   if (!r.ok) throw new Error(j.error || ('錯誤 ' + r.status));
   return j;
@@ -203,6 +203,39 @@ const chanOk = c => { const u = S.boot && S.boot.user; return !(u && u.channels 
 const setPath = () => { const want = S.view === 'back' ? '/admin' : '/'; if (location.pathname !== want) history.replaceState(null, '', want + location.hash); };
 const demoMode = () => !S.boot || !S.boot.auth || S.boot.auth.mode === 'demo';
 /* ---- 登入畫面（帳號密碼模式才會出現）---- */
+function ssoTab(acc) {
+  const o = acc.oidc, st = o.status, roles = D.roles, rn = id => esc((roles.find(r => r.id === id) || {}).name || id);
+  if (!S.tab.ssoRows) S.tab.ssoRows = o.mapping.map(r => ({group: r.group, role: r.role}));
+  const rows = o.can_edit ? S.tab.ssoRows : o.mapping, dr = S.tab.ssoDrill, on = acc.mode === 'oidc';
+  const steps = ['同仁按「用行內帳號登入」，平台導到行內身分系統（AD FS／Entra ID），帶一次性的 state、nonce 與 PKCE 挑戰碼',
+    '同仁在身分系統登入（與電腦登入同一組帳號，多因子在那裡做），身分系統回一次性的授權碼',
+    '平台在伺服器端用授權碼＋應用程式密鑰＋PKCE 驗證碼換 ID 權杖（授權碼被攔走也換不到）',
+    '平台用身分系統的公鑰驗章（只收 RS256），核對簽發者、發給誰、時效與 nonce（擋重送）',
+    '權杖裡的 AD 群組依下表對應到平台角色；每個請求都重新對一次——從群組拿掉、或改了對應，下一個動作就生效'];
+  const sel = (i, v) => `<select id="sso_r${i}" data-fp="${ONK}">${roles.map(r => `<option value="${esc(r.id)}"${r.id === v ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}</select>`;
+  const cfgRows = [['目前登入方式', on ? '<span class="tag ok">行內單一登入（OIDC）</span>' : `${esc(acc.modes[acc.mode] || acc.mode)}<span class="mut sm">（部署時設 FP_AUTH=oidc 就會改用這一種）</span>`],
+    ['行內身分系統', st.issuer ? esc(st.issuer) + (on && st.reachable === false && st.error ? ` <span class="tag bad">連不上：${esc(st.error)}</span>` : '') : '<span class="mut">尚未設定（FP_OIDC_ISSUER）</span>'],
+    ['應用程式代號／密鑰', `${st.client_id ? esc(st.client_id) : '<span class="mut">未設定</span>'}／${st.secret_set ? '<span class="tag ok">已設定</span> <span class="mut sm">只在環境變數，不進設定庫與稽核</span>' : '<span class="mut">未設定</span>'}`],
+    ['回呼網址', esc(st.redirect)], ['群組／員工代號欄位', `${esc(st.groups_claim)}／${esc(st.user_claim)}`],
+    ...(on && st.problems.length ? [['還缺', '<span class="tag bad">' + st.problems.map(esc).join('</span><br><span class="tag bad">') + '</span>']] : []),
+    ['被拒', `${o.rejects} 次<span class="mut sm">（每次都寫稽核「單一登入被拒」，含原因）</span>`]];
+  const res = !dr ? '' : `<div class="note ${dr.ok ? '' : 'b'}" id="ssores"><b>${esc(dr.result)}</b>　<span class="tag ${dr.expected ? 'ok' : 'bad'}">${dr.expected ? '符合預期' : '不符預期'}</span><span class="mut sm">　${esc(dr.name)}・演練「${esc(dr.tamper)}」・${dr.ms} 毫秒${dr.keygen_ms > 200 ? '（含第一次產生模擬金鑰）' : ''}</span></div>
+    <table class="kgp" id="ssosteps">${dr.steps.map((x, i) => `<tr><td>${x.ok ? '<span class="tag ok">✓</span>' : '<span class="tag bad">✗ 擋下</span>'}</td><td>${i + 1}. ${esc(x.text)}</td></tr>`).join('')}</table>`;
+  return `<div class="card dt"><div class="h2">行員怎麼登入<small>平台不保存行員密碼、不另管一套帳號：行內身分系統驗證，AD 群組決定角色</small></div>
+    <table class="kgp">${steps.map((t, i) => `<tr><td>${i + 1}</td><td>${t}</td></tr>`).join('')}</table>
+    <table class="kgp" style="margin-top:8px">${cfgRows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</table>
+    <div class="note">離職：資訊處在 AD 停用帳號，就換不到新權杖；已登入的人最晚閒置 ${esc(String(acc.policy.idle_minutes))} 分鐘、或 ${esc(String(acc.policy.session_hours))} 小時到期就失效，急件可在下方「強制登出」或在「帳號」停用同一個代號。調職：換 AD 群組，下一個動作就換成新角色。</div></div>
+  <div class="card dt"><div class="h2">AD 群組 → 平台角色<small>照順序比對，前面的優先；沒有對到任何一條的同仁一律不給權限。變更屬高風險，風控法遵核准後生效</small></div>
+    <table id="ssomap"><tr><th>順序</th><th>AD 群組名稱（或 CN）</th><th>平台角色</th>${o.can_edit ? '<th></th>' : ''}</tr>${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${o.can_edit ? `<input type="text" id="sso_g${i}" value="${esc(r.group)}" placeholder="例如 SG-FinPulse-PM">` : '<b>' + esc(r.group) + '</b>'}</td><td>${o.can_edit ? sel(i, r.role) : rn(r.role)}</td>${o.can_edit ? `<td style="white-space:nowrap">${i ? `<button class="b l" data-fp="${ONK}" data-onclick="A.ssoUp(${i})" title="往前移">↑</button>` : ''}<button class="b l" data-fp="${ONK}" data-onclick="A.ssoDel(${i})">刪除</button></td>` : ''}</tr>`).join('')}</table>
+    ${o.can_edit ? `<div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="A.ssoAdd()">＋ 加一條</button><button class="b" data-fp="${ONK}" data-onclick="A.ssoSave()">送出覆核</button><span class="mut sm">至少要有一個群組對到系統管理員</span></div>`
+      : `<div class="note b">${me().admin ? '示範模式下任何人都能切換身分，所以不能改群組對應；正式部署（FP_AUTH=oidc）後由系統管理員送出、風控法遵核准。' : '群組對應由系統管理員送出、風控法遵核准。'}群組名稱目前是範例，上線前換成行內 AD 實際的群組。這份設定是各環境自己的，不跟著環境搬遷（測試與正式的群組通常不同）。</div>`}</div>
+  <div class="card dt" id="ssodrill"><div class="h2">演練：用模擬的行內身分系統登入一次<small>在記憶體裡完整走一次 OIDC（真的簽章與驗章），不改目前的登入方式、不留登入狀態；結果寫進稽核</small></div>
+    ${o.can_drill ? `<div class="syn"><select id="sso_who" data-fp="${ONK}" style="max-width:100%">${o.people.map(p => `<option value="${esc(p.id)}">${esc(p.name)}・${esc(p.dept)}（${esc(p.groups.map(g => g.replace(/^CN=([^,]+).*/i, '$1')).join('、'))}）</option>`).join('')}</select>
+      <select id="sso_tamper" data-fp="${ONK}" style="max-width:100%">${Object.entries(o.tampers).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('')}</select>
+      <button class="b" id="ssoGo" data-fp="${ONK}" data-onclick="A.ssoDrill()">開始演練</button></div>` : `<div class="note b">${o.can_drill === false && (me().role === 'admin' || me().role === 'risk') ? '正式環境不提供模擬身分系統。' : '演練由系統管理員或風控法遵執行（示範模式可在右上角切換）。'}</div>`}
+    ${res}<div class="mut sm" style="margin-top:6px">模擬員工與群組都是虛構的。IT 要在自己電腦走真的導頁，用 <code>tools/mock_idp.py</code> 起一個模擬身分系統，再以 FP_AUTH=oidc 啟動平台（README 有步驟）。</div></div>
+  ${o.online.length ? `<div class="card"><div class="dt"><div class="h2">目前線上（單一登入）</div></div><table><tr><th>同仁</th><th>角色</th><th>對到的群組</th><th>最近動作</th>${me().admin ? '<th></th>' : ''}</tr>${o.online.map(u => `<tr><td><b>${esc(u.name)}</b><div class="mut sm">${esc(u.id)}</div></td><td>${esc(u.role_name)}</td><td class="sm">${esc(u.group)}</td><td class="sm">${esc(u.seen.slice(5))}</td>${me().admin ? `<td><button class="b l" data-uid="${esc(u.id)}" data-fp="${ONK}" data-onclick="A.ssoRevoke(this.dataset.uid)">強制登出</button></td>` : ''}</tr>`).join('')}</table></div>` : ''}`;
+}
 function authWall(kind, msg) {
   const w = $('authwall'); S.walled = kind; $('drawer').classList.remove('on');
   const box = body => `<form class="awbox" data-fp="${ONK}" data-onsubmit="return false"><h1>Fin<em>Pulse</em> Agent Platform</h1>${body}<div id="aw_e" class="awe">${esc(msg && kind !== 'login' ? msg : '')}</div></form>`;
@@ -213,6 +246,8 @@ function authWall(kind, msg) {
     <label>新密碼</label><input type="password" id="aw_n" autocomplete="new-password"><label>再輸入一次新密碼</label><input type="password" id="aw_n2" autocomplete="new-password">
     <button class="b g" data-fp="${ONK}" data-onclick="A.pwChange()">變更密碼</button>${S.pwOptional ? '<button class="b l" type="button" data-fp="' + ONK + '" data-onclick="A.wallOff()">取消</button>' : '<button class="b l" type="button" data-fp="' + ONK + '" data-onclick="A.logout()">登出</button>'}
     <small>${esc(S.pwHint || '至少 12 個字元，包含大寫、小寫、數字、符號其中三種；不可包含自己的帳號或姓名，也不可重複最近用過的密碼。')}</small>`);
+  else if (kind === 'oidc') w.innerHTML = box(`<p>這個環境使用行內單一登入</p><a class="b g" id="aw_sso" href="/auth/oidc/login">用行內帳號登入</a>
+    <small>會導到行內身分系統（與電腦登入同一組帳號，多因子在那裡驗證）。登入後的權限由 AD 群組決定，沒有對應群組的同仁無法進入。</small>`);
   else w.innerHTML = box(`<p>這個環境使用行內單一登入</p><small>${esc(msg || '')}</small>`);
   w.classList.add('on'); const f = w.querySelector('input'); if (f) f.focus();
   w.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); kind === 'login' ? A.login() : kind === 'change' && A.pwChange(); } };
@@ -1138,13 +1173,20 @@ const DEMOS = [
       say('切換到客戶：林先生'); await toFront('C001'); await askQ('機場貴賓室還可以用幾次', 1800); await askQ('幣倍卡年費多少', 1200);
       return {say: `權益系統斷線中：貴賓室次數照實說「查不到」並給轉專員（不猜、不當成 0 次）；年費不需要權益系統，照常回答。合約測試 ${r.last.passed}／${r.last.total} 通過——行內接好真系統後用同一份測試驗收。`,
         btn: '結束演練，看介面規格', fn: async () => { await api('POST', '/api/connectors/drill', {system: 'benefits', mode: ''}); await toPage('arch', 'u_data'); const c = $('corecard'); if (c) c.scrollIntoView({block: 'start'}); }}; }},
-  {t: '交給 IT：正式上線檢查與交接包', d: 'IT 最後一定問：正式環境怎麼確定沒開錯？要交接什麼？系統架構最上面即時列出每一項上線檢查；交接包一鍵下載，全部由現行設定與程式產生。', done: '正式環境啟動時自動檢查，必要項（不是示範模式、客戶身分用行內公鑰驗證、稽核紀錄簽章、模型只連核准主機、接行內系統…）有一項沒過就不開機，佔位字或太短的金鑰也不算數；上線後也不能在畫面上把內容改送到公司外面。系統合格之後，還有人工確認的項目要相關單位勾選。交接包含上線檢查表、環境變數、部署範本、介面規格、個資盤點、Agent 與工具清單，重新下載就跟著系統現況更新。資料庫每天線上備份、隨時可做還原演練（量出要多久）。個資保存期限每天自動執行：到期的對話先去識別化（成效數字照算）、其他紀錄刪除，演練在資料庫副本上跑、不動營運資料。最後的竄改演練：在稽核紀錄的副本上做五種竄改，指紋鏈抓不到的「刪最後幾筆」「整條重算」，靠送到行內日誌平台的外部錨點抓得到。',
+  {t: '交給 IT：正式上線檢查與交接包', d: 'IT 最後一定問：正式環境怎麼確定沒開錯？要交接什麼？系統架構最上面即時列出每一項上線檢查；交接包一鍵下載，全部由現行設定與程式產生。行員登入接行內 AD（單一登入），權限跟著 AD 群組走。', done: '正式環境啟動時自動檢查，必要項（不是示範模式、客戶身分用行內公鑰驗證、稽核紀錄簽章、模型只連核准主機、接行內系統…）有一項沒過就不開機，佔位字或太短的金鑰也不算數；上線後也不能在畫面上把內容改送到公司外面。行員登入接行內身分系統（OIDC）：平台不存行員密碼，角色由 AD 群組決定，竄改過的權杖、重送、假冒的身分系統都會被擋。系統合格之後，還有人工確認的項目要相關單位勾選。交接包含上線檢查表、環境變數、部署範本、介面規格、個資盤點、Agent 與工具清單，重新下載就跟著系統現況更新。資料庫每天線上備份、隨時可做還原演練（量出要多久）。個資保存期限每天自動執行：到期的對話先去識別化（成效數字照算）、其他紀錄刪除，演練在資料庫副本上跑、不動營運資料。最後的竄改演練：在稽核紀錄的副本上做五種竄改，指紋鏈抓不到的「刪最後幾筆」「整條重算」，靠送到行內日誌平台的外部錨點抓得到。',
     run: async () => {
       say('系統管理員 → 系統架構 →「正式上線檢查」'); await toPage('arch', 'u_admin'); const pc = $('prodcard'); if (pc) pc.scrollIntoView({block: 'start', behavior: 'smooth'}); await wait(1400);
       const a = await api('GET', '/api/arch'), rd = a.readiness;
       const fixN = rd.items.filter(i => !i.ok && !i.demo_ok).length;
       return {say: `設錯就不開機：正式環境啟動時自動檢查 ${rd.must_total + rd.should_total} 項，必要的有一項沒過就拒絕啟動。這台示範機有 ${fixN} 項是部署時要補的（例如稽核紀錄簽章金鑰），其他是示範本來就這樣（示範模式、模擬資料）。系統合格之後，還有人工確認 ${a.manual.length} 項要資訊處、資安、法遵勾選。卡片右邊「下載交接包」：IT 要的文件與部署範本一次帶走。下一張「接行內監控」：營運數字給行內監控平台抓，行內系統斷路、錯誤變多、答得出來率掉下來會通知值班（告警規則也在交接包）。`,
-        btn: '看人工確認與交接包內容', fn: async () => { const m = $('mandet'), d = $('hodet'); if (m) m.open = true; if (d) d.open = true; if (m) m.scrollIntoView({block: 'start', behavior: 'smooth'});
+        btn: '行員怎麼登入：接行內 AD（單一登入）', fn: async () => {
+          say('系統管理員 → 帳號與權限 →「單一登入與 AD 群組」→ 用模擬的行內身分系統走一次真的 OIDC 登入'); S.tab.acc = 'sso'; S.tab.ssoDrill = null; await toPage('roles', 'u_admin');
+          const go = async (who, tamper) => { const w = $('sso_who'), t = $('sso_tamper'); if (w) w.value = who; if (t) t.value = tamper; await A.ssoDrill(); const c = $('ssodrill'); if (c) c.scrollIntoView({block: 'start'}); return S.tab.ssoDrill || {steps: []}; };
+          const d1 = await go('emp1001', '');
+          return {say: `${d1.ok ? '登入成功' : '沒有成功'}：信用卡部的${d1.name}在行內身分系統登入（多因子在那裡做），平台用授權碼＋PKCE 換權杖、用身分系統的公鑰驗章，再把她的 AD 群組對到「${d1.role_name || '—'}」。平台不存行員密碼、不另管帳號：離職在 AD 停用就進不來，調職換群組下一個動作就換角色；沒有對應群組的同仁一律不給權限。`,
+            btn: '再演練：有人把權杖改成系統管理員群組', fn: async () => { const d2 = await go('emp1001', 'groups');
+              return {say: `${d2.ok ? '竟然通過了（要修）' : '擋下了'}：${(d2.steps.find(x => !x.ok) || {}).text || d2.result}。下拉選單還有重送別人的權杖、假冒的身分系統、授權碼被攔走、從別的瀏覽器送回授權碼，全部會被擋，每次演練都寫進稽核。正式部署只要設 FP_AUTH=oidc 和行內身分系統的位址。`,
+                btn: '看人工確認與交接包內容', fn: async () => { await toPage('arch', 'u_admin'); await wait(600); const m = $('mandet'), d = $('hodet'); if (m) m.open = true; if (d) d.open = true; if (m) m.scrollIntoView({block: 'start', behavior: 'smooth'});
           return {say: 'IT 一定會問：機器或磁碟壞了，資料救得回來嗎？要多久？會掉多少？', btn: '備份與還原演練', fn: async () => {
             const dc = $('dbcard'); if (dc) dc.scrollIntoView({block: 'start', behavior: 'smooth'}); await wait(900); await A.dbDrill(); const dd = S.tab.dbDrill || {verify: {steps: []}};
             return {say: `剛剛線上備份了一份（${((+dd.size || 0) / 1048576).toFixed(1)} MB，${(+dd.backup_ms || 0).toLocaleString()} 毫秒，備份時客戶照常發問），再讀回記憶體逐項檢查：指紋、完整性、稽核紀錄從頭驗到尾、各表筆數、用還原的設定試答一題——${dd.verify.ok ? '全部通過' : '有沒過的項目'}，整個檢查 ${(+dd.verify.rto_ms || 0).toLocaleString()} 毫秒。正式環境每天自動備份、超過 30 小時沒成功會通知值班；還原步驟與指令寫在交接包。`,
@@ -1157,7 +1199,7 @@ const DEMOS = [
             say('陳專員（PM）剛打開一則客戶對話；切換身分：稽核同仁 → 稽核紀錄 →「竄改演練」（在記憶體副本上做，不動正式紀錄）'); S.tab.aud = {action: '查看'}; await toPage('audit', 'u_audit'); await A.auditDrill(); const dr = S.tab.audD; S.tab.aud = {};
             const seen = cs[0] ? `下方紀錄清單（已篩出「查看」）第一筆：陳專員剛才打開${cs[0].customer || cs[0].customer_id}的對話，就多一筆「查看對話紀錄」——誰看了哪位客戶的哪一則都留下來，短時間看太多位會自動告警；稽核紀錄本身只有稽核、風控法遵、系統管理員看得到，PM 看不到。` : '';
             const tail = dr.cases.find(c => c.name.indexOf('刪最後兩筆，之後') === 0) || {}, all = dr.cases.filter(c => c.caught).length;
-            return {say: seen + `五種竄改手法，指紋鏈自己抓到 ${dr.cases.filter(c => c.chain_ok).length} 種；「刪最後兩筆」剩下的鏈仍然接得起來，只靠指紋鏈${tail.chain_ok ? '抓得到' : '抓不到'}——平台把鏈尾的序號與指紋定期送到行內日誌平台（外部錨點），拿外面那份一對就知道少了哪幾筆。加上錨點共抓到 ${all}／${dr.cases.length} 種。最後一種（連資料庫裡的錨點一起改）只有平台以外那份抓得到：送到 WORM 檔案時平台背景比對就抓得到；送到日誌平台或 SIEM 時平台讀不回來，由稽核單位匯出錨點、用離線比對工具抓${dr.external ? '' : '（這台示範機還沒設外部錨點，正式環境範本預設送日誌平台）'}。背景每 ${Math.round((dr.every || 300) / 60)} 分鐘比對讀得到的錨點，對不上就發資安告警（監控也會叫人）。`}; })(); }}; })(); }}; }}; }}; }},
+            return {say: seen + `五種竄改手法，指紋鏈自己抓到 ${dr.cases.filter(c => c.chain_ok).length} 種；「刪最後兩筆」剩下的鏈仍然接得起來，只靠指紋鏈${tail.chain_ok ? '抓得到' : '抓不到'}——平台把鏈尾的序號與指紋定期送到行內日誌平台（外部錨點），拿外面那份一對就知道少了哪幾筆。加上錨點共抓到 ${all}／${dr.cases.length} 種。最後一種（連資料庫裡的錨點一起改）只有平台以外那份抓得到：送到 WORM 檔案時平台背景比對就抓得到；送到日誌平台或 SIEM 時平台讀不回來，由稽核單位匯出錨點、用離線比對工具抓${dr.external ? '' : '（這台示範機還沒設外部錨點，正式環境範本預設送日誌平台）'}。背景每 ${Math.round((dr.every || 300) / 60)} 分鐘比對讀得到的錨點，對不上就發資安告警（監控也會叫人）。`}; })(); }}; })(); }}; }}; }}; }}; }}; }},
   {t: '三個 Agent 接力，客戶不用重講', d: '行員助理陪林先生：先問「下週去東京大概刷 5 萬，刷哪張」（信用卡 Agent）→「那匯率現在多少？」交給外匯 Agent →「那最近走勢怎麼樣？」交給市場資訊 Agent →「那這張卡額度夠嗎？」交回信用卡 Agent。後面幾句都沒再說「日本」「5 萬」。', done: '同一段對話裡換了三個 Agent，每一則上方的「↪」標出交給誰、帶過去什麼：外匯 Agent 直接報日圓、市場資訊 Agent 直接給日本的重點、交回信用卡 Agent 時直接拿 5 萬跟可用額度比。帶過去的只有這段對話客戶自己講過的話（地區、金額、出發日）；客戶資料仍由各 Agent 照自己的授權、經工具閘道去查。哪個情境沿用哪些脈絡是設定（情境頁「接手時沿用」），不用改程式；交接次數也進即時看板與行內監控。',
     run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx');
       if (a.status !== '已上架') { say('外匯 Agent 還是草稿：李分析師送單上架（同第 7 段）'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(800);
@@ -1782,13 +1824,14 @@ const P = {
     await need('roles', 'users', 'policies', 'channels', 'settings');
     const acc = await api('GET', '/api/accounts'), tab = S.tab.acc || 'acc', admin = !!me().admin, real = acc.mode === 'accounts';
     S.tab.accPol = acc.policy; D.users.forEach(u => { if (u.enabled === undefined) u.enabled = true; if (u.dept === undefined) u.dept = ''; });
-    const modeTxt = {demo: '右上角自由切換身分，不用密碼。給展示與教育訓練用，不能放真實資料。', accounts: '每人一組帳號密碼；密碼只存雜湊、連續錯誤會鎖定、閒置自動登出、定期更換。', sso: `由行內的單一登入閘道驗證後帶入員工代號（標頭 ${esc(acc.sso.header)}），平台不保存密碼。部署時指定。`};
+    const modeTxt = {demo: '右上角自由切換身分，不用密碼。給展示與教育訓練用，不能放真實資料。', accounts: '每人一組帳號密碼；密碼只存雜湊、連續錯誤會鎖定、閒置自動登出、定期更換。', sso: `由行內的認證閘道驗證後帶入員工代號（標頭 ${esc(acc.sso.header)}），平台不保存密碼。部署時指定。`,
+      oidc: '平台直接接行內身分系統（AD FS／Entra ID），多因子在那裡做；權限由 AD 群組決定，離職、調職跟著 AD 走。部署時指定（建議）。'};
     const top = `<div class="card dt"><div class="h2">登入方式<small>同一套角色與權限，只差「怎麼確認你是誰」</small></div>
-      <div class="grid" style="grid-template-columns:repeat(3,1fr)">${Object.entries(acc.modes).map(([k, v]) => `<div class="mode${k === acc.mode ? ' on' : ''}"><b>${esc(v)}${k === acc.mode ? '<span class="tag ok">目前</span>' : ''}</b><span>${modeTxt[k]}</span></div>`).join('')}</div>
+      <div class="grid" style="grid-template-columns:repeat(4,1fr)">${Object.entries(acc.modes).map(([k, v]) => `<div class="mode${k === acc.mode ? ' on' : ''}"><b>${esc(v)}${k === acc.mode ? '<span class="tag ok">目前</span>' : ''}</b><span>${modeTxt[k]}</span></div>`).join('')}</div>
       ${acc.pinned ? '<div class="note b">登入方式已由部署設定指定，不能在畫面上切換。</div>' : admin ? `<div class="syn">${acc.mode === 'demo' ? '<button class="b" data-fp="' + ONK + '" data-onclick="A.modeAsk()">切換為帳號密碼登入</button>' : acc.mode_req ? '' : `<button class="b l" data-fp="${ONK}" data-onclick="A.modeSet('demo')">${acc.on_server ? '切回示範模式' : '申請切回示範模式'}</button>`}<span class="mut sm">${acc.mode === 'demo' || acc.on_server ? '切換會寫入稽核紀錄' : '切回示範模式後任何人都能切換身分，屬高風險：送出後要風控法遵核准才生效'}</span></div>` : `<div class="note b">切換登入方式需要系統管理員${acc.mode === 'demo' ? '（示範模式可在右上角切換成「林管理員」）' : ''}。</div>`}</div>`;
     const mr = acc.mode_req, canDecide = mr && (me().approve || []).includes('高') && me().id !== mr.by;
     const pend = mr ? `<div class="card dt" id="modereq"><div class="note">${esc(mr.by_name)} 在 ${esc(mr.at.slice(5, 16))} 申請「切回示範模式」，待風控法遵核准（申請人不能自己核准）。</div>${canDecide ? '<div class="syn"><button class="b ok" data-fp="' + ONK + '" data-onclick="A.modeDecide(\'approve\')">核准切回示範模式</button><button class="b l" data-fp="' + ONK + '" data-onclick="A.modeDecide(\'reject\')">退回</button></div>' : ''}</div>` : '';
-    const seg = pend + `<div class="seg2" style="max-width:520px;margin-bottom:10px">${[['acc', '帳號'], ['pol', '密碼與登入政策'], ['role', '角色與變更政策']].map(([k, v]) => `<button class="${tab === k ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.accTab('${k}')">${v}</button>`).join('')}</div>`;
+    const seg = pend + `<div class="seg2" style="max-width:700px;margin-bottom:10px">${[['acc', '帳號'], ['sso', '單一登入與 AD 群組'], ['pol', '密碼與登入政策'], ['role', '角色與變更政策']].map(([k, v]) => `<button class="${tab === k ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.accTab('${k}')">${v}</button>`).join('')}</div>`;
     const pw = a => !a.has_password ? '<span class="mut">未設定</span>' : a.must_change ? '<span class="tag g">臨時，須變更</span>' : a.password_expired ? '<span class="tag bad">已到期</span>' : `<span class="mut">${a.password_days ? a.password_days + ' 天前設定' : '今天設定'}</span>`;
     let body;
     if (tab === 'acc') {
@@ -1815,7 +1858,8 @@ const P = {
           <tr><td>稽核簽章</td><td>${acc.audit_signed ? '<span class="tag ok">已啟用</span> 稽核紀錄以伺服器金鑰簽章' : '<span class="tag g">未設定</span> 可在部署時設定 FP_AUDIT_KEY，稽核紀錄改以金鑰簽章，只拿到資料庫的人也無法重算'}</td></tr>
           <tr><td>單一登入</td><td>部署時設定 FP_AUTH=sso：只接受受信任代理（${esc(acc.sso.proxies)}）帶入的 ${esc(acc.sso.header)} 標頭；帶網域的帳號只接受允許的網域（${acc.sso.domains ? esc(acc.sso.domains) : '尚未設定，帶網域一律拒絕'}），被拒會寫稽核</td></tr></table>
           <div class="note">這些是程式已經做到並有自動化測試的項目。正式上線前仍需要行內的弱點掃描、滲透測試與原始碼檢測，這個雛形沒有做過。</div></div>`;
-    } else body = `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">角色</div></div><table><tr><th>角色</th><th>職責</th><th>可核准</th><th>審核回覆</th><th>使用者</th></tr>${D.roles.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="mut sm">${esc(r.desc)}</td><td>${(r.approve || []).map(riskTag).join(' ') || '<span class="mut">—</span>'}</td><td>${r.review ? '<span class="tag ok">可</span>' : '<span class="mut">—</span>'}</td><td>${D.users.filter(u => u.role === r.id).map(u => esc(u.name)).join('、')}</td></tr>`).join('')}</table></div>
+    } else if (tab === 'sso') body = ssoTab(acc);
+    else body = `<div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">角色</div></div><table><tr><th>角色</th><th>職責</th><th>可核准</th><th>審核回覆</th><th>使用者</th></tr>${D.roles.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="mut sm">${esc(r.desc)}</td><td>${(r.approve || []).map(riskTag).join(' ') || '<span class="mut">—</span>'}</td><td>${r.review ? '<span class="tag ok">可</span>' : '<span class="mut">—</span>'}</td><td>${D.users.filter(u => u.role === r.id).map(u => esc(u.name)).join('、')}</td></tr>`).join('')}</table></div>
       <div class="card"><div class="dt"><div class="h2">各類設定的變更政策</div></div><table><tr><th>設定</th><th>變更風險</th><th>誰可以改</th><th>誰核准</th></tr>${D.policies.map(p => `<tr><td><b>${esc(p.name)}</b></td><td>${riskTag(p.risk)}</td><td>${p.editors.map(e => esc(byId('roles', e)?.name || e)).join('、')}</td><td class="mut">${p.risk === '低' ? '自動生效，留紀錄' : p.risk === '中' ? '主管' : '風控法遵'}</td></tr>`).join('')}</table></div></div>
       <div class="card"><div class="dt"><div class="h2">通路<small>Agent 上架時要指定開放哪些通路</small></div></div><table><tr><th>通路</th><th>對象</th><th>狀態</th><th>顯示客戶重點</th></tr>${D.channels.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.audience)}</td><td>${esc(c.status)}</td><td>${c.show_insight ? '是' : '否'}</td></tr>`).join('')}</table></div>`;
     if (tab === 'acc' && admin) body += `<div class="card dt" id="batchcard"><div class="h2">批次新增試用帳號<small>「試用同仁」只能用對話體驗，進不了管理平台；新增後立即生效並發臨時密碼</small></div>
@@ -2051,13 +2095,23 @@ const A = {
   user(id) { S.uid = id; guard(async () => { S.boot = await api('GET', '/api/bootstrap'); topBar(); await render(); }); },
   async login() { const e = $('aw_e'); e.textContent = ''; try { await api('POST', '/api/auth/login', {user: $('aw_u').value, password: $('aw_p').value}); } catch (x) { e.textContent = x.message; $('aw_p').value = ''; return; }
     try { await boot(); if (!frontOnly() && location.pathname.startsWith('/admin')) S.view = 'back'; await render(); } catch (x) { /* 需要先改密碼時，畫面已換成變更密碼 */ } },
-  async logout() { try { await api('POST', '/api/auth/logout', {}); } catch (x) { /* 已經登出也沒關係 */ } S.sid = null; S.msgs = []; S.trace = null; S.pwOptional = false; authWall('login'); },
+  async logout() { let r = {}; try { r = await api('POST', '/api/auth/logout', {}); } catch (x) { /* 已經登出也沒關係 */ } S.sid = null; S.msgs = []; S.trace = null; S.pwOptional = false;
+    if (r && r.redirect && /^https?:\/\//.test(r.redirect)) { location.href = r.redirect; return; } authWall(S.boot && S.boot.auth && S.boot.auth.mode === 'oidc' ? 'oidc' : 'login'); },
   pwDialog() { S.pwOptional = true; authWall('change'); },
   wallOff() { S.pwOptional = false; S.walled = null; $('authwall').classList.remove('on'); },
   async pwChange() { const e = $('aw_e'); e.textContent = ''; if ($('aw_n').value !== $('aw_n2').value) { e.textContent = '兩次輸入的新密碼不一樣'; return; }
     try { await api('POST', '/api/auth/password', {old: $('aw_o').value, new: $('aw_n').value}); } catch (x) { e.textContent = x.message; return; }
     S.pwOptional = false; toast('✓ 密碼已變更'); try { await boot(); await render(); } catch (x) { /* 交給登入畫面 */ } },
   accTab(v) { S.tab.acc = v; guard(renderBack); },
+  ssoRead() { const rows = S.tab.ssoRows || []; rows.forEach((r, i) => { const g = $('sso_g' + i), ro = $('sso_r' + i); if (g) r.group = g.value.trim(); if (ro) r.role = ro.value; }); return rows; },
+  ssoAdd() { A.ssoRead().push({group: '', role: 'pm'}); guard(renderBack); },
+  ssoDel(i) { A.ssoRead().splice(+i, 1); guard(renderBack); },
+  ssoUp(i) { const r = A.ssoRead(); i = +i; if (i > 0) { const t = r[i - 1]; r[i - 1] = r[i]; r[i] = t; } guard(renderBack); },
+  async ssoSave() { await guard(async () => { const rows = A.ssoRead().filter(r => r.group), cur = byId('settings', 'sso') || {id: 'sso', name: '單一登入的 AD 群組對應'};
+    const ch = await api('PUT', '/api/cfg/settings/sso', {body: Object.assign({}, cur, {group_roles: rows.map(r => ({group: r.group, role: r.role}))})}); S.tab.ssoRows = null; toast(`已送出覆核（#${ch.id}），風控法遵核准後生效`, 'w'); await renderBack(); }); },
+  async ssoDrill() { await guard(async () => { const b = $('ssoGo'); if (b) { b.disabled = true; b.textContent = '演練中…'; }
+    S.tab.ssoDrill = await api('POST', '/api/sso/drill', {who: $('sso_who').value, tamper: $('sso_tamper').value}); await renderBack(); const c = $('ssodrill'); if (c) c.scrollIntoView({block: 'nearest'}); }); },
+  async ssoRevoke(uid) { await guard(async () => { if (!confirm('強制登出這位同仁？他要重新經行內身分系統登入。')) return; await api('POST', '/api/sso/revoke', {uid}); toast('已強制登出', 'w'); await renderBack(); }); },
   async batchUsers() { await guard(async () => { const rows = $('batchrows').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const p = l.split(/[,，\t]/).map(x => x.trim()); return {id: p[0], name: p[1] || '', dept: p[2] || ''}; });
     if (!rows.length) throw new Error('請至少輸入一位'); const r = await api('POST', '/api/accounts/batch', {rows}); S.tab.batchOut = r.items; delete D.users; toast(`✓ 已建立 ${r.items.length} 個試用帳號`); await renderBack(); }); },
   modeAsk() { const pol = S.tab.accPol || {}; drawer(closeBtn('切換為帳號密碼登入') + `<div class="g"><b>切換之後會發生什麼</b>右上角不能再切換身分，每個人要用自己的帳號密碼登入；示範用的功能（示範腳本、重置、產生模擬流量、調整示意客戶）會關閉。</div>

@@ -193,7 +193,7 @@ def statefulness():
         {"what": "對話狀態（多輪追問）", "now": "存在資料庫的 sessions 表，不在記憶體", "prod": "同左，或 Redis；任何一台都能接下一句", "ready": "已無狀態"},
         {"what": "知識索引、健康檢查快取", "now": "各程序自己的記憶體快取，設定變了會自動重建", "prod": "同左（每台各自建，啟動時預熱）", "ready": "可水平擴充"},
         {"what": "模擬客戶母體索引", "now": "本機檔案", "prod": "換成行內客戶資料服務（唯讀 API），不放在平台", "ready": "PoC 專用"},
-        {"what": "登入工作階段", "now": "資料庫，只存雜湊", "prod": "行內 SSO／OIDC，平台不存密碼", "ready": "已無狀態"},
+        {"what": "登入工作階段", "now": "資料庫，只存雜湊（帳號密碼 auth_sessions；行內單一登入 sso_sessions＋登入途中的 oidc_pending）；身分系統的設定與公鑰快取在各程序記憶體、10 分鐘重讀", "prod": "FP_AUTH=oidc：行內身分系統（AD FS／Entra／Keycloak）驗證、AD 群組決定角色，平台不存密碼；導回來由哪一台接都可以", "ready": "已無狀態"},
         {"what": "App 嵌入頁的開啟票與工作階段", "now": "資料庫（embed_tickets、embed_sessions），只存雜湊；頁面端代碼只在記憶體", "prod": "同左（任何一台都能接）；量大時可移到 Redis 並設到期", "ready": "已無狀態"},
         {"what": "使用者層限流計數", "now": "各程序自己的記憶體（fp/ratelimit.py，權杖桶）", "prod": "多台時改共用快取（Redis INCR＋EXPIRE），或交給 API 閘道；依來源 IP 的總量與連線數一律放前端閘道／WAF", "ready": "介面已集中"},
         {"what": "先回後補的背景回答", "now": "資料庫的 pending_replies 表（5 分鐘到期）；背景那一則在收到請求的那台跑", "prod": "同左（任何一台都拿得到結果）；量大時移到 Redis 並設到期", "ready": "已無狀態"},

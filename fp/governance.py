@@ -39,7 +39,7 @@ def user_of(store, uid, strict=False):
 def editors_of(pol, coll, doc_id):
     """誰能改：一般看集合的政策；登入與密碼政策（settings/security）只有系統管理員能改；
     資料保存期限與保全名單由系統管理員或數據團隊送出（風控法遵核准）。"""
-    if coll == "settings" and doc_id == "security":
+    if coll == "settings" and doc_id in ("security", "sso"):
         return ["admin"]
     if coll == "settings" and doc_id in ("retention", "legal_hold"):
         return ["admin", "data"]
@@ -60,7 +60,7 @@ def risk_of(cfg, coll, before, after):
         risk = "高"
     if coll == "glossary" and before is None:
         risk = "低"
-    if coll == "settings" and doc.get("id") in ("governance", "security", "limits", "retention", "legal_hold"):  # 限流門檻放寬等於拿掉一道防護；保存期限縮短＝提早刪資料、保全名單拿掉人＝讓他的資料可以被清
+    if coll == "settings" and doc.get("id") in ("governance", "security", "sso", "limits", "retention", "legal_hold"):  # 限流門檻放寬等於拿掉一道防護；保存期限縮短＝提早刪資料、保全名單拿掉人＝讓他的資料可以被清
         risk = "高"
     if coll == "rollouts" and after and after.get("status") == "已退回" and (before or {}).get("status") == "灰度中":
         risk = "低"  # 退回是「止血」：讓所有客戶回到核准過的原版，立即生效、不必等覆核（仍留稽核）
@@ -110,6 +110,11 @@ def validate(cfg, coll, body):
                 raise Invalid("至少要保留一位啟用中的系統管理員，否則沒有人能管理帳號")
         elif coll == "settings" and body["id"] == "security":
             bad = accounts.check_policy(body)
+            if bad:
+                raise Invalid(bad)
+        elif coll == "settings" and body["id"] == "sso":
+            from . import oidc as _oidc
+            bad = _oidc.check_mapping(cfg, body)
             if bad:
                 raise Invalid(bad)
         elif coll == "settings" and body["id"] == "planner":
@@ -366,7 +371,7 @@ def _submit(store, user, coll, doc_id, body, op, note):
     cfg = store.snapshot()
     pol = policy(cfg, coll)
     if user["role"] not in editors_of(pol, coll, doc_id):
-        raise Forbidden(f"{user['role_name']}沒有修改「{'登入與密碼政策' if doc_id == 'security' and coll == 'settings' else '資料保存期限' if doc_id in ('retention', 'legal_hold') and coll == 'settings' else pol['name']}」的權限")
+        raise Forbidden(f"{user['role_name']}沒有修改「{'登入與密碼政策' if doc_id == 'security' and coll == 'settings' else '單一登入的 AD 群組對應' if doc_id == 'sso' and coll == 'settings' else '資料保存期限' if doc_id in ('retention', 'legal_hold') and coll == 'settings' else pol['name']}」的權限")
     before = cfg.get(coll, {}).get(doc_id)
     if op == "delete":
         if before is None:
