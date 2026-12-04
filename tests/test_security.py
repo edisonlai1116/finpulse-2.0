@@ -1050,29 +1050,39 @@ class TranscriptAccessTest(unittest.TestCase):
         self.assertEqual(self.call("GET", f"/api/conversations/{conv}", user="u_data")[0], 200)
         self.assertEqual(self.rows("查看對話紀錄"), [{"who": "李分析師", "target": "C001", "detail": f"對話 #{conv}（逐字稿與執行軌跡）"}])
         self.call("GET", f"/api/conversations/{conv}", user="u_data")  # 十分鐘內重看同一則只記一次
-        self.call("GET", f"/api/conversations/{conv}/otlp", user="u_data")
         self.assertEqual(len(self.rows("查看對話紀錄")), 1)
-        self.call("GET", f"/api/conversations/{conv}/otlp", user="u_mgr")
-        self.assertEqual(self.rows("查看對話紀錄")[-1], {"who": "黃經理", "target": "C001", "detail": f"對話 #{conv}（下載 OTLP 軌跡）"})
-        self.call("GET", f"/api/live?focus={conv}", user="u_risk")  # 看板自動跟著最新一則：不算查看
+        self.call("GET", f"/api/conversations/{conv}/otlp", user="u_data")  # 下載代表內容被帶走：另記一筆
+        self.assertEqual(self.rows("查看對話紀錄")[-1], {"who": "李分析師", "target": "C001", "detail": f"對話 #{conv}（下載 OTLP 軌跡）"})
+        self.call("GET", f"/api/live?focus={conv}", user="u_risk")  # 看板自動跟著最新幾則：不算查看
         self.assertEqual(len(self.rows("查看對話紀錄")), 2)
         self.call("GET", f"/api/live?pin=1&focus={conv}", user="u_risk")  # 同仁點選某一則來看：算
         self.assertEqual(self.rows("查看對話紀錄")[-1]["detail"], f"對話 #{conv}（即時看板）")
+        server.metrics.simulate(server.STORE, 8, seed=5)  # 這一則已經不是最新幾則：不帶 pin 也算（由伺服器判斷，不靠呼叫端）
+        self.call("GET", f"/api/live?focus={conv}", user="u_mgr")
+        self.assertEqual(self.rows("查看對話紀錄")[-1]["who"], "黃經理")
         self.assertEqual(self.call("GET", "/api/conversations/999999", user="u_data")[0], 404)
-        self.assertEqual(len(self.rows("查看對話紀錄")), 3)
+        for p in ("/api/conversations/99999999999999999999999", "/api/conversations/99999999999999999999999/otlp", "/api/live?focus=99999999999999999999999"):
+            self.assertEqual(self.call("GET", p, user="u_data")[0], 404, p)  # 大到資料庫存不下的編號：404，不是 500
 
     def test_bulk_listing_is_capped_and_audited(self):
         server.metrics.simulate(server.STORE, 30, seed=7)
+        self.assertEqual(len(self.call("GET", "/api/conversations?limit=500&real=1")[1]["items"]), 0)
         self.assertEqual(len(self.call("GET", "/api/conversations?limit=120")[1]["items"]), 30)
-        self.assertEqual(self.rows("大量查看對話紀錄"), [])  # 畫面平常的清單（120 則）不算大量
+        self.assertEqual(self.rows("大量查看對話紀錄"), [])  # 畫面平常的清單（最多 500 則）不算大量
         code, r = self.call("GET", "/api/conversations?limit=99999999", user="u_data")
         self.assertEqual(code, 200)
         self.assertEqual(self.rows("大量查看對話紀錄"), [{"who": "李分析師", "target": "30 則", "detail": "全部對話，一次最多 5000 則"}])
+        self.assertEqual(len(server.STORE.q("SELECT 1 FROM audit WHERE action='告警：一次列出大量對話紀錄'")), 1)  # 超過畫面需要的量就是批次擷取：告警
         self.call("GET", "/api/conversations?limit=99999999", user="u_data")
         self.assertEqual(len(self.rows("大量查看對話紀錄")), 1)  # 同一人同樣條件十分鐘一筆
-        self.call("GET", "/api/conversations?limit=500&real=1", user="u_data")
-        self.assertEqual(len(self.rows("大量查看對話紀錄")), 2)
         self.assertEqual(self.call("GET", "/api/conversations?limit=-5")[0], 200)  # 怪數字不 500
+
+    def test_opening_transcripts_one_by_one_is_rate_limited(self):
+        server.metrics.simulate(server.STORE, 30, seed=9)
+        ids = [r["id"] for r in server.STORE.q("SELECT id FROM conversations ORDER BY id")]
+        codes = [self.call("GET", f"/api/conversations/{i}", user="u_data")[0] for i in ids]
+        self.assertEqual(codes[:20], [200] * 20)
+        self.assertIn(429, codes)  # 和客戶 360 同一個每人每分鐘上限
 
     def test_many_transcripts_of_different_customers_raise_view_alert(self):
         from fp import population

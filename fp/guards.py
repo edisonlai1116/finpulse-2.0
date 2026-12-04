@@ -40,10 +40,19 @@ _CN_RUN = re.compile("(?:[" + "".join(_CN_DIGIT) + "0-9]" + _SEP + "){7,}[" + ""
 _DIGIT_RUN = re.compile(r"(?<![0-9A-Za-z])(\(?\+?)[0-9](?:" + _SEP + "[0-9])+(?![0-9])")
 _GROUP = re.compile(r"[0-9]+")
 # 卡片安全碼與有效期限：要有提示詞才認（單獨的三位數太常見）
-_CVV = re.compile(r"(?i)(cvv2?|cvc2?|安全碼|驗證碼|檢查碼|背面末?三碼|末三碼|背面(?:的)?(?:數字|號碼|那三個數字)?)\s*[:：是為=]?\s*[0-9]{3,4}(?![0-9]|\s*(?:元|塊|萬|次|點))")
+_CVD = "0-9〇零一二三四五六七八九兩"
+_CVV = re.compile(r"(?i)(cvv2?|cvc2?|安全碼|驗證碼|檢查碼|背面末?三碼|末三碼|背面(?:的)?(?:數字|號碼|那?三個數字|那?三碼)?)\s*[:：是為=]?\s*"
+                  r"[" + _CVD + r"](?:\s?[" + _CVD + r"]){2,3}(?![" + _CVD + r"]|\s*(?:元|塊|萬|次|點|個|張|天|期))")
 _EXP = re.compile(r"(?i)(有效期限?|有效日期|到期日|效期|exp(?:iry)?)\s*[:：是為到至=]?\s*[0-9]{1,2}\s*[/／月\-.]\s*[0-9]{2,4}年?")
-# 只說「到期 12/28」（審查 V7）：月份 01–12＋兩碼或四碼年份才算卡片效期；前面是帳單、繳款、分期、活動的到期日不算
-_EXP_WEAK = re.compile(r"(?<!繳款)(?<!繳費)(?<!帳單)(?<!分期)(?<!活動)(?<!優惠)(?<!點數)(?:卡片?)?到期\s*[:：是為在=]?\s*((?:0?[1-9]|1[0-2])\s*[/／]\s*(?:[0-9]{2}|20[0-9]{2}))(?![0-9/／])")
+# 只說「到期 12/28」「有效到 12/28」「12/28 到期」「到期 Dec 2028」（審查 V7）：月份 01–12＋兩碼或四碼年份才算卡片效期。
+# 年費、點數、回饋、帳單、活動也會「到期」，所以只在三種情況遮：前面直接是卡（卡、卡片、信用卡）、這一小句沒有主詞（「到期 12/28」）、
+# 或同一句已經有卡號／安全碼（_card_ctx）。
+_MON = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_MMYY = r"((?:0?[1-9]|1[0-2])\s*[/／]\s*(?:[0-9]{2}|20[0-9]{2})|" + _MON + r"\s*[/\-,]?\s*(?:20)?[0-9]{2})(?![0-9/／])"
+_EXP_WEAK = re.compile(r"(?i)(?:到期|有效(?:到|至|期)?)\s*[:：是為在到至=]?\s*" + _MMYY)
+_EXP_BEFORE = re.compile(r"(?i)" + _MMYY.replace("(?![0-9/／])", "") + r"\s*(?:就|才)?(?:到期|過期)")
+_CLAUSE = re.compile(r"[，,。.!！?？；;、\n]")
+_CARDY = re.compile(r"(?:卡|卡片|信用卡|這張|那張)(?:的)?\s*(?:效期|有效期)?\s*$")
 # 護照號碼（審查 V7：「護照號碼 312345678」沒遮，還被當成金額）：要有提示詞，台灣護照 9 碼數字、外國護照可能帶 1–2 個英文字母
 _PASSPORT = re.compile(r"(?i)(?:護照(?:號碼|號|編號)?|passport\s*(?:no\.?|number|#)?)\s*(?:是|為|:|：|=)?\s*([A-Z]{0,2}[0-9]{6,9})(?![0-9])")
 _TW_ID = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]" + _SEP + "[1289A-Da-d](?:" + _SEP + "[0-9]){8}(?![0-9])")
@@ -171,7 +180,7 @@ PARTIAL_MIN, PARTIAL_MAX = 4, 12
 
 
 # 同一句裡用連接詞把卡號拆兩段（「卡號是 4311 2345 再來是 6789 0123」，審查 V7）
-_JOIN = re.compile(r"\s*[,，、;；]?\s*(?:(再來|然後|接著|後面|後半|下一段|剩下的?|還有|和|跟|加上|最後|後[0-9一二三四五六七八九十]{1,2}\s*(?:碼|位))\s*)?(?:是|為|:|：|=)?\s*")
+_JOIN = re.compile(r"\s*[,，、;；（(）)]?\s*(?:(再來|然後|接著|後面|後半|中間|下一段|剩下的?|還有|和|跟|加上|最後|(?:後|中間|再)[0-9一二三四五六七八九十]{1,2}\s*(?:碼|位))\s*)?(?:是|為|:|：|=)?\s*")
 
 
 def _partial_card(s, spans):
@@ -216,10 +225,9 @@ def find_pii(cfg, text, state=None):
             for m in rx.finditer(s):
                 if free(m.start(), m.end()):
                     spans.append((m.start(), m.end(), label))
-        for rx, label in ((_EXP_WEAK, "卡片有效期限"), (_PASSPORT, "護照號碼")):  # 只遮號碼本身，「這張卡到期」「護照」的字留著
-            for m in rx.finditer(s):
-                if free(m.start(1), m.end(1)):
-                    spans.append((m.start(1), m.end(1), label))
+        for m in _PASSPORT.finditer(s):  # 只遮號碼本身，「護照」的字留著
+            if free(m.start(1), m.end(1)):
+                spans.append((m.start(1), m.end(1), "護照號碼"))
         for m in _TW_ID.finditer(s):
             if free(m.start(), m.end()):
                 spans.append((m.start(), m.end(), "身分證字號"))
@@ -253,6 +261,13 @@ def find_pii(cfg, text, state=None):
                 spans.append((a, b, "卡號" if 13 <= n <= 19 else "部分卡號"))
             if tail and n < 13 and state is not None:
                 state["pii_card_digits"] = n
+        card_ctx = any(lb in ("卡號", "部分卡號", "卡片安全碼", "卡號（分兩次輸入）") for _, _, lb in spans)
+        for rx in (_EXP_WEAK, _EXP_BEFORE):  # 只遮日期本身，「這張卡到期」的字留著
+            for m in rx.finditer(s):
+                head = _CLAUSE.split(s[:m.start()])[-1]
+                head = re.sub(r"［[^］]*］", "", head).strip()
+                if (card_ctx or not head.replace("我的", "").strip() or _CARDY.search(head)) and free(m.start(1), m.end(1)):
+                    spans.append((m.start(1), m.end(1), "卡片有效期限"))
     for g in _on(cfg, "input_pii"):
         for p in g.get("patterns", []):
             for m in re.finditer(p["regex"], s):

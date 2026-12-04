@@ -1266,7 +1266,8 @@ def events(req):
     return {"ok": True}
 
 
-LIST_MAX, LIST_AUDIT = 5000, 200  # 對話清單一次最多 5,000 則；超過 200 則算「大量查看」要留稽核（審查 V8）
+LIST_MAX, LIST_AUDIT = 5000, 500  # 對話清單一次最多 5,000 則；畫面最多只要 500 則，超過就是腳本或批次擷取：留稽核＋告警（審查 V8）
+LIVE_FRESH = 5  # 即時看板輪播：最新幾則不算「查看」
 
 
 def _once(key, window=600):
@@ -1284,10 +1285,11 @@ def _once(key, window=600):
 def _conv_viewed(req, c, how):
     """同仁打開一則對話的逐字稿（含軌跡、OTLP 下載）：誰、何時、看了哪位客戶的哪一則都留稽核，和客戶 360 一樣算「查看客戶」、
     短時間看很多位客戶一樣會告警。同一人十分鐘內重看同一則只記一次。示範與模擬客戶也照記，正式上線才不會漏。"""
-    if _once(("conv", req.user.get("id"), c["id"])):
-        STORE.audit(req.user, "查看對話紀錄", c.get("customer_id") or "", f"對話 #{c['id']}（{how}）")
     if c.get("customer_id"):
         _view_alert(req, c["customer_id"])
+    limit(req, "customer_view")  # 和客戶 360 同一個每人每分鐘上限：逐則打開也不能一次撈走大量對話
+    if _once(("conv", req.user.get("id"), c["id"], how)):  # 看逐字稿與下載 OTLP 分開記：下載代表內容被帶走
+        STORE.audit(req.user, "查看對話紀錄", c.get("customer_id") or "", f"對話 #{c['id']}（{how}）")
 
 
 @route("GET", "/api/conversations")
@@ -1297,8 +1299,11 @@ def conversations(req):
     n = max(1, min(int(req.query.get("limit", 100)), LIST_MAX))
     rows = STORE.q(f"SELECT id,session_id,at,channel,customer_id,text,agents,skills,ok,risk,handoff,latency_ms,tokens,review_reason,review_status,review_by,review_note,simulated FROM conversations {where} ORDER BY id DESC LIMIT ?",
                    (n,))
-    if n > LIST_AUDIT and _once(("convlist", req.user.get("id"), n, where)):  # 一次列出很多則客戶問題：留稽核（同一人同樣條件十分鐘一筆）
+    if n > LIST_AUDIT and _once(("convlist", req.user.get("id"), n, where)):  # 一次列出比畫面需要的還多：留稽核並發告警（同一人同樣條件十分鐘一筆）
         STORE.audit(req.user, "大量查看對話紀錄", f"{len(rows)} 則", ("只看實際對話" if req.query.get("real") else "全部對話") + f"，一次最多 {n} 則")
+        if len({r["customer_id"] for r in rows}) > 1:
+            STORE.audit(req.user, "告警：一次列出大量對話紀錄", f"{len(rows)} 則、{len({r['customer_id'] for r in rows})} 位客戶",
+                        f"畫面一次最多只列 {LIST_AUDIT} 則，超過的多半是腳本或批次擷取；請確認是否為正常作業")
     names = {c["id"]: c["name"] for c in STORE.snapshot()["mock_customers"].values()}
     for r in rows:
         r["customer"] = names.get(r["customer_id"], r["customer_id"])
@@ -2301,7 +2306,8 @@ def live_get(req):
         f = live.focus(STORE, cfg, int(q["focus"]))
         if not f:
             raise Http(404, "找不到這則對話")
-        if q.get("pin"):  # 同仁點選某一則來看（自動跟著最新一則的不算，那是看板輪播）
+        latest = {r["id"] for r in STORE.q("SELECT id FROM conversations ORDER BY id DESC LIMIT ?", (LIVE_FRESH,))}
+        if q.get("pin") or f["id"] not in latest:  # 看板自動跟著最新幾則是輪播，不算查看；其餘一律算（由伺服器判斷，不靠呼叫端說，獨立審查）
             _conv_viewed(req, {"id": f["id"], "customer_id": f.get("customer")}, "即時看板")
         return {"focus": f}
     res = live.board(STORE, cfg, since=int(q.get("since") or 0), poc=(cfg.get("settings", {}).get("poc") or {}).get("targets"))
@@ -2939,6 +2945,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(422, {"error": str(e)})
         except KeyError as e:
             self._send(400, {"error": f"缺少或找不到 {e}"})
+        except OverflowError:  # 編號大到資料庫存不下（/api/conversations/999…999）：一定找不到，回 404 不回 500（獨立審查）
+            self._send(404, {"error": "找不到這筆資料"})
         except (ValueError, TypeError):  # 參數型別不對（例如數字欄位給了文字）：回 400 白話訊息，不外露例外類別（審查 S2）
             import traceback
             traceback.print_exc()
