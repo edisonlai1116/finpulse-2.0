@@ -49,7 +49,11 @@ DDL = """
 CREATE TABLE IF NOT EXISTS oidc_pending(state TEXT PRIMARY KEY, nonce TEXT, verifier TEXT, created INTEGER, back TEXT);
 CREATE TABLE IF NOT EXISTS sso_sessions(token TEXT PRIMARY KEY, uid TEXT, name TEXT, sub TEXT, groups TEXT, created INTEGER, seen INTEGER, ip TEXT);
 CREATE INDEX IF NOT EXISTS sso_sessions_uid ON sso_sessions(uid);
+CREATE INDEX IF NOT EXISTS oidc_pending_created ON oidc_pending(created);
+CREATE TABLE IF NOT EXISTS sso_people(uid TEXT PRIMARY KEY, name TEXT, role TEXT, grp TEXT, first_at INTEGER, last_at INTEGER, logins INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0);
 """
+MAX_PENDING = 20000        # 登入途中最多幾筆：超過就先清最舊的（沒登入的人狂按「登入」也灌不爆資料表）
+BACK_OK = re.compile(r"/(?![/\\])[A-Za-z0-9/_\-.~]*(\?[A-Za-z0-9_\-.~=&%]*)?(#[A-Za-z0-9_\-.~=&%]*)?")
 
 ENV_NAMES = ("FP_OIDC_ISSUER", "FP_OIDC_CLIENT_ID", "FP_OIDC_CLIENT_SECRET", "FP_OIDC_REDIRECT", "FP_OIDC_GROUPS_CLAIM",
              "FP_OIDC_USER_CLAIM", "FP_OIDC_SCOPES", "FP_OIDC_CA_FILE")
@@ -109,6 +113,10 @@ def problems(c=None):
         out.append("沒有設 FP_OIDC_CLIENT_SECRET")
     if c["redirect"] and not (c["redirect"].startswith("https://") or (not _prod() and _local(c["redirect"]))):
         out.append("FP_OIDC_REDIRECT 要用 https")
+    if c["redirect"] and urllib.parse.urlsplit(c["redirect"]).path != "/auth/oidc/callback":
+        out.append("FP_OIDC_REDIRECT 的路徑要是 /auth/oidc/callback（不然身分系統導回來會找不到頁面）")
+    if c["ca"] and not os.path.isfile(c["ca"]):
+        out.append("FP_OIDC_CA_FILE 指到的檔案不存在")
     if _prod() and not c["redirect"]:
         out.append("正式環境要設 FP_OIDC_REDIRECT（不能由請求的 Host 推算）")
     if "openid" not in c["scopes"].split():
@@ -124,24 +132,30 @@ def mapping(cfg):
     return [r for r in (doc.get("group_roles") or []) if isinstance(r, dict) and r.get("group") and r.get("role")]
 
 
+def _norm_dn(s):
+    return ",".join(p.strip() for p in str(s).lower().split(","))
+
+
 def _gnames(g):
-    """群組可能是名稱、DN（CN=SG-FinPulse-PM,OU=…）或物件代號：名稱與 CN 都拿來比（不分大小寫）。"""
+    """權杖裡的群組可能是名稱、DN（CN=SG-FinPulse-PM,OU=…）或物件代號（Entra 送 GUID）。
+    回傳 (完整值集合, 只有 CN 的集合)：對應表寫完整 DN 時只比完整值（最嚴）；寫名稱時也比 CN。"""
     s = str(g).strip()
-    out = {s.lower()}
+    full = {_norm_dn(s)}
     m = re.match(r"(?i)cn=([^,]+)", s)
-    if m:
-        out.add(m.group(1).strip().lower())
-    return out
+    return full, ({m.group(1).strip().lower()} if m else set())
 
 
 def role_for(cfg, groups):
     """回傳 (角色代號或 None, 對到的群組, 同時符合的其他角色)。"""
-    have = set()
+    full, cn = set(), set()
     for g in groups or []:
-        have |= _gnames(g)
+        f, c = _gnames(g)
+        full |= f
+        cn |= c
     hit, others = None, []
     for r in mapping(cfg):
-        if str(r["group"]).strip().lower() in have and r["role"] in cfg.get("roles", {}):
+        want = _norm_dn(str(r["group"]).strip())
+        if (want in full or ("=" not in want and want in cn)) and r["role"] in cfg.get("roles", {}):
             if hit is None:
                 hit = r
             elif r["role"] != hit["role"] and r["role"] not in others:
@@ -185,16 +199,30 @@ def _uid_of(claims, c):
     for k in (c["user_claim"], "preferred_username", "upn", "email"):
         v = str(claims.get(k) or "").strip().lower()
         if v and len(v) <= 128 and re.fullmatch(r"[a-z0-9._@\\\-]+", v):
-            return v.split("\\")[-1]
+            return v  # 整串保留（含網域）：不把 DOMAIN\ 或 @網域 去掉，免得 EVIL\u_admin 和平台帳號 u_admin 同名
     return "sso-" + hashlib.sha256(str(claims.get("sub")).encode()).hexdigest()[:12]
 
 
 def local_block(cfg, uid):
     """平台這邊的緊急停權：users 集合有同一個代號（或 email）而且停用 → 不讓進（AD 那邊還沒處理完時用）。"""
     for u in cfg.get("users", {}).values():
-        if uid in (u["id"].lower(), str(u.get("email", "")).lower(), str(u.get("login", "")).lower()) and not u.get("enabled", True):
+        if not u.get("enabled", True) and uid in {u["id"].lower(), str(u.get("email", "")).lower(), str(u.get("login", "")).lower()} - {""}:
             return True
     return False
+
+
+def blocked(store, uid):
+    """平台這邊的急件停權（系統管理員按「平台停用」，立即生效、留稽核）：AD 那邊還沒處理完時用。"""
+    r = store.q("SELECT blocked FROM sso_people WHERE uid=?", (uid,))
+    return bool(r and r[0]["blocked"])
+
+
+def set_blocked(store, uid, on):
+    if not store.q("SELECT 1 FROM sso_people WHERE uid=?", (uid,)):
+        raise Denied("這位同仁還沒有用單一登入進來過", "config")
+    store.x("UPDATE sso_people SET blocked=? WHERE uid=?", (1 if on else 0, uid))
+    if on:
+        revoke(store, uid)
 
 
 # ---------------------------------------------------------------- 連 IdP
@@ -301,6 +329,12 @@ def _redirect_uri(c, base):
     return c["redirect"] or (base.rstrip("/") + "/auth/oidc/callback")
 
 
+def safe_back(back):
+    """登入後要回去的頁面：只收本站路徑的安全字元（不收 \\、控制字元、非 ASCII、//），否則回首頁。
+    擋開放轉址（/\\evil.example）與標頭注入（換行塞 Set-Cookie）。"""
+    return back if isinstance(back, str) and len(back) < 200 and BACK_OK.fullmatch(back) else "/"
+
+
 def begin(store, base, back="/", prov=None, c=None):
     """第一步：產生 state、nonce、PKCE，存進資料庫，回傳 (導去 IdP 的網址, 要放進瀏覽器的 state)。"""
     c, prov = c or config(), prov or provider()
@@ -311,7 +345,9 @@ def begin(store, base, back="/", prov=None, c=None):
     state, nonce, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(24), secrets.token_urlsafe(48)
     now = int(time.time())
     store.x("DELETE FROM oidc_pending WHERE created < ?", (now - PENDING_TTL,))
-    back = back if isinstance(back, str) and back.startswith("/") and not back.startswith("//") and len(back) < 200 else "/"
+    if store.q("SELECT COUNT(*) n FROM oidc_pending")[0]["n"] >= MAX_PENDING:
+        store.x("DELETE FROM oidc_pending WHERE state IN (SELECT state FROM oidc_pending ORDER BY created LIMIT ?)", (MAX_PENDING // 10,))
+    back = safe_back(back)
     store.x("INSERT INTO oidc_pending(state,nonce,verifier,created,back) VALUES(?,?,?,?,?)",
             (hashlib.sha256(state.encode()).hexdigest(), nonce, verifier, now, back))
     q = {"response_type": "code", "client_id": c["client_id"], "redirect_uri": _redirect_uri(c, base), "scope": c["scopes"],
@@ -334,10 +370,10 @@ def verify_id_token(tok, keys, c, nonce, now=None):
     kid = str(head.get("kid") or "")
     key = keys.get(kid) or (next(iter(keys.values())) if not kid and len(keys) == 1 else None)
     if not key or not identity._rs256_ok(key, f"{parts[0]}.{parts[1]}".encode("ascii"), sig):
-        raise Denied("身分權杖簽章不對（可能被竄改）", "signature")
+        raise Denied("身分證明的簽章對不上（內容被改過，或不是行內身分系統簽的）", "signature")
     t = int(now if now is not None else time.time())
     if str(body.get("iss", "")).rstrip("/") != c["issuer"]:
-        raise Denied("身分權杖的簽發者不符", "claims")
+        raise Denied("身分證明的簽發者不是設定的行內身分系統", "claims")
     aud = body.get("aud")
     auds = aud if isinstance(aud, list) else [aud]
     if c["client_id"] not in auds or (len(auds) > 1 and body.get("azp") != c["client_id"]):
@@ -349,7 +385,7 @@ def verify_id_token(tok, keys, c, nonce, now=None):
     if nbf is not None and (not isinstance(nbf, int) or nbf - SKEW > t):
         raise Denied("身分權杖還沒生效", "claims")
     if not nonce or not hmac.compare_digest(str(body.get("nonce", "")), nonce):
-        raise Denied("身分權杖的 nonce 不符（可能是重送攻擊）", "nonce")
+        raise Denied("身分證明不是這次登入發的（拿舊的或別人的來重送）", "nonce")
     if not body.get("sub"):
         raise Denied("身分權杖沒有使用者代號", "claims")
     return body
@@ -375,36 +411,45 @@ def finish(store, cfg, base, state, state_cookie, code, ip="", prov=None, c=None
         if not r or cur.rowcount != 1 or int(time.time()) - r[0]["created"] > PENDING_TTL:
             raise Denied("登入逾時或已經用過，請重新登入", "state")
         p = r[0]
-        ok("state", "state 和這個瀏覽器一致、只用一次（擋登入 CSRF）")
+        ok("state", "確認這次登入是從同一個瀏覽器發起、通行碼只用一次（擋掉從別台電腦送回來的登入）")
         if not code or len(str(code)) > 2048:
             raise Denied("身分系統沒有回授權碼", "token")
         tok = prov.token({"grant_type": "authorization_code", "code": str(code), "redirect_uri": _redirect_uri(c, base), "code_verifier": p["verifier"]})
         idt = tok.get("id_token") if isinstance(tok, dict) else None
         if not idt:
             raise Denied("身分系統沒有給 ID 權杖", "token")
-        ok("token", "伺服器端用授權碼＋應用程式密鑰＋PKCE 換到 ID 權杖（授權碼被攔走也換不到）")
+        ok("token", "平台在後端用授權碼＋只有平台知道的密鑰換到身分證明（授權碼被攔走，別人也換不到）")
         try:
             hk = json.loads(_unb64(idt.split(".")[0])).get("kid", "")
         except (ValueError, TypeError, IndexError):
             hk = ""
         claims = verify_id_token(idt, prov.keys(str(hk or "")), c, p["nonce"], now=now)
-        ok("verify", "簽章（RS256、身分系統的公鑰）、簽發者、對象、時效、nonce 都核對過")
+        ok("verify", "確認身分證明是行內身分系統簽的、發給這個平台、還沒過期、不是拿舊的重送（RS256 驗章、對象、時效、nonce）")
         if "_claim_names" in claims and c["groups_claim"] in (claims.get("_claim_names") or {}):
             raise Denied("這位同仁的群組太多，身分系統沒有把群組放進權杖；請資訊處在 IdP 設定「只送指派給這個應用程式的群組」", "groups")
         groups = claims.get(c["groups_claim"]) or []
-        groups = [groups] if isinstance(groups, str) else [str(g) for g in groups if isinstance(g, (str, int))][:500]
+        if isinstance(groups, str):
+            groups = [groups]
+        elif not isinstance(groups, list):
+            raise Denied("身分系統送來的群組格式不對（應該是清單），請資訊處檢查 IdP 設定", "groups")
+        groups = [g for g in groups if isinstance(g, str) and 0 < len(g) <= 512][:500]
         uid = _uid_of(claims, c)
         name = str(claims.get("name") or claims.get("given_name") or uid)[:60]
         role, grp, others = role_for(cfg, groups)
         if not role:
             raise Denied(f"{name} 的 AD 群組沒有對應到平台的任何角色（預設不給權限）。請依行內流程申請加入對應群組", "groups")
-        if local_block(cfg, uid):
+        if local_block(cfg, uid) or blocked(store, uid):
             raise Denied(f"{name} 的帳號已在平台停用", "groups")
         ok("groups", f"AD 群組「{grp}」→ {cfg['roles'][role]['name']}" + (f"（也符合 {'、'.join(cfg['roles'][o]['name'] for o in others)}，依對應順序採用第一個）" if others else ""))
     except Denied as e:
         log.append({"step": e.step, "ok": False, "text": str(e)})
         raise
     token, t = secrets.token_urlsafe(32), int(time.time())
+    with store.lock:
+        if store.q("SELECT 1 FROM sso_people WHERE uid=?", (uid,)):
+            store.x("UPDATE sso_people SET name=?, role=?, grp=?, last_at=?, logins=logins+1 WHERE uid=?", (name, role, grp, t, uid))
+        else:
+            store.x("INSERT INTO sso_people(uid,name,role,grp,first_at,last_at,logins) VALUES(?,?,?,?,?,?,1)", (uid, name, role, grp, t, t))
     store.x("INSERT INTO sso_sessions(token,uid,name,sub,groups,created,seen,ip) VALUES(?,?,?,?,?,?,?,?)",
             (hashlib.sha256(token.encode()).hexdigest(), uid, name, str(claims["sub"])[:200], json.dumps(groups[:200], ensure_ascii=False), t, t, ip))
     return token, make_user(cfg, uid, name, role), p["back"], {"group": grp, "others": others}
@@ -420,7 +465,7 @@ def session(store, cfg, token, policy, touch=True):
         return None
     s = r[0]
     role = role_for(cfg, json.loads(s["groups"] or "[]"))[0]
-    if not role or local_block(cfg, s["uid"]) or now - s["seen"] > policy["idle_minutes"] * 60 or now - s["created"] > policy["session_hours"] * 3600:
+    if not role or local_block(cfg, s["uid"]) or blocked(store, s["uid"]) or now - s["seen"] > policy["idle_minutes"] * 60 or now - s["created"] > policy["session_hours"] * 3600:
         store.x("DELETE FROM sso_sessions WHERE token=?", (key,))
         return None
     if touch and now - s["seen"] >= 20:
@@ -468,8 +513,26 @@ def status(store=None):
     if c["issuer"] and not st["problems"]:
         p = provider()
         st["reachable"] = bool(p._disc)
-        st["error"] = p.error
+        st["error"] = "連不上或回應不對，詳見伺服器紀錄" if p.error else ""  # 不外露例外類別
     return st
+
+
+def people(store, cfg, limit=500):
+    """曾經以單一登入進來的人（定期權限覆核用）：最近一次登入時的群組與角色、現在的群組對應下還有沒有權限。"""
+    out = []
+    for r in store.q("SELECT * FROM sso_people ORDER BY last_at DESC LIMIT ?", (limit,)):
+        out.append({"id": r["uid"], "name": r["name"], "role_name": cfg["roles"].get(r["role"], {}).get("name", r["role"]), "group": r["grp"],
+                    "still": bool(role_for(cfg, [r["grp"]])[0]), "logins": r["logins"], "blocked": bool(r["blocked"]) or local_block(cfg, r["uid"]),
+                    "last": time.strftime("%Y-%m-%d %H:%M", time.localtime(r["last_at"]))})
+    return out
+
+
+def name_of(store, uid):
+    try:
+        r = store.q("SELECT name FROM sso_people WHERE uid=?", (uid,))
+    except Exception:  # noqa: BLE001  舊資料庫還沒有這張表
+        return ""
+    return r[0]["name"] if r else ""
 
 
 # ---------------------------------------------------------------- 模擬 IdP（演練與測試用，不是正式元件）
@@ -590,12 +653,24 @@ class MockIdP:
         if tamper == "issuer":
             claims["iss"] = "https://evil.example/adfs"
         tok = rs256_sign(self.key, claims)
+        if tamper == "forged":  # 攻擊者自己產生一把金鑰、把群組寫成系統管理員、標頭冒用身分系統的 kid：公鑰對不上
+            fake = _forger()
+            return {"token_type": "Bearer", "id_token": rs256_sign(dict(fake, kid=self.key["kid"]), dict(claims, groups=["SG-FinPulse-Admin"])), "expires_in": 300}
         if tamper == "groups":  # 簽完才把群組改成系統管理員：簽章就對不上了
             h, b, s = tok.split(".")
             c2 = json.loads(_unb64(b))
             c2["groups"] = ["SG-FinPulse-Admin"]
             tok = h + "." + _b64(json.dumps(c2, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + "." + s
         return {"token_type": "Bearer", "id_token": tok, "access_token": secrets.token_urlsafe(16), "expires_in": 300}
+
+
+_FORGER = {}
+
+
+def _forger():
+    if "k" not in _FORGER:
+        _FORGER["k"] = rsa_keygen()
+    return _FORGER["k"]
 
 
 class _DrillProvider:
@@ -618,8 +693,9 @@ class _DrillProvider:
 
 _DRILL = {"idp": None}
 _DRILL_LOCK = threading.Lock()
-TAMPERS = {"": "正常登入", "groups": "權杖被改成系統管理員群組", "nonce": "重送別人的權杖（nonce 不符）", "issuer": "假冒的身分系統簽發",
-           "stolen": "授權碼被攔走（攻擊者沒有 PKCE 驗證碼）", "state": "從別的瀏覽器送回授權碼（登入 CSRF）"}
+TAMPERS = {"": "正常登入", "groups": "身分證明被改成系統管理員群組", "nonce": "拿舊的身分證明來重送", "issuer": "假冒的身分系統簽發",
+           "stolen": "授權碼被攔走（攻擊者沒有平台的一次性驗證碼）", "state": "從別台電腦送回授權碼（誘騙登入）",
+           "forged": "攻擊者自己簽一張、冒用身分系統的金鑰代號"}
 
 
 def drill(store, cfg, who, tamper=""):
@@ -637,10 +713,10 @@ def drill(store, cfg, who, tamper=""):
     out = {"who": who, "name": MOCK_PEOPLE[who]["name"], "groups": MOCK_PEOPLE[who]["groups"], "tamper": TAMPERS[tamper], "steps": steps, "keygen_ms": gen_ms}
     try:
         url, state = begin(store, "https://finpulse.bank.local", "/", prov=prov, c=c)
-        steps.append({"step": "begin", "ok": True, "text": "導去行內身分系統：帶 state（綁這個瀏覽器）、nonce（綁這次登入）、PKCE 挑戰碼"})
+        steps.append({"step": "begin", "ok": True, "text": "帶同仁到行內身分系統登入，附上三個一次性通行碼（state、nonce、PKCE）"})
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
         back = idp.authorize(q, who)
-        steps.append({"step": "authorize", "ok": True, "text": "同仁在身分系統登入（多因子在這裡做），身分系統回授權碼"})
+        steps.append({"step": "authorize", "ok": True, "text": "同仁在行內身分系統登入（多因子驗證在那裡做），拿到一次性的授權碼"})
         bq = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(back).query))
         cookie = "someone-else" if tamper == "state" else state
         token, user, _, extra = finish(store, cfg, "https://finpulse.bank.local", bq.get("state"), cookie, bq.get("code"), prov=prov, c=c, steps=steps)

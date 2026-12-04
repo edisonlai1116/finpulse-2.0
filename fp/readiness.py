@@ -95,7 +95,8 @@ def checks(store, cfg, boot=None, env=None):
         oc = _oidc.config()
         if env is not os.environ:
             oc = dict(oc, issuer=(env.get("FP_OIDC_ISSUER") or "").strip().rstrip("/"), client_id=(env.get("FP_OIDC_CLIENT_ID") or "").strip(),
-                      secret=env.get("FP_OIDC_CLIENT_SECRET") or "", redirect=(env.get("FP_OIDC_REDIRECT") or "").strip())
+                      secret=env.get("FP_OIDC_CLIENT_SECRET") or "", redirect=(env.get("FP_OIDC_REDIRECT") or "").strip(),
+                      ca=(env.get("FP_OIDC_CA_FILE") or "").strip())
         bad = _oidc.problems(oc) + (["應用程式密鑰太短或是佔位字"] if oc["secret"] and (placeholder(oc["secret"]) or len(oc["secret"]) < 16) else [])
         add(_item("身分與登入", "oidc_config", "行內單一登入（OIDC）設定齊全", MUST, not bad, "；".join(bad) if bad else f"身分系統已設定、回呼網址 {'已固定' if oc['redirect'] else '由網址推算'}",
                   "issuer、應用程式代號與密鑰、https 回呼網址都設好", "設 FP_OIDC_ISSUER、FP_OIDC_CLIENT_ID、FP_OIDC_CLIENT_SECRET、FP_OIDC_REDIRECT"))

@@ -34,7 +34,8 @@
       body: JSON.stringify(body || {}), credentials: 'omit', cache: 'no-store'})
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { j._status = r.status; return j; }); })
       .then(function (j) {
-        if (j._status === 401) { ended(j.error && j.error.message); throw new Error('ended'); }
+        var code = j.error && j.error.code;  // 交易驗證不夠或無效也是 401（RFC 9470），但對話沒有結束
+        if (j._status === 401 && code !== 'insufficient_user_authentication' && code !== 'step_up_invalid') { ended(j.error && j.error.message); throw new Error('ended'); }
         if (j._status >= 400) throw new Error((j.error && j.error.message) || '暫時無法處理，請稍後再試');
         return j;
       });
@@ -107,6 +108,18 @@
     bridge({type: 'handoff', conversation_ref: r.conversation_ref, handoff_code: r.handoff_code || ''});
     sys('已通知客服專員；App 會帶您到專員對話，剛剛的內容專員都看得到。');
   }
+  // 交易驗證（step-up）：恢復卡片這類會打開風險的動作，客戶按同意後還要在 App 再驗一次（裝置綁定＋指紋或臉部）。
+  // 嵌入頁送 step_up_required 給 App（帶 txn_digest＝這一筆的指紋）；App 驗完由 App 登入系統簽 step_up_token，
+  // 呼叫 window.FinPulseEmbed.stepUp(token) 交回來（客戶取消就傳 null）。手機框預覽沒有真的 App：用示範金鑰模擬。
+  var pendingStepUp = null;
+  window.FinPulseEmbed = Object.assign(window.FinPulseEmbed || {}, {stepUp: function (tok) { var p = pendingStepUp; pendingStepUp = null; if (p) (tok ? p.ok(String(tok)) : p.no(new Error('客戶取消了交易驗證，沒有辦理'))); }});
+  function native() { return !!((window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.finpulse) || window.FinPulseAndroid || window.ReactNativeWebView); }
+  function stepUp(a, v) {
+    bridge({type: 'step_up_required', action: a.id, code: a.code || '', level: v.level, acr_values: v.acr_values, txn_digest: v.txn_digest});
+    if (native()) return new Promise(function (ok, no) { pendingStepUp = {ok: ok, no: no}; });
+    var s = sys('（預覽：模擬客戶在手機上用指紋確認這一筆）');
+    return call('stepup-demo', {txn_digest: v.txn_digest}).then(function (d) { s.textContent = '✓ 已在手機上完成指紋確認（預覽模擬）'; return d.step_up_token; });
+  }
   function action(a, r, btn) {
     if (!a || !TOKEN) return;
     if (a.type === 'handoff') { btn.disabled = true; handoff(r); return; }
@@ -117,7 +130,10 @@
       var bs = c.querySelectorAll('button');
       bs[0].addEventListener('click', function () {
         bs[0].disabled = bs[1].disabled = true;
-        call('act', {action: a.id, conversation_ref: r.conversation_ref, confirm: true, consent_token: q.consent_token}).then(function (d) {
+        var v = q.verification || {};
+        (v.required ? stepUp(a, v) : Promise.resolve(null)).then(function (su) {
+          return call('act', {action: a.id, conversation_ref: r.conversation_ref, confirm: true, consent_token: q.consent_token, step_up_token: su || undefined});
+        }).then(function (d) {
           add('mb a', '<p>' + md(d.message) + '</p>' + (d.undo ? '<p class="nt">' + md(d.undo) + '</p>' : ''));
           bridge({type: 'action_done', action: a.id, code: a.code || ''});
         }).catch(function (e) { if (e.message !== 'ended') sys(e.message, true); });

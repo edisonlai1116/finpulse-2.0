@@ -155,6 +155,11 @@ def sign(cid, ttl=600, secret=None, now=None):
 
 
 def verify(token, secret=None, now=None, jwks=None, iss=None):
+    """驗證並回傳客戶代號（說明見 claims）。"""
+    return str(claims(token, secret=secret, now=now, jwks=jwks, iss=iss)["sub"])
+
+
+def claims(token, secret=None, now=None, jwks=None, iss=None):
     """驗證並回傳客戶代號。不合格丟 TokenError（訊息不透露哪一段錯，只分「格式」「過期」「無效」）。
     RS256 用公鑰（jwks 參數或環境變數 FP_CUSTOMER_TOKEN_JWKS）；HS256 用共用金鑰（secret 參數或 FP_CUSTOMER_TOKEN_SECRET，沒有就是示範金鑰）。
     設了公鑰之後，HS256 只有在也設了共用金鑰（過渡期）時才收。演算法以設定為準，不信任權杖自己宣稱的。"""
@@ -198,4 +203,4 @@ def verify(token, secret=None, now=None, jwks=None, iss=None):
         raise TokenError("客戶身分權杖已過期，請 App 重新取得")
     if exp - iat > MAX_TTL or iat - SKEW > t:
         raise TokenError("客戶身分權杖無效（有效期太長或簽發時間在未來）")
-    return str(body["sub"])
+    return body

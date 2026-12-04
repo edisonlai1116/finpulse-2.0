@@ -203,38 +203,42 @@ const chanOk = c => { const u = S.boot && S.boot.user; return !(u && u.channels 
 const setPath = () => { const want = S.view === 'back' ? '/admin' : '/'; if (location.pathname !== want) history.replaceState(null, '', want + location.hash); };
 const demoMode = () => !S.boot || !S.boot.auth || S.boot.auth.mode === 'demo';
 /* ---- 登入畫面（帳號密碼模式才會出現）---- */
+const VERIFY_TXT = '這個動作會讓卡片重新可以刷，按同意之後還要在手機上用指紋或臉部辨識確認「這一筆」（驗證綁定這次的確認內容，換了內容就不算數）。';
 function ssoTab(acc) {
   const o = acc.oidc, st = o.status, roles = D.roles, rn = id => esc((roles.find(r => r.id === id) || {}).name || id);
   if (!S.tab.ssoRows) S.tab.ssoRows = o.mapping.map(r => ({group: r.group, role: r.role}));
-  const rows = o.can_edit ? S.tab.ssoRows : o.mapping, dr = S.tab.ssoDrill, on = acc.mode === 'oidc';
-  const steps = ['同仁按「用行內帳號登入」，平台導到行內身分系統（AD FS／Entra ID），帶一次性的 state、nonce 與 PKCE 挑戰碼',
-    '同仁在身分系統登入（與電腦登入同一組帳號，多因子在那裡做），身分系統回一次性的授權碼',
-    '平台在伺服器端用授權碼＋應用程式密鑰＋PKCE 驗證碼換 ID 權杖（授權碼被攔走也換不到）',
-    '平台用身分系統的公鑰驗章（只收 RS256），核對簽發者、發給誰、時效與 nonce（擋重送）',
-    '權杖裡的 AD 群組依下表對應到平台角色；每個請求都重新對一次——從群組拿掉、或改了對應，下一個動作就生效'];
+  const rows = o.can_edit ? S.tab.ssoRows : o.mapping, dr = S.tab.ssoDrill, on = acc.mode === 'oidc', adm = !!me().admin;
+  const who = S.tab.ssoWho || (o.mock[0] || {}).id, tam = S.tab.ssoTamper || '', live = new Set(o.online.map(u => u.id));
+  const steps = ['同仁按「用行內帳號登入」，平台把他帶到行內身分系統的登入頁，附上三個一次性通行碼<span class="mut sm">（state、nonce、PKCE）</span>',
+    '同仁在行內身分系統登入（和電腦開機同一組帳號，多因子驗證在那裡做），拿到一張只能用一次、很快過期的授權碼',
+    '平台在後端用授權碼＋只有平台知道的密鑰，換到一張「身分證明」——授權碼就算被攔走，別人也換不到<span class="mut sm">（ID 權杖）</span>',
+    '平台確認身分證明真的是行內身分系統簽的、是發給這個平台的、還沒過期、也不是拿舊的來重送<span class="mut sm">（RS256 驗章、對象、時效、nonce）</span>',
+    '身分證明裡寫著他屬於哪些 AD 群組，平台依下表決定他的角色；沒有對到任何一條的一律不給權限'];
   const sel = (i, v) => `<select id="sso_r${i}" data-fp="${ONK}">${roles.map(r => `<option value="${esc(r.id)}"${r.id === v ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}</select>`;
   const cfgRows = [['目前登入方式', on ? '<span class="tag ok">行內單一登入（OIDC）</span>' : `${esc(acc.modes[acc.mode] || acc.mode)}<span class="mut sm">（部署時設 FP_AUTH=oidc 就會改用這一種）</span>`],
-    ['行內身分系統', st.issuer ? esc(st.issuer) + (on && st.reachable === false && st.error ? ` <span class="tag bad">連不上：${esc(st.error)}</span>` : '') : '<span class="mut">尚未設定（FP_OIDC_ISSUER）</span>'],
+    ['行內身分系統', st.issuer ? esc(st.issuer) + (on && st.reachable === false && st.error ? ` <span class="tag bad">${esc(st.error)}</span>` : '') : '<span class="mut">尚未設定（FP_OIDC_ISSUER）</span>'],
     ['應用程式代號／密鑰', `${st.client_id ? esc(st.client_id) : '<span class="mut">未設定</span>'}／${st.secret_set ? '<span class="tag ok">已設定</span> <span class="mut sm">只在環境變數，不進設定庫與稽核</span>' : '<span class="mut">未設定</span>'}`],
     ['回呼網址', esc(st.redirect)], ['群組／員工代號欄位', `${esc(st.groups_claim)}／${esc(st.user_claim)}`],
     ...(on && st.problems.length ? [['還缺', '<span class="tag bad">' + st.problems.map(esc).join('</span><br><span class="tag bad">') + '</span>']] : []),
-    ['被拒', `${o.rejects} 次<span class="mut sm">（每次都寫稽核「單一登入被拒」，含原因）</span>`]];
+    ['被拒', `${o.rejects} 筆稽核「單一登入被拒」<span class="mut sm">（含原因與來源；同一來源同樣原因 10 分鐘內記一次）</span>`]];
   const res = !dr ? '' : `<div class="note ${dr.ok ? '' : 'b'}" id="ssores"><b>${esc(dr.result)}</b>　<span class="tag ${dr.expected ? 'ok' : 'bad'}">${dr.expected ? '符合預期' : '不符預期'}</span><span class="mut sm">　${esc(dr.name)}・演練「${esc(dr.tamper)}」・${dr.ms} 毫秒${dr.keygen_ms > 200 ? '（含第一次產生模擬金鑰）' : ''}</span></div>
     <table class="kgp" id="ssosteps">${dr.steps.map((x, i) => `<tr><td>${x.ok ? '<span class="tag ok">✓</span>' : '<span class="tag bad">✗ 擋下</span>'}</td><td>${i + 1}. ${esc(x.text)}</td></tr>`).join('')}</table>`;
-  return `<div class="card dt"><div class="h2">行員怎麼登入<small>平台不保存行員密碼、不另管一套帳號：行內身分系統驗證，AD 群組決定角色</small></div>
+  const ppl = o.people.length ? `<div class="card"><div class="dt"><div class="h2">用單一登入進來過的同仁<small>定期權限覆核用：最近一次登入時的群組與角色；「平台停用」立即生效（AD 那邊還沒處理完的急件）</small></div></div><table id="ssopeople"><tr><th>同仁</th><th>角色（最近一次）</th><th>對到的群組</th><th>最近登入</th><th>狀態</th>${adm ? '<th></th>' : ''}</tr>${o.people.map(u => `<tr><td><b>${esc(u.name)}</b><div class="mut sm">${esc(u.id)}</div></td><td>${esc(u.role_name)}</td><td class="sm">${esc(u.group)}${u.still ? '' : ' <span class="tag g">對應已移除</span>'}</td><td class="sm">${esc(u.last.slice(5))}・共 ${+u.logins || 0} 次</td><td>${u.blocked ? '<span class="tag bad">平台停用</span>' : live.has(u.id) ? '<span class="tag ok">線上</span>' : '<span class="mut">—</span>'}</td>${adm ? `<td style="white-space:nowrap">${live.has(u.id) ? `<button class="b l" data-uid="${esc(u.id)}" data-fp="${ONK}" data-onclick="A.ssoRevoke(this.dataset.uid)">強制登出</button>` : ''}<button class="b l" data-uid="${esc(u.id)}" data-blk="${u.blocked ? '' : '1'}" data-fp="${ONK}" data-onclick="A.ssoBlock(this.dataset.uid,this.dataset.blk)">${u.blocked ? '解除停用' : '平台停用'}</button></td>` : ''}</tr>`).join('')}</table></div>` : '';
+  return `<div class="card dt"><div class="h2">行員怎麼登入<small>平台不保存行員密碼、不另管一套帳號：行內身分系統確認是誰，AD 群組決定能做什麼</small></div>
     <table class="kgp">${steps.map((t, i) => `<tr><td>${i + 1}</td><td>${t}</td></tr>`).join('')}</table>
     <table class="kgp" style="margin-top:8px">${cfgRows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</table>
-    <div class="note">離職：資訊處在 AD 停用帳號，就換不到新權杖；已登入的人最晚閒置 ${esc(String(acc.policy.idle_minutes))} 分鐘、或 ${esc(String(acc.policy.session_hours))} 小時到期就失效，急件可在下方「強制登出」或在「帳號」停用同一個代號。調職：換 AD 群組，下一個動作就換成新角色。</div></div>
+    <div class="note">什麼時候生效：改了下面的對應表（核准後），已登入的人下一個動作就套用。AD 那邊換群組或停用帳號，在<b>下次登入</b>時生效——已登入的人最長閒置 ${esc(String(acc.policy.idle_minutes))} 分鐘、或登入滿 ${esc(String(acc.policy.session_hours))} 小時就要重新登入；急件請在下方按「平台停用」，立即生效並強制登出。</div></div>
   <div class="card dt"><div class="h2">AD 群組 → 平台角色<small>照順序比對，前面的優先；沒有對到任何一條的同仁一律不給權限。變更屬高風險，風控法遵核准後生效</small></div>
-    <table id="ssomap"><tr><th>順序</th><th>AD 群組名稱（或 CN）</th><th>平台角色</th>${o.can_edit ? '<th></th>' : ''}</tr>${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${o.can_edit ? `<input type="text" id="sso_g${i}" value="${esc(r.group)}" placeholder="例如 SG-FinPulse-PM">` : '<b>' + esc(r.group) + '</b>'}</td><td>${o.can_edit ? sel(i, r.role) : rn(r.role)}</td>${o.can_edit ? `<td style="white-space:nowrap">${i ? `<button class="b l" data-fp="${ONK}" data-onclick="A.ssoUp(${i})" title="往前移">↑</button>` : ''}<button class="b l" data-fp="${ONK}" data-onclick="A.ssoDel(${i})">刪除</button></td>` : ''}</tr>`).join('')}</table>
-    ${o.can_edit ? `<div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="A.ssoAdd()">＋ 加一條</button><button class="b" data-fp="${ONK}" data-onclick="A.ssoSave()">送出覆核</button><span class="mut sm">至少要有一個群組對到系統管理員</span></div>`
-      : `<div class="note b">${me().admin ? '示範模式下任何人都能切換身分，所以不能改群組對應；正式部署（FP_AUTH=oidc）後由系統管理員送出、風控法遵核准。' : '群組對應由系統管理員送出、風控法遵核准。'}群組名稱目前是範例，上線前換成行內 AD 實際的群組。這份設定是各環境自己的，不跟著環境搬遷（測試與正式的群組通常不同）。</div>`}</div>
-  <div class="card dt" id="ssodrill"><div class="h2">演練：用模擬的行內身分系統登入一次<small>在記憶體裡完整走一次 OIDC（真的簽章與驗章），不改目前的登入方式、不留登入狀態；結果寫進稽核</small></div>
-    ${o.can_drill ? `<div class="syn"><select id="sso_who" data-fp="${ONK}" style="max-width:100%">${o.people.map(p => `<option value="${esc(p.id)}">${esc(p.name)}・${esc(p.dept)}（${esc(p.groups.map(g => g.replace(/^CN=([^,]+).*/i, '$1')).join('、'))}）</option>`).join('')}</select>
-      <select id="sso_tamper" data-fp="${ONK}" style="max-width:100%">${Object.entries(o.tampers).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('')}</select>
-      <button class="b" id="ssoGo" data-fp="${ONK}" data-onclick="A.ssoDrill()">開始演練</button></div>` : `<div class="note b">${o.can_drill === false && (me().role === 'admin' || me().role === 'risk') ? '正式環境不提供模擬身分系統。' : '演練由系統管理員或風控法遵執行（示範模式可在右上角切換）。'}</div>`}
+    <table id="ssomap"><tr><th>順序</th><th>AD 群組</th><th>平台角色</th>${o.can_edit ? '<th></th>' : ''}</tr>${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${o.can_edit ? `<input type="text" id="sso_g${i}" value="${esc(r.group)}" placeholder="例如 SG-FinPulse-PM">` : '<b>' + esc(r.group) + '</b>'}</td><td>${o.can_edit ? sel(i, r.role) : rn(r.role)}</td>${o.can_edit ? `<td style="white-space:nowrap">${i ? `<button class="b l" data-fp="${ONK}" data-onclick="A.ssoUp(${i})" title="往前移">↑</button>` : ''}<button class="b l" data-fp="${ONK}" data-onclick="A.ssoDel(${i})">刪除</button></td>` : ''}</tr>`).join('')}</table>
+    <div class="mut sm" style="margin-top:6px">只寫群組名稱時，比對群組名稱（DN 的 CN）；要限定在某個 OU，請寫完整 DN（CN=…,OU=…,DC=…），只比完全相同的。Entra ID 送的是群組代號（GUID），請直接填代號。</div>
+    ${o.can_edit ? `<div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="A.ssoAdd()">＋ 加一條</button><button class="b" data-fp="${ONK}" data-onclick="A.ssoSave()">送出覆核</button><span class="mut sm">至少要有一個群組對到系統管理員；不能整份刪除</span></div>`
+      : `<div class="note b">${adm ? '示範模式下任何人都能切換身分，所以不能改群組對應；正式部署（FP_AUTH=oidc）後由系統管理員送出、風控法遵核准。' : '群組對應由系統管理員送出、風控法遵核准。'}群組名稱目前是範例，上線前換成行內 AD 實際的群組。這份設定是各環境自己的，不跟著環境搬遷（測試與正式的群組通常不同）。</div>`}</div>
+  <div class="card dt" id="ssodrill"><div class="h2">演練：用模擬的行內身分系統登入一次<small>在記憶體裡完整走一次（真的簽章與驗章），不改目前的登入方式、不留登入狀態；結果寫進稽核</small></div>
+    ${o.can_drill ? `<div class="syn"><select id="sso_who" data-fp="${ONK}" style="max-width:100%">${o.mock.map(p => `<option value="${esc(p.id)}"${p.id === who ? ' selected' : ''}>${esc(p.name)}・${esc(p.dept)}（${esc(p.groups.map(g => g.replace(/^CN=([^,]+).*/i, '$1')).join('、'))}）</option>`).join('')}</select>
+      <select id="sso_tamper" data-fp="${ONK}" style="max-width:100%">${Object.entries(o.tampers).map(([k, v]) => `<option value="${esc(k)}"${k === tam ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>
+      <button class="b" id="ssoGo" data-fp="${ONK}" data-onclick="A.ssoDrill()">開始演練</button></div>` : `<div class="note b">${me().role === 'admin' || me().role === 'risk' ? '正式環境不提供模擬身分系統。' : '演練由系統管理員或風控法遵執行（示範模式可在右上角切換）。'}</div>`}
     ${res}<div class="mut sm" style="margin-top:6px">模擬員工與群組都是虛構的。IT 要在自己電腦走真的導頁，用 <code>tools/mock_idp.py</code> 起一個模擬身分系統，再以 FP_AUTH=oidc 啟動平台（README 有步驟）。</div></div>
-  ${o.online.length ? `<div class="card"><div class="dt"><div class="h2">目前線上（單一登入）</div></div><table><tr><th>同仁</th><th>角色</th><th>對到的群組</th><th>最近動作</th>${me().admin ? '<th></th>' : ''}</tr>${o.online.map(u => `<tr><td><b>${esc(u.name)}</b><div class="mut sm">${esc(u.id)}</div></td><td>${esc(u.role_name)}</td><td class="sm">${esc(u.group)}</td><td class="sm">${esc(u.seen.slice(5))}</td>${me().admin ? `<td><button class="b l" data-uid="${esc(u.id)}" data-fp="${ONK}" data-onclick="A.ssoRevoke(this.dataset.uid)">強制登出</button></td>` : ''}</tr>`).join('')}</table></div>` : ''}`;
+  ${ppl}`;
 }
 function authWall(kind, msg) {
   const w = $('authwall'); S.walled = kind; $('drawer').classList.remove('on');
@@ -246,7 +250,7 @@ function authWall(kind, msg) {
     <label>新密碼</label><input type="password" id="aw_n" autocomplete="new-password"><label>再輸入一次新密碼</label><input type="password" id="aw_n2" autocomplete="new-password">
     <button class="b g" data-fp="${ONK}" data-onclick="A.pwChange()">變更密碼</button>${S.pwOptional ? '<button class="b l" type="button" data-fp="' + ONK + '" data-onclick="A.wallOff()">取消</button>' : '<button class="b l" type="button" data-fp="' + ONK + '" data-onclick="A.logout()">登出</button>'}
     <small>${esc(S.pwHint || '至少 12 個字元，包含大寫、小寫、數字、符號其中三種；不可包含自己的帳號或姓名，也不可重複最近用過的密碼。')}</small>`);
-  else if (kind === 'oidc') w.innerHTML = box(`<p>這個環境使用行內單一登入</p><a class="b g" id="aw_sso" href="/auth/oidc/login">用行內帳號登入</a>
+  else if (kind === 'oidc') w.innerHTML = box(`<p>這個環境使用行內單一登入</p><button class="b g" type="button" id="aw_sso" data-fp="${ONK}" data-onclick="A.ssoGo()">用行內帳號登入</button>
     <small>會導到行內身分系統（與電腦登入同一組帳號，多因子在那裡驗證）。登入後的權限由 AD 群組決定，沒有對應群組的同仁無法進入。</small>`);
   else w.innerHTML = box(`<p>這個環境使用行內單一登入</p><small>${esc(msg || '')}</small>`);
   w.classList.add('on'); const f = w.querySelector('input'); if (f) f.focus();
@@ -326,6 +330,7 @@ function callCap() {
 }
 function callAct() {  // 最新一則的按鈕或確認卡；沒有的話給幾句「可以這樣說」
   const mi = S.msgs.length - 1, m = S.msgs[mi] || {};
+  if (m.c && m.c.state === 'verify') return `<div class="vc-ok"><p>${esc(VERIFY_TXT)}</p><div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actVerify(${mi})">用指紋確認（示範模擬）</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">取消</button></div></div>`;
   if (m.c && m.c.state === 'ask') return `<div class="vc-ok"><p>${esc(m.c.confirm)}</p><div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">先不要</button></div><small>按「同意」才會送出；同意的內容與時間會留下紀錄。</small></div>`;
   if (m.c && m.c.state === 'done') return `<div class="vc-ok done"><p>✓ ${esc(m.c.done)}</p></div>`;
   if (m.a && !S.busy && m.a.reply.actions.length) return `<div class="ac">${m.a.reply.actions.map(a => `<button class="cta" data-a="${esc(a)}" data-fp="${ONK}" data-onclick="A.cta(${m.a.conv_id},this.dataset.a)">${esc(a)}</button>`).join('')}</div>`;
@@ -527,7 +532,8 @@ function renderFront() {
     if (m.u) return `<div class="m u">${m.v ? '<span class="vin" title="用說的">🎤</span>' : ''}${esc(m.u)}</div>`;
     if (m.g) return `<div class="m a"><span class="lb vlb">🔊 語音助理</span><p>${esc(m.g)}</p></div>`;
     if (m.n) return `<div class="m a pr"><span class="lb">App 主動提醒</span><p>${esc(m.n.text)}</p></div>`;
-    if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'ask' ? `<div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出（${Math.round((m.c.ttl_s || 300) / 60)} 分鐘內有效、只能用一次）；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
+    if (m.c && m.c.state === 'verify') return `<div class="m a cs ask" id="stepup${mi}"><span class="lb">再驗一次身分</span><p>${esc(m.c.confirm)}</p><div class="note b" style="margin:6px 0">🔒 ${esc(VERIFY_TXT)}</div><div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actVerify(${mi})">用指紋確認（示範模擬）</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">取消</button></div><div class="mut sm">正式在永豐 App 裡由手機的指紋或臉部辨識完成，平台拿不到指紋，只核對行內身分系統簽的結果。</div></div>`;
+    if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'done' && m.c.verified ? '<div class="mut sm">🔒 已完成手機交易驗證</div>' : ''}${m.c.state === 'ask' ? `<div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出（${Math.round((m.c.ttl_s || 300) / 60)} 分鐘內有效、只能用一次）；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
     const r = m.a, rp = r.reply;
     if (r.pending) return `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}<div class="src" id="pending_note"><span class="madeby">依核准規則產生</span><span class="mut sm">先給您這個答案，AI 正在整理更完整的說法…</span></div></div>`;
     const ho = rp.agent_handoff, hoC = ho ? Object.entries(ho.carried || {}).map(([, v]) => esc(v)).join('、') : '';
@@ -1080,14 +1086,17 @@ const DEMOS = [
   {t: '盜刷：先保護客戶，再轉真人', d: '王先生說「這筆不是我刷的」→ 高風險，AI 不自己判定；先問要不要暫停這張卡 → 王先生打字回「好」，助理帶出確認內容（按同意才執行）→ 轉真人。再看回覆審核。', done: '高風險問題 AI 不自己判定：先幫客戶止血（暫停卡片要本人同意，同意內容與時間留紀錄、之後可恢復），再轉真人，這則對話也進入回覆審核清單。這段對話也不再推銷，App 上方的「為您推薦」收起來了。',
     run: async () => { say('切換到客戶：王先生'); await toFront('C003'); const lastA = () => [...S.msgs].reverse().find(m => m.a), agree = async (act) => {
         const l = lastA(); if (!l || !l.a.reply.actions.includes(act)) return false; await A.actAsk(l.a.conv_id, act); await wait(1500);
-        const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { say('王先生按「同意，幫我辦」才會執行'); await A.actDo(i, true); await wait(1200); } return true; };
+        const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { say('王先生按「同意，幫我辦」才會執行'); await A.actDo(i, true); await wait(1200);
+          if (S.msgs[i].c.state === 'verify') { say('恢復卡片會讓卡重新可以刷：按同意之後，還要在手機上用指紋確認這一筆'); await wait(1600); await A.actVerify(i); await wait(1200); } } return true; };
       if ((S.prof.cards || []).some(k => k.frozen)) { say('王先生的卡在上次示範暫停了，先請他恢復（一樣要按同意）'); await askQ('卡片找到了，恢復這張卡', 900); await agree('恢復這張卡'); }
       await askQ('這筆不是我刷的', 1800);
       say('王先生直接打字回「好，先幫我暫停」：助理帶出確認內容，一樣要按「同意」才執行'); await askQ('好，先幫我暫停', 1500);
       const ci = S.msgs.length - 1, typed = S.msgs[ci] && S.msgs[ci].c && S.msgs[ci].c.state === 'ask';
       if (typed) { say('王先生按「同意，幫我辦」才會執行'); await A.actDo(ci, true); await wait(1200); }
       if (typed || await agree('先暫停這張卡')) say('卡片已暫停（左邊持卡顯示「已暫停交易」），接著按「轉接專員」由真人處理這筆交易');
-      return {btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }},
+      return {btn: '幾天後找到卡：恢復要再驗一次身分', fn: async () => { await askQ('卡片找到了，恢復這張卡', 900); await agree('恢復這張卡'); const d = [...S.msgs].reverse().find(m => m.c);
+        return {say: `${d && d.c.state === 'done' ? '已恢復。' : ''}暫停是止血，按同意就辦，不多擋一道；恢復會讓卡重新可以刷，所以按同意之後還要在手機上用指紋確認「這一筆」——驗證綁定這次的確認內容，被換掉內容或拿別筆的驗證都辦不了。哪個動作要再驗一次是設定，不用改程式；App 端怎麼接寫在對外 API 的規格裡。`,
+          btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }}; }},
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
       return {btn: '看知識圖譜', fn: async () => { S.tab.gcust = 'C002'; S.tab.gsel = 'card:A'; await toPage('graph', 'u_pm'); }}; }},
@@ -1180,12 +1189,12 @@ const DEMOS = [
       const fixN = rd.items.filter(i => !i.ok && !i.demo_ok).length;
       return {say: `設錯就不開機：正式環境啟動時自動檢查 ${rd.must_total + rd.should_total} 項，必要的有一項沒過就拒絕啟動。這台示範機有 ${fixN} 項是部署時要補的（例如稽核紀錄簽章金鑰），其他是示範本來就這樣（示範模式、模擬資料）。系統合格之後，還有人工確認 ${a.manual.length} 項要資訊處、資安、法遵勾選。卡片右邊「下載交接包」：IT 要的文件與部署範本一次帶走。下一張「接行內監控」：營運數字給行內監控平台抓，行內系統斷路、錯誤變多、答得出來率掉下來會通知值班（告警規則也在交接包）。`,
         btn: '行員怎麼登入：接行內 AD（單一登入）', fn: async () => {
-          say('系統管理員 → 帳號與權限 →「單一登入與 AD 群組」→ 用模擬的行內身分系統走一次真的 OIDC 登入'); S.tab.acc = 'sso'; S.tab.ssoDrill = null; await toPage('roles', 'u_admin');
-          const go = async (who, tamper) => { const w = $('sso_who'), t = $('sso_tamper'); if (w) w.value = who; if (t) t.value = tamper; await A.ssoDrill(); const c = $('ssodrill'); if (c) c.scrollIntoView({block: 'start'}); return S.tab.ssoDrill || {steps: []}; };
+          say('系統管理員 → 帳號與權限 →「單一登入與 AD 群組」→ 用模擬的行內身分系統走一次真的登入'); S.tab.acc = 'sso'; S.tab.ssoDrill = null; S.tab.ssoWho = S.tab.ssoTamper = null; await toPage('roles', 'u_admin');
+          const go = async (who, tamper) => { const w = $('sso_who'), t = $('sso_tamper'); if (w) w.value = who; if (t) t.value = tamper; await A.ssoDrill(); const c = $('ssores'); if (c) c.scrollIntoView({block: 'start'}); return S.tab.ssoDrill || {steps: []}; };
           const d1 = await go('emp1001', '');
-          return {say: `${d1.ok ? '登入成功' : '沒有成功'}：信用卡部的${d1.name}在行內身分系統登入（多因子在那裡做），平台用授權碼＋PKCE 換權杖、用身分系統的公鑰驗章，再把她的 AD 群組對到「${d1.role_name || '—'}」。平台不存行員密碼、不另管帳號：離職在 AD 停用就進不來，調職換群組下一個動作就換角色；沒有對應群組的同仁一律不給權限。`,
+          return {say: `${d1.ok ? '登入成功' : '沒有成功'}：信用卡部的${d1.name}在行內身分系統登入（多因子在那裡做），平台在後端換到身分證明、確認是行內身分系統簽的，再把她的 AD 群組對到「${d1.role_name || '—'}」。平台不存行員密碼、不另管帳號：離職或調職在 AD 處理，下次登入就生效（急件可在平台立即停用）；沒有對應群組的同仁一律不給權限。`,
             btn: '再演練：有人把權杖改成系統管理員群組', fn: async () => { const d2 = await go('emp1001', 'groups');
-              return {say: `${d2.ok ? '竟然通過了（要修）' : '擋下了'}：${(d2.steps.find(x => !x.ok) || {}).text || d2.result}。下拉選單還有重送別人的權杖、假冒的身分系統、授權碼被攔走、從別的瀏覽器送回授權碼，全部會被擋，每次演練都寫進稽核。正式部署只要設 FP_AUTH=oidc 和行內身分系統的位址。`,
+              return {say: `${d2.ok ? '竟然通過了（要修）' : '擋下了'}：${(d2.steps.find(x => !x.ok) || {}).text || d2.result}。下拉選單還有拿舊的重送、假冒的身分系統、攻擊者自己簽一張、授權碼被攔走、從別台電腦送回授權碼，全部會被擋，每次演練都寫進稽核。正式部署：資訊處在行內身分系統登錄這個平台（拿到應用程式代號與密鑰、設回呼網址），平台設好這幾個環境變數，再把群組對應換成行內實際的 AD 群組（走變更單）。`,
                 btn: '看人工確認與交接包內容', fn: async () => { await toPage('arch', 'u_admin'); await wait(600); const m = $('mandet'), d = $('hodet'); if (m) m.open = true; if (d) d.open = true; if (m) m.scrollIntoView({block: 'start', behavior: 'smooth'});
           return {say: 'IT 一定會問：機器或磁碟壞了，資料救得回來嗎？要多久？會掉多少？', btn: '備份與還原演練', fn: async () => {
             const dc = $('dbcard'); if (dc) dc.scrollIntoView({block: 'start', behavior: 'smooth'}); await wait(900); await A.dbDrill(); const dd = S.tab.dbDrill || {verify: {steps: []}};
@@ -2110,7 +2119,10 @@ const A = {
   async ssoSave() { await guard(async () => { const rows = A.ssoRead().filter(r => r.group), cur = byId('settings', 'sso') || {id: 'sso', name: '單一登入的 AD 群組對應'};
     const ch = await api('PUT', '/api/cfg/settings/sso', {body: Object.assign({}, cur, {group_roles: rows.map(r => ({group: r.group, role: r.role}))})}); S.tab.ssoRows = null; toast(`已送出覆核（#${ch.id}），風控法遵核准後生效`, 'w'); await renderBack(); }); },
   async ssoDrill() { await guard(async () => { const b = $('ssoGo'); if (b) { b.disabled = true; b.textContent = '演練中…'; }
-    S.tab.ssoDrill = await api('POST', '/api/sso/drill', {who: $('sso_who').value, tamper: $('sso_tamper').value}); await renderBack(); const c = $('ssodrill'); if (c) c.scrollIntoView({block: 'nearest'}); }); },
+    S.tab.ssoWho = $('sso_who').value; S.tab.ssoTamper = $('sso_tamper').value;
+    S.tab.ssoDrill = await api('POST', '/api/sso/drill', {who: S.tab.ssoWho, tamper: S.tab.ssoTamper}); await renderBack(); const c = $('ssores'); if (c) c.scrollIntoView({block: 'start'}); }); },
+  async ssoBlock(uid, on) { await guard(async () => { if (on && !confirm('在平台停用這位同仁？立即生效並強制登出；AD 那邊的帳號不受影響。')) return; await api('POST', '/api/sso/block', {uid, block: !!on}); toast(on ? '已在平台停用並強制登出' : '已解除平台停用', 'w'); await renderBack(); }); },
+  ssoGo() { location.href = '/auth/oidc/login?back=' + encodeURIComponent(/^\/[A-Za-z0-9\/_\-.~]*$/.test(location.pathname) ? location.pathname : '/'); },
   async ssoRevoke(uid) { await guard(async () => { if (!confirm('強制登出這位同仁？他要重新經行內身分系統登入。')) return; await api('POST', '/api/sso/revoke', {uid}); toast('已強制登出', 'w'); await renderBack(); }); },
   async batchUsers() { await guard(async () => { const rows = $('batchrows').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const p = l.split(/[,，\t]/).map(x => x.trim()); return {id: p[0], name: p[1] || '', dept: p[2] || ''}; });
     if (!rows.length) throw new Error('請至少輸入一位'); const r = await api('POST', '/api/accounts/batch', {rows}); S.tab.batchOut = r.items; delete D.users; toast(`✓ 已建立 ${r.items.length} 個試用帳號`); await renderBack(); }); },
@@ -2241,10 +2253,14 @@ const A = {
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('✓ 已複製'), () => toast('無法自動複製，請手動選取', 'w')); },
   async actAsk(conv, a) { await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: a, channel: S.chan, conv_id: conv}); S.msgs.push({c: Object.assign(r, {conv, state: 'ask'})}); renderFront();
     if (S.call) await speakText(r.confirm + ' 確定的話，請按畫面上的「同意，幫我辦」。'); }); },  // 語音通話：確認卡也唸出來，但一定要按「同意」才辦
-  async actDo(mi, yes) { const m = S.msgs[mi]; if (!m || m.c.state !== 'ask') return;
+  async actDo(mi, yes) { const m = S.msgs[mi]; if (!m || (m.c.state !== 'ask' && !(m.c.state === 'verify' && !yes))) return;
+    if (yes && m.c.verification && m.c.verification.required && !m.c.su) { m.c.state = 'verify'; renderFront(); const el = $('stepup' + mi); if (el) el.scrollIntoView({block: 'nearest'});
+      if (S.call) await speakText('恢復卡片要在手機上再驗一次身分，請用指紋確認。'); return; }
     if (!yes) { m.c.state = 'no'; renderFront(); if (S.call && await speakText('好的，沒有幫您變更。') && voiceCaps().stt && !S.demoing) listen(); return; }
-    await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token}); m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; await loadFront(); renderFront();
+    await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token, step_up: m.c.su || undefined}); m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; m.c.verified = !!m.c.su; m.c.su = ''; await loadFront(); renderFront();
       if (S.call && await speakText(r.done) && voiceCaps().stt && !S.demoing) listen(); }); },
+  async actVerify(mi) { const m = S.msgs[mi]; if (!m || m.c.state !== 'verify') return;
+    await guard(async () => { const r = await api('POST', '/api/act/stepup-demo', {customer: S.cust, txn_digest: m.c.verification.txn_digest}); m.c.su = r.step_up; m.c.state = 'ask'; }); if (m.c.su) await A.actDo(mi, true); },
   async gbRun() { await guard(async () => { toast('比較中…', 'w'); const r = await api('POST', '/api/graph-bench/run', {}); toast('✓ ' + r.last.verdict.split('。')[0]); await renderBack(); $('gbcard') && $('gbcard').scrollIntoView({block: 'start'}); }); },
   async coreCheck() { await guard(async () => { toast('合約測試中…', 'w'); const r = await api('POST', '/api/connectors/check', {}); toast(r.last.ok ? `✓ 合約測試全部通過（${r.last.passed} 項）` : `合約測試 ${r.last.passed}／${r.last.total} 通過`, r.last.ok ? '' : 'w'); await renderBack(); $('corecard') && $('corecard').scrollIntoView({block: 'start'}); }); },
   async handoffDl() { await guard(async () => { await dl('/api/handoff', 'finpulse-handoff.zip'); toast('✓ 已下載交接包'); }); },

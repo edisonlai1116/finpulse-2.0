@@ -695,7 +695,7 @@ async def main():
         await pg.select_option("#sso_tamper", "groups")
         await pg.click("#ssoGo")
         await pg.wait_for_function("document.querySelector('#ssores') && document.querySelector('#ssores').innerText.includes('已拒絕')")
-        assert "簽章不對" in await pg.inner_text("#ssosteps")
+        assert "簽章對不上" in await pg.inner_text("#ssosteps")
         if SHOTS:
             await pg.screenshot(path=os.path.join(SHOTS, "sso.png"), full_page=True)
         await pg.evaluate("(async () => { S.tab.acc = 'acc'; S.tab.ssoDrill = null; await renderBack(); })()")

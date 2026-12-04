@@ -19,8 +19,9 @@ import threading
 import time
 
 DEFAULTS = {"chat": {"per_min": 30, "burst": 15}, "act": {"per_min": 20, "burst": 10}, "v1_customer": {"per_min": 20, "burst": 10},
-            "customer_view": {"per_min": 30, "burst": 20}, "embed_start": {"per_min": 20, "burst": 10}}
-NAMES = {"chat": "對話（每位使用者）", "act": "代客戶辦理（每位使用者）", "v1_customer": "對外 API 對話（每位客戶）", "customer_view": "查看客戶資料（每位使用者）", "embed_start": "App 嵌入頁開啟失敗（每個來源位址）"}
+            "customer_view": {"per_min": 30, "burst": 20}, "embed_start": {"per_min": 20, "burst": 10},
+            "sso_login": {"per_min": 20, "burst": 10}}
+NAMES = {"chat": "對話（每位使用者）", "act": "代客戶辦理（每位使用者）", "v1_customer": "對外 API 對話（每位客戶）", "customer_view": "查看客戶資料（每位使用者）", "embed_start": "App 嵌入頁開啟失敗（每個來源位址）", "sso_login": "行內單一登入導頁（每個來源位址）"}
 MAX_KEYS = 50000  # 記憶體上限：超過就丟掉最久沒用的
 _lock = threading.Lock()
 _buckets = {}  # (kind, key) -> [tokens, last_ts]

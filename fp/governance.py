@@ -62,6 +62,8 @@ def risk_of(cfg, coll, before, after):
         risk = "低"
     if coll == "settings" and doc.get("id") in ("governance", "security", "sso", "limits", "retention", "legal_hold"):  # 限流門檻放寬等於拿掉一道防護；保存期限縮短＝提早刪資料、保全名單拿掉人＝讓他的資料可以被清
         risk = "高"
+    if coll == "settings" and doc.get("id") == "actions" and _weaker_verify(before, after):  # 拿掉或降低交易驗證＝少一道防護
+        risk = "高"
     if coll == "rollouts" and after and after.get("status") == "已退回" and (before or {}).get("status") == "灰度中":
         risk = "低"  # 退回是「止血」：讓所有客戶回到核准過的原版，立即生效、不必等覆核（仍留稽核）
     if coll == "users":  # 只能用對話體驗的試用帳號，新增、停用不必覆核；一旦牽涉到其他角色（含把試用帳號升級）仍是高風險
@@ -69,6 +71,12 @@ def risk_of(cfg, coll, before, after):
         if fo(before) and fo(after):
             risk = "低"
     return risk
+
+
+def _weaker_verify(before, after):
+    rank = {"": 0, "otp": 1, "device": 2}
+    b, a = (before or {}).get("items") or {}, (after or {}).get("items") or {}
+    return any(rank.get(str(a.get(k, {}).get("verify") or ""), 0) < rank.get(str(v.get("verify") or ""), 0) for k, v in b.items() if isinstance(v, dict))
 
 
 # ---------------------------------------------------------------- 驗證
@@ -112,6 +120,10 @@ def validate(cfg, coll, body):
             bad = accounts.check_policy(body)
             if bad:
                 raise Invalid(bad)
+        elif coll == "settings" and body["id"] == "actions":
+            for k, v in (body.get("items") or {}).items():
+                if isinstance(v, dict) and str(v.get("verify") or "") not in ("", "device", "otp"):
+                    raise Invalid(f"代辦「{k}」的交易驗證只能是 device（裝置綁定＋生物辨識）、otp（動態密碼）或不要求")
         elif coll == "settings" and body["id"] == "sso":
             from . import oidc as _oidc
             bad = _oidc.check_mapping(cfg, body)
@@ -376,6 +388,8 @@ def _submit(store, user, coll, doc_id, body, op, note):
     if op == "delete":
         if before is None:
             raise Invalid("要刪除的文件不存在")
+        if coll == "settings" and doc_id == "sso":
+            raise Invalid("單一登入的群組對應不能刪除（刪了所有人都進不來）；要調整請直接修改對應")
         if coll == "users":
             if doc_id == user["id"]:
                 raise Invalid("不能刪除自己的帳號")
@@ -425,8 +439,9 @@ def get_change(store, cid):
 def _load(store, r):
     r["before"], r["after"] = json.loads(r["before"]), json.loads(r["after"])
     users = store.snapshot()["users"]
-    r["by_name"] = users.get(r["by"], {}).get("name", "分批上線自動防護" if r["by"] == "system" else r["by"])
-    r["decided_by_name"] = users.get(r["decided_by"] or "", {}).get("name", r["decided_by"] or "")
+    from . import oidc as _oidc  # 單一登入進來的人不在 users 集合：用最近登入時的姓名
+    r["by_name"] = users.get(r["by"], {}).get("name") or ("分批上線自動防護" if r["by"] == "system" else _oidc.name_of(store, r["by"]) or r["by"])
+    r["decided_by_name"] = users.get(r["decided_by"] or "", {}).get("name") or (_oidc.name_of(store, r["decided_by"]) if r["decided_by"] else "") or (r["decided_by"] or "")
     return r
 
 

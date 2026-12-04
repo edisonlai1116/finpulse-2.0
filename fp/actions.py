@@ -8,8 +8,9 @@
 代碼只存雜湊；確認文字是伺服器在發代碼時記下的，客戶同意的就是他看到的那段字。
 發代碼前還要確認：這個動作確實是 Agent 在這位客戶、這個通路的某一則回覆裡提出的（對話編號），而且那則回覆不太舊。
 
-PoC 的「寫入」是改模擬客戶資料（代表帳務系統）；正式環境換成呼叫行內 API，代碼再綁 App 登入身分，
-並加上交易驗證（OTP／裝置綁定）。
+PoC 的「寫入」是改模擬客戶資料（代表帳務系統）；正式環境換成呼叫行內 API，代碼再綁 App 登入身分。
+會打開風險的動作（恢復卡片…）另外要交易驗證（fp/stepup.py）：客戶在 App 用裝置綁定＋生物辨識（或動態密碼）
+確認「這一筆」，由 App 登入系統簽 step_up_token，平台核對內容一字不差才辦。
 """
 import hashlib
 import json
@@ -18,6 +19,7 @@ import time
 
 from . import expr
 from . import connectors
+from . import stepup
 from .store import now
 
 
@@ -106,7 +108,16 @@ def ask(store, cfg, user, cid, name, channel="cust", conv_id=None):
     token = secrets.token_urlsafe(24)
     store.x("INSERT INTO consent_asks(hash,at,exp,customer_id,action,channel,conv_id,by,shown,used_at) VALUES(?,?,?,?,?,?,?,?,?,NULL)",
             (_h(token), now(), time.time() + ttl, cid, name, channel, conv_id, user.get("id", ""), shown["confirm"]))
-    return dict(shown, token=token, ttl_s=ttl)
+    lv = level(cfg, name, channel)
+    ver = dict(stepup.describe(lv), txn_digest=stepup.digest(cid, name, shown["confirm"], _h(token))) if lv else {"required": False}
+    return dict(shown, token=token, ttl_s=ttl, verification=ver)
+
+
+def level(cfg, name, channel):
+    """這個動作在這個通路要不要交易驗證、要哪一級。行員通路由行員依作業程序核對身分，不另外要求。"""
+    a = catalog(cfg).get(name) or {}
+    lv = a.get("verify") or ""
+    return lv if lv in stepup.LEVELS and channel in (a.get("verify_channels") or ["cust"]) else ""
 
 
 def _check_token(store, user, cid, name, channel, conv_id, token):
@@ -132,11 +143,26 @@ def _consume(store, ask_id):
         return cur.rowcount == 1
 
 
-def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=None):
+class StepUpNeeded(ActionError):
+    def __init__(self, e):
+        super().__init__(str(e))
+        self.code, self.level = e.code, e.level
+
+
+def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=None, step_up=None):
     a = catalog(cfg).get(name)
     if not a:
         raise ActionError(f"沒有這個動作：{name}")
     asked = _check_token(store, user, cid, name, channel, conv_id, token)
+    lv, amr = level(cfg, name, channel), []
+    if lv:  # 交易驗證：綁定這次的確認文字與同意代碼（動態連結）；失敗不作廢同意代碼，客戶重新驗證就好
+        try:
+            amr = stepup.verify(store, step_up, cid, stepup.digest(cid, name, asked["shown"], asked["hash"]), lv)
+        except stepup.StepUpError as e:
+            if e.code == "step_up_invalid":
+                store.audit(user, "交易驗證失敗", f"{cid}：{name}", str(e))
+            raise StepUpNeeded(e)
+    asked["verified"] = (stepup.LEVELS[lv]["name"] + "（" + "、".join(amr) + "）") if lv else ""
     tool = cfg.get("tools", {}).get(a["tool"])
     if not tool or not tool.get("enabled", True):
         raise ActionError("這個動作的工具目前停用")
@@ -182,10 +208,11 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
         raise ActionError(BAD)
     store.put("mock_customers", cid, after, "代客戶辦理", note=f"{name}（客戶同意）")  # 模擬帳務系統的寫入
     done = a["done"].replace("{card}", _card(cfg, cid, a["tool"], card if a["tool"] in CARD_TOOLS else None))
-    store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (now(), cid, name, a["tool"], asked["shown"], channel, asked["conv_id"], user.get("id", ""), "完成", asked["at"], asked["id"]))
+    store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (now(), cid, name, a["tool"], asked["shown"], channel, asked["conv_id"], user.get("id", ""), "完成", asked["at"], asked["id"], asked["verified"]))
     store.audit(user, "代客戶辦理", f"{cid}：{name}",
-                f"客戶當下同意（{channel}，對話 #{asked['conv_id']}）；顯示確認 {asked['at']}、按同意 {now()}；確認文字：{asked['shown']}；結果：完成")
+                f"客戶當下同意（{channel}，對話 #{asked['conv_id']}）；顯示確認 {asked['at']}、按同意 {now()}；確認文字：{asked['shown']}"
+                + (f"；交易驗證：{asked['verified']}" if asked["verified"] else "") + "；結果：完成")
     return {"done": done, "undo": a.get("undo", ""), "agent": agents[0]["name"], "changed": {k: after[k] for k in after if before.get(k) != after.get(k)}}
 
 
@@ -231,10 +258,11 @@ def _perform_remote(store, cfg, user, cid, name, channel, a, asked, agents, bank
             err = str(e)[:60]
             break
     result = "完成" if not err else ("結果未確認：" if unsure else "部分完成：" if done_ids else "未完成：") + err
-    store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (now(), cid, name, tool, asked["shown"], channel, asked["conv_id"], user.get("id", ""), result, asked["at"], asked["id"]))
+    store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (now(), cid, name, tool, asked["shown"], channel, asked["conv_id"], user.get("id", ""), result, asked["at"], asked["id"], asked.get("verified", "")))
     store.audit(user, "代客戶辦理", f"{cid}：{name}",
                 f"客戶當下同意（{channel}，對話 #{asked['conv_id']}）；顯示確認 {asked['at']}、按同意 {now()}；確認文字：{asked['shown']}；"
+                + (f"交易驗證：{asked['verified']}；" if asked.get("verified") else "") +
                 f"行內系統交易序號：{'、'.join(x for x in done_ids if x) or '無'}；結果：{result}")
     if err and unsure:
         raise ActionError(f"行內系統回應逾時，還在確認是否已經辦好（{err}）。請先不要重複操作，稍後再問我一次狀態，或按「轉接客服」由專員確認")

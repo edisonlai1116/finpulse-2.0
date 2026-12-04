@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -42,7 +42,7 @@ ROUTES = []
 BOOT = os.urandom(3).hex()
 QUIET = ("/api/population", "/api/live", "/api/evals/model-job", "/api/llm/preflight")  # 背景回覆的輪詢（/api/chat/pending/）是發問的延續，算有在操作  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
-FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("GET", "/api/chat/pending/"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"), ("POST", "/api/voice/stt"), ("POST", "/api/voice/tts"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("GET", "/api/chat/pending/"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"), ("POST", "/api/act/stepup-demo"), ("POST", "/api/voice/stt"), ("POST", "/api/voice/tts"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
 
 def route(method, pattern):
@@ -616,10 +616,16 @@ def _v1_act(h, cfg, client, b, cid=None):
     try:
         if not b.get("confirm"):
             r = actions.ask(STORE, cfg, who, cid, name, channel=row[0]["channel"], conv_id=conv)
+            v = r["verification"]
             return {"action": name, "confirm_text": r["confirm"], "consent_token": r["token"], "expires_in": r["ttl_s"],
-                    "next": "客戶在 App 按同意後，帶 confirm=true 與 consent_token 再呼叫一次；客戶按「先不要」就不用再呼叫"}
-        r = actions.perform(STORE, cfg, who, cid, name, channel=row[0]["channel"], conv_id=conv, token=str(b.get("consent_token") or ""))
+                    "verification": {k: v[k] for k in ("required", "level", "acr_values", "txn_digest") if k in v},  # 後來加的欄位（只加不改）
+                    "next": ("客戶在 App 按同意後，先完成交易驗證（" + v["level_name"] + "），由 App 登入系統簽 step_up_token（txn＝txn_digest），再帶 confirm=true、consent_token、step_up_token 呼叫一次"
+                             if v.get("required") else "客戶在 App 按同意後，帶 confirm=true 與 consent_token 再呼叫一次；客戶按「先不要」就不用再呼叫")}
+        r = actions.perform(STORE, cfg, who, cid, name, channel=row[0]["channel"], conv_id=conv, token=str(b.get("consent_token") or ""),
+                            step_up=b.get("step_up_token") or h.headers.get("X-Step-Up-Token"))
         return {"action": name, "done": True, "message": r["done"], "undo": r.get("undo", "")}
+    except actions.StepUpNeeded as e:  # RFC 9470 的錯誤名稱：insufficient_user_authentication（沒帶或不夠強）、step_up_invalid（帶了但不對）
+        raise apigw.ApiError(401, e.code, str(e))
     except actions.ActionError as e:
         raise apigw.ApiError(400, "action_failed", str(e))
 
@@ -694,6 +700,10 @@ def _embed_api(h, method, path):
             return 200, (r if r is not None else {"status": "running", "retry_after_ms": 800}), []
         if method == "POST" and path == "/embed/api/act":
             return 200, _v1_act(h, cfg, client, b, cid=s["customer_id"]), []
+        if method == "POST" and path == "/embed/api/stepup-demo":  # 管理畫面的手機框預覽沒有真的 App：模擬指紋確認（只有示範金鑰時）
+            if prod_env() or not stepup.can_demo_sign():
+                raise apigw.ApiError(404, "not_found", "正式的交易驗證由 App 完成")
+            return 200, {"step_up_token": stepup.demo_sign(s["customer_id"], str(b.get("txn_digest", ""))[:64]), "simulated": True}, []
         if method == "POST" and path == "/embed/api/feedback":
             if b.get("value") not in ("up", "down"):
                 raise apigw.ApiError(400, "bad_request", "value 必須是 up 或 down")
@@ -958,8 +968,9 @@ def _sso_info(req, cfg):
     role = req.user["role"]
     out = {"status": oidc.status(), "mapping": oidc.mapping(cfg), "can_edit": role == "admin" and req.auth_mode != "demo",
            "can_drill": role in SSO_DRILL_ROLES and not prod_env(), "tampers": oidc.TAMPERS,
-           "people": [{"id": k, "name": v["name"], "dept": v["dept"], "groups": v["groups"], "enabled": v["enabled"]} for k, v in oidc.MOCK_PEOPLE.items()],
+           "mock": [{"id": k, "name": v["name"], "dept": v["dept"], "groups": v["groups"], "enabled": v["enabled"]} for k, v in oidc.MOCK_PEOPLE.items()],
            "online": oidc.online(STORE, cfg, accounts.policy(cfg)) if (req.user.get("admin") or req.user.get("readonly")) else [],
+           "people": oidc.people(STORE, cfg) if (req.user.get("admin") or req.user.get("readonly") or req.user["role"] == "risk") else [],
            "rejects": STORE.q("SELECT COUNT(*) n FROM audit WHERE action='單一登入被拒'")[0]["n"]}
     return out
 
@@ -977,6 +988,21 @@ def sso_drill(req):
         raise Http(422, str(e))
     STORE.audit(req.user, "單一登入演練", out["who"], f"{out['tamper']}：{'通過' if out['ok'] else '拒絕'}（{'符合預期' if out['expected'] else '不符預期'}）")
     return out
+
+
+@route("POST", "/api/sso/block")
+def sso_block(req):
+    """急件停權：AD 那邊還沒停用前，系統管理員先在平台擋下（立即生效、強制登出、留稽核）。"""
+    admin_only(req)
+    uid, on = str(req.body.get("uid", ""))[:128], bool(req.body.get("block", True))
+    if uid == req.user["id"]:
+        raise governance.Forbidden("不能停用自己")
+    try:
+        oidc.set_blocked(STORE, uid, on)
+    except oidc.Denied as e:
+        raise Http(404, str(e))
+    STORE.audit(req.user, "平台停用（單一登入）" if on else "解除平台停用（單一登入）", uid, "立即生效" + ("；已強制登出" if on else ""))
+    return {"ok": True}
 
 
 @route("POST", "/api/sso/revoke")
@@ -2294,9 +2320,21 @@ def act(req):
     try:
         if not b.get("confirm"):
             return actions.ask(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"))
-        return actions.perform(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"), token=str(b.get("token") or ""))
+        return actions.perform(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"), token=str(b.get("token") or ""), step_up=b.get("step_up"))
+    except actions.StepUpNeeded as e:
+        raise Http(403, str(e))
     except actions.ActionError as e:
         raise Http(400, str(e))
+
+
+@route("POST", "/api/act/stepup-demo")
+def act_stepup_demo(req):
+    """示範：模擬客戶在手機上用指紋確認這一筆（平台用示範金鑰代簽）。設了正式的身分驗證後一律不能用。"""
+    if prod_env() or not stepup.can_demo_sign():
+        raise Http(404, "正式的交易驗證由 App 與行內身分系統完成，平台不能代簽")
+    cid = str(req.body.get("customer", ""))
+    _front_customer(req, cid)
+    return {"step_up": stepup.demo_sign(cid, str(req.body.get("txn_digest", ""))[:64]), "simulated": True}
 
 
 @route("POST", "/api/nudge-sim")
@@ -2885,19 +2923,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "找不到這個頁面"})
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         self.out_headers = []
+        ok, wait = ratelimit.check(STORE.snapshot(), "sso_login", self._client())  # 沒登入就打得到：每個來源位址限流，灌不了稽核與登入暫存表
+        if not ok:
+            return self._send(429, f"<!doctype html><meta charset=utf-8><p>登入嘗試太頻繁，請 {wait} 秒後再試。</p>".encode("utf-8"), "text/html; charset=utf-8", [("Retry-After", str(wait))])
         try:
             if u.path.endswith("/login"):
                 url, state = oidc.begin(STORE, _base_url(self), q.get("back", "/"))
                 return self._send(302, b"", headers=[("Location", url), ("Set-Cookie", _sso_cookie(self, oidc.STATE_COOKIE, state, oidc.PENDING_TTL))])
-            if q.get("error"):
-                raise oidc.Denied("身分系統回報：" + re.sub(r"[^A-Za-z0-9_\-]", "", q["error"])[:40], "authorize")
+            if q.get("error"):  # 內容由外部帶進來：不回顯、不放進稽核（只記固定的一句）
+                raise oidc.Denied("身分系統沒有讓這次登入完成（取消登入、帳號停用或權限不足），請重新登入或洽資訊處", "authorize")
             cfg = STORE.snapshot()
             token, user, back, extra = oidc.finish(STORE, cfg, _base_url(self), q.get("state", ""), self._cookie(oidc.STATE_COOKIE), q.get("code", ""), self._client())
             STORE.audit(user, "單一登入", user["id"], f"OIDC；AD 群組「{extra['group']}」→ {user['role_name']}" + (f"；同時符合 {len(extra['others'])} 個其他角色，依順序採用第一個" if extra["others"] else ""))
             return self._send(302, b"", headers=[("Location", back), ("Set-Cookie", _sso_cookie(self, oidc.COOKIE, token)),
                                                  ("Set-Cookie", _sso_cookie(self, oidc.STATE_COOKIE, "", 0))])
-        except oidc.Denied as e:
-            _sso_denied(f"OIDC {e.step or '未知'}：{e}", str(e))
+        except Exception as e:  # noqa: BLE001  身分系統送來奇怪的東西也只回白話頁面＋錯誤代碼，不斷線、不外露例外
+            if not isinstance(e, oidc.Denied):
+                print(f"[{self.rid}] 單一登入發生錯誤：{type(e).__name__}", flush=True)
+                e = oidc.Denied("登入時發生錯誤，請重新登入；持續發生請把錯誤代碼提供給資訊處", "error")
+            _sso_denied(f"OIDC {e.step or '未知'}：{e}（來源 {self._client()}）", f"{e}；來源 {self._client()}")
             page = ("<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>無法登入</title></head>"
                     "<body style=\"font-family:sans-serif;padding:40px;line-height:1.8;max-width:560px;margin:auto\"><h2>無法用行內帳號登入</h2><p>" + html.escape(str(e)) +
                     "</p><p><a href=\"/auth/oidc/login\">重新登入</a></p><p style=\"color:#888;font-size:13px\">錯誤代碼 " + html.escape(self.rid) + "（請提供給資訊處）</p></body></html>")
@@ -3120,6 +3164,7 @@ def make_store(path, reset=False):
     population.attach(STORE)
     accounts.attach(STORE)
     oidc.attach(STORE)
+    stepup.attach(STORE)
     apigw.attach(STORE)
     embed.attach(STORE)
     migrate.attach(STORE)
@@ -3133,7 +3178,7 @@ def make_store(path, reset=False):
         STORE.reset(seed.CONFIG)
     else:
         added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies", "api_clients"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
-        missing = [d for d in seed.CONFIG["settings"] if d["id"] in ("security", "poc", "sso") and d["id"] not in STORE.snapshot().get("settings", {})]
+        missing = [d for d in seed.CONFIG["settings"] if d["id"] in ("security", "poc") + (() if prod_env() else ("sso",)) and d["id"] not in STORE.snapshot().get("settings", {})]  # 正式環境不自動補範例群組（要走變更單）
         if missing:
             added += STORE.ensure({"settings": missing}, ("settings",))
         if added:

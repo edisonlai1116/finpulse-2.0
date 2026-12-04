@@ -182,7 +182,10 @@ class ProactiveApiTest(unittest.TestCase):
         code, t3 = self.call("POST", "/api/chat", {"customer": "C003", "text": "卡片找到了，恢復這張卡", "channel": "cust"})
         self.assertIn("恢復這張卡", t3["reply"]["actions"])
         p = self.call("POST", "/api/act", {"customer": "C003", "action": "恢復這張卡", "conv_id": t3["conv_id"]})[1]
-        self.assertEqual(self.call("POST", "/api/act", {"customer": "C003", "action": "恢復這張卡", "conv_id": t3["conv_id"], "confirm": True, "token": p["token"]})[0], 200)
+        self.assertTrue(p["verification"]["required"])  # 恢復會讓卡重新可以刷：還要交易驗證
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C003", "action": "恢復這張卡", "conv_id": t3["conv_id"], "confirm": True, "token": p["token"]})[0], 403)
+        su = self.call("POST", "/api/act/stepup-demo", {"customer": "C003", "txn_digest": p["verification"]["txn_digest"]})[1]["step_up"]
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C003", "action": "恢復這張卡", "conv_id": t3["conv_id"], "confirm": True, "token": p["token"], "step_up": su})[0], 200)
         self.assertEqual(snap(), [])
         rec = [r["action"] for r in server.STORE.q("SELECT action FROM consents WHERE customer_id='C003' ORDER BY id")]
         self.assertEqual(rec[-2:], ["先暫停這張卡", "恢復這張卡"])
@@ -233,7 +236,8 @@ class ProactiveApiTest(unittest.TestCase):
         code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "兩張都找到了，幫我恢復", "channel": "cust"})
         self.assertIn("恢復全部卡片", t["reply"]["actions"])
         p = self.call("POST", "/api/act", {"customer": "C001", "action": "恢復全部卡片", "conv_id": t["conv_id"]})[1]
-        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "恢復全部卡片", "conv_id": t["conv_id"], "confirm": True, "token": p["token"]})[0], 200)
+        su = self.call("POST", "/api/act/stepup-demo", {"customer": "C001", "txn_digest": p["verification"]["txn_digest"]})[1]["step_up"]
+        self.assertEqual(self.call("POST", "/api/act", {"customer": "C001", "action": "恢復全部卡片", "conv_id": t["conv_id"], "confirm": True, "token": p["token"], "step_up": su})[0], 200)
         self.assertEqual(snap(), [])
         # 只回卡名接得上；回「等一下」不算同意；客戶沒回答哪一張就不再等
         code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "卡片掉了", "channel": "cust"})

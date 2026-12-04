@@ -42,6 +42,31 @@ class MappingTest(unittest.TestCase):
         self.assertEqual(oidc.role_for(self.cfg, [])[0], None)
         self.assertEqual(oidc.role_for(self.cfg, ["CN=Other,OU=SG-FinPulse-Admin"])[0], None)  # OU 裡出現群組名稱不算
 
+    def test_full_dn_is_strict_and_weird_values(self):
+        cfg = dict(self.cfg, settings=dict(self.cfg["settings"], sso={"id": "sso", "group_roles": [
+            {"group": "CN=G-Admin,OU=IT,DC=bank,DC=local", "role": "admin"}, {"group": "G-PM", "role": "pm"}]}))
+        self.assertEqual(oidc.role_for(cfg, ["CN=G-Admin,OU=Evil,DC=bank,DC=local"])[0], None)  # 寫完整 DN：別的 OU 同名群組不算
+        self.assertEqual(oidc.role_for(cfg, ["cn=g-admin, ou=it, dc=bank, dc=local"])[0], "admin")
+        self.assertEqual(oidc.role_for(cfg, ["CN=G-PM,OU=Anything"])[0], "pm")  # 只寫名稱：比 CN
+
+    def test_back_is_safe(self):
+        for bad in ("//evil.example", "/\\evil.example/x", "/\tx", "/a\r\nSet-Cookie: x=1", "/中文", "https://evil.example", "/" + "a" * 300):
+            self.assertEqual(oidc.safe_back(bad), "/", bad)
+        for good in ("/", "/admin", "/admin?tab=sso#x"):
+            self.assertEqual(oidc.safe_back(good), good)
+
+    def test_uid_keeps_domain(self):
+        c = oidc.config()
+        self.assertEqual(oidc._uid_of({"preferred_username": "EVIL\\u_admin", "sub": "1"}, c), "evil\\u_admin")
+        self.assertNotEqual(oidc._uid_of({"preferred_username": "u_admin@evil.example", "sub": "1"}, c), "u_admin")
+
+    def test_problems_catch_wrong_redirect_and_missing_ca(self):
+        c = dict(oidc.config(), issuer="https://adfs.bank.local/adfs", client_id="fp", secret="x" * 20, redirect="https://fp.bank.local/wrong", ca="/nonexist.pem")
+        bad = "；".join(oidc.problems(c))
+        self.assertIn("/auth/oidc/callback", bad)
+        self.assertIn("CA", bad)
+        self.assertEqual(oidc.problems(dict(c, redirect="https://fp.bank.local/auth/oidc/callback", ca="")), [])
+
     def test_check_mapping(self):
         ok = {"id": "sso", "group_roles": [{"group": "A", "role": "admin"}, {"group": "B", "role": "pm"}]}
         self.assertIsNone(oidc.check_mapping(self.cfg, ok))
@@ -58,6 +83,9 @@ class MappingTest(unittest.TestCase):
         with self.assertRaises(governance.Invalid):
             governance.validate(cfg, "settings", {"id": "sso", "group_roles": [{"group": "X", "role": "pm"}]})
         self.assertIn("sso", migrate.LOCAL_SETTINGS)
+        st = server.STORE
+        with self.assertRaises(governance.Invalid):  # 整份刪掉＝所有人都進不來
+            governance.submit(st, governance.user_of(st, "u_admin", strict=True), "settings", "sso", None, op="delete")
 
 
 class TokenTest(unittest.TestCase):
@@ -115,6 +143,10 @@ class FlowTest(unittest.TestCase):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+    def setUp(self):
+        from fp import ratelimit
+        ratelimit.reset()
 
     def browser(self):
         jar = http.cookiejar.CookieJar()
@@ -210,6 +242,44 @@ class FlowTest(unittest.TestCase):
             self.assertEqual(self.api(op, "GET", "/api/bootstrap")[0], 401)
         finally:
             self.store.put("settings", "sso", cfg["settings"]["sso"], "test", "還原")
+
+    def test_back_param_cannot_inject_or_redirect_offsite(self):
+        op, _ = self.browser()
+        for back in ("/a%0d%0aSet-Cookie:%20fp_sso=attacker", "/%5Cevil.example/x", "/%09/evil.example", "/%E4%B8%AD"):
+            code, h, _ = self.get(op, self.base + "/auth/oidc/login?back=" + back)
+            self.assertEqual(code, 302)
+            loc = h["Location"]
+            code, h, _ = self.get(op, loc + "&login_hint=emp1001")
+            code, h, _ = self.get(op, h["Location"])
+            self.assertEqual((code, h["Location"]), (302, "/"), back)
+            self.assertFalse(any("attacker" in c for c in h.get_all("Set-Cookie") or []))
+
+    def test_unauthenticated_flood_is_rate_limited(self):
+        from fp import ratelimit
+        ratelimit.reset()
+        op, _ = self.browser()
+        before = self.store.q("SELECT COUNT(*) n FROM audit WHERE action='單一登入被拒'")[0]["n"]
+        codes = [self.get(op, self.base + f"/auth/oidc/callback?error=x{i}")[0] for i in range(40)]
+        self.assertIn(429, codes)
+        after = self.store.q("SELECT COUNT(*) n FROM audit WHERE action='單一登入被拒'")[0]["n"]
+        self.assertLessEqual(after - before, 1)  # 外部帶來的 error 內容不進稽核，同一來源同樣原因只記一次
+        ratelimit.reset()
+
+    def test_platform_block_is_immediate(self):
+        from fp import ratelimit
+        ratelimit.reset()
+        pm, _, _ = self.login("emp1001")
+        admin, _, _ = self.login("emp3001")
+        self.assertEqual(self.api(admin, "POST", "/api/sso/block", {"uid": "emp1001@bank.local"})[0], 200)
+        self.assertEqual(self.api(pm, "GET", "/api/bootstrap")[0], 401)
+        _, code, _ = self.login("emp1001")
+        self.assertEqual(code, 403)  # 重新登入也進不來
+        self.assertEqual(self.api(admin, "POST", "/api/sso/block", {"uid": "emp3001@bank.local"})[0], 403)  # 不能停用自己
+        st, acc = self.api(admin, "GET", "/api/accounts")
+        self.assertTrue(next(p for p in acc["oidc"]["people"] if p["id"] == "emp1001@bank.local")["blocked"])
+        self.assertEqual(self.api(admin, "POST", "/api/sso/block", {"uid": "emp1001@bank.local", "block": False})[0], 200)
+        _, code, _ = self.login("emp1001")
+        self.assertEqual(code, 302)
 
     def test_mode_cannot_be_switched_and_drill_not_in_demo_only(self):
         admin, code, _ = self.login("emp3001")

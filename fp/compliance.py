@@ -183,6 +183,8 @@ def evidence(store, cfg, active=None, facts=None):
         "tools_consent": len([t for t in cfg["tools"].values() if action_level(t) and "同意" in t.get("permission", "")]),
         "consents": _n(store, "SELECT COUNT(*) n FROM consents"),
         "consent_rejects": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='代辦同意驗證失敗'"),
+        "stepup_actions": [k for k, v in ((cfg.get("settings", {}).get("actions") or {}).get("items") or {}).items() if isinstance(v, dict) and v.get("verify")],
+        "stepup_fails": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='交易驗證失敗'"),
         "consent_ttl": round(int((cfg.get("settings", {}).get("actions") or {}).get("consent_ttl_s") or 300) / 60, 1),
         "plan_on": planner.settings(cfg).get("enabled", False), "plan_tools": sorted({f["function"]["name"] for a in cfg["agents"].values() if a.get("status") == "已上架"
                                                                                        for c in a.get("channels", []) for f in planner.specs(cfg, a, c)}),
@@ -262,7 +264,8 @@ def controls(e):
               f"推薦排除規則 {e['reco_rules']} 條；沒有使用黑箱模型做推薦", "沒有自動化的偏誤檢定（例如依年齡、地區比較推薦率的統計檢定）；接上真實資料後要補", "rules"),
         _item(A, "三、保護隱私及客戶權益", "保護客戶個資、最小必要取用", "輸入的卡號、身分證字號先遮蔽才進紀錄與模型；Agent 只能透過閘道用授權的工具，查詢工具唯讀、客戶輪廓只取級距；會寫入的工具（代客戶辦理）一律要客戶當下同意並留紀錄",
               OK if e["pii"] and e["tools_readonly"] + e["tools_consent"] == e["tools"] else PART,
-              f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}；{e['tools_readonly']}／{e['tools']} 個工具唯讀，{e['tools_consent']} 個寫入工具需客戶同意（一次性同意代碼：綁客戶、動作、對話，{e['consent_ttl']:g} 分鐘內有效、只能用一次；已留 {e['consents']} 筆同意紀錄，擋下 {e['consent_rejects']} 次無效同意）", "", "tools"),
+              f"個資遮蔽{'啟用' if e['pii'] else '未啟用'}；{e['tools_readonly']}／{e['tools']} 個工具唯讀，{e['tools_consent']} 個寫入工具需客戶同意（一次性同意代碼：綁客戶、動作、對話，{e['consent_ttl']:g} 分鐘內有效、只能用一次；已留 {e['consents']} 筆同意紀錄，擋下 {e['consent_rejects']} 次無效同意）"
+              + (f"；要再做交易驗證（裝置綁定＋生物辨識，綁定這一筆的確認內容）的動作：{'、'.join(e['stepup_actions'])}，擋下 {e['stepup_fails']} 次無效驗證" if e["stepup_actions"] else ""), "", "tools"),
         _item(A, "三、保護隱私及客戶權益", "尊重客戶的行銷意願", "沒有同意行銷的客戶不主動推薦；同一推薦一段對話只出現一次；App 主動提醒另外有夜間不推、每週上限、同一件事不重複，服務通知（額度、繳款）才不需同意", OK if e["consent"] else PART,
               "「未同意行銷不主動推薦」護欄" + ("啟用中" if e["consent"] else "未啟用") + (f"；主動提醒 {e['nudge']['rules']} 條上架，每人每週上限 {e['nudge'].get('weekly_cap', '—')} 則，已送出 {e['nudge']['sent']}、被擋下 {e['nudge']['blocked']} 則" if e["nudge"]["rules"] else ""), "", "guardrails"),
         _item(A, "三、保護隱私及客戶權益", "客戶可以選擇不用 AI，並被告知有替代方案", "客戶說要找真人就轉接，不再由 AI 回答；對客通路的開場揭露會告知這件事", OK if disc_ok else PART,
