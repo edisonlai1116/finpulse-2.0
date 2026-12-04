@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS evalruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEX
 CREATE TABLE IF NOT EXISTS rollup(k TEXT PRIMARY KEY, v REAL);  -- 監控的累計計數器（fp/rollup.py），由對話紀錄導出、可整份重算
 CREATE TABLE IF NOT EXISTS audit_anchors(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, seq INTEGER, count INTEGER, head TEXT, genesis TEXT, event TEXT, sig TEXT, sinks TEXT);  -- 稽核鏈尾的錨點（fp/anchor.py）；示範重置也不清，才看得出重置過
 CREATE INDEX IF NOT EXISTS conv_sim ON conversations(simulated);
+CREATE INDEX IF NOT EXISTS conv_session ON conversations(session_id, id);  -- 對話接續時核對這段對話是哪個 API 用戶端開的
 CREATE INDEX IF NOT EXISTS conv_review ON conversations(review_status);
 CREATE INDEX IF NOT EXISTS conv_report ON conversations(simulated, session_id, ok, handoff, channel, skills, usage_kind, latency_ms, tokens, cost, review_status, at, guards);  -- 成效報告的彙總只讀這個索引，不讀問題與回覆全文（fp/report.py）
 CREATE INDEX IF NOT EXISTS events_type ON events(type);

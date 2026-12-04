@@ -176,7 +176,7 @@ def refresh(store, max_batches=None):
     while wm < top and (max_batches is None or batches < max_batches):
         rows = store.q("SELECT c.id, c.at, c.skills, c.agents, c.channel, c.ok, c.handoff, c.latency_ms, c.tokens, c.cost, c.guards, c.review_reason,"
                        " t.conv_id IS NOT NULL AS has_t, COALESCE(instr(t.spans, '\"excluded\": [{'), 0) > 0 AS excl,"
-                       " CASE WHEN instr(t.spans, '\"agent_handoff\": {\"from\"') > 0 THEN substr(t.spans, instr(t.spans, '\"agent_handoff\": {\"from\"'), 400) ELSE '' END AS ah,"
+                       " CASE WHEN instr(t.spans, '\"agent_handoff\": {\"from\"') > 0 THEN substr(t.spans, instr(t.spans, '\"agent_handoff\": {\"from\"'), 1200) ELSE '' END AS ah,"
                        " COALESCE(instr(t.spans, '\"carried\": {\"'), 0) > 0 AS carry"
                        " FROM conversations c LEFT JOIN traces t ON t.conv_id = c.id WHERE c.id > ? ORDER BY c.id LIMIT ?", (wm, BATCH))
         if not rows:

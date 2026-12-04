@@ -23,8 +23,11 @@ class InteropTest(unittest.TestCase):
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        app = dict(cls.s.snapshot()["api_clients"]["app_backend"], protocols=["mcp", "a2a"])  # 權杖用戶端也開放，測客戶身分規則
+        cls.s.put("api_clients", "app_backend", app, "測試")
         cls.hub = apigw.issue(cls.s, cls.s.snapshot(), "ai_hub", "測試")
         cls.app = apigw.issue(cls.s, cls.s.snapshot(), "app_backend", "測試")
+        cls.desk = apigw.issue(cls.s, cls.s.snapshot(), "cc_desk", "測試")
 
     @classmethod
     def tearDownClass(cls):
@@ -206,6 +209,60 @@ class InteropTest(unittest.TestCase):
         self.assertEqual(st["4."]["body"]["error"]["code"], -32602)  # 寫入類不開放
         self.assertEqual(st["6."]["body"]["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED")
         self.assertNotIn(self.hub, json.dumps(r, ensure_ascii=False))
+
+    def test_review_fixes(self):
+        """獨立審查 2026-12-04 的必修與應做。"""
+        # 沒勾「標準協定」的用戶端不能用（最小授權）
+        code, r, _ = self.mcp("tools/list", key=self.desk)
+        self.assertEqual((code, r["error"]["data"]["code"]), (403, "protocol_not_enabled"))
+        code, r, _ = self.http("POST", "/v1/a2a", {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {"parts": [{"text": "hi"}], "metadata": {"customerId": "C001"}}}},
+                               {"Authorization": "Bearer " + self.desk, "A2A-Version": "1.0"})
+        self.assertEqual(r["error"]["data"]["code"], "protocol_not_enabled")
+        # 參數型別怪異：白話錯誤，不是 500
+        for args in ({"why": "x", "region": ["JP"]}, {"why": "x", "region": {"a": 1}}):
+            code, r, _ = self.call("compare_overseas", args)
+            self.assertEqual(code, 200, r)
+            self.assertTrue(r["result"]["isError"])
+        code, r, _ = self.call("check_limit", {"why": "x", "amount": "1e400"})
+        self.assertEqual(code, 200, r)
+        self.assertTrue(r["result"]["isError"])
+        # 不同工具各自留稽核
+        n0 = self.s.q("SELECT COUNT(*) n FROM audit WHERE action='MCP 工具查詢客戶資料' AND target='C002'")[0]["n"]
+        for t in ("get_cards", "get_statement", "recent_transaction"):
+            self.call(t, {"why": "對帳"}, meta=self.meta(cid="C002"))
+        self.assertEqual(self.s.q("SELECT COUNT(*) n FROM audit WHERE action='MCP 工具查詢客戶資料' AND target='C002'")[0]["n"] - n0, 3)
+        # Origin: null 也擋
+        self.assertEqual(self.mcp("tools/list", headers={"Origin": "null"})[0], 403)
+        # 不是 JSON：JSON-RPC 的解析錯誤
+        req = urllib.request.Request(self.base + "/v1/mcp", data=b"{bad", method="POST", headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.hub})
+        try:
+            urllib.request.urlopen(req)
+        except urllib.error.HTTPError as e:
+            self.assertEqual(json.loads(e.read())["error"]["code"], -32700)
+        # 別的用戶端開的對話，拿 contextId 接不上
+        code, r, _ = self.http("POST", "/v1/chat", {"customer_id": "C001", "text": "下週去東京大概刷5萬，刷哪張卡最划算？"}, {"Authorization": "Bearer " + self.desk})
+        self.assertEqual(code, 200, r)
+        code, r, _ = self.http("POST", "/v1/a2a", {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {
+            "parts": [{"text": "那額度夠嗎？"}], "contextId": r["session_id"], "metadata": {"customerId": "C001"}}}}, {"Authorization": "Bearer " + self.hub, "A2A-Version": "1.0"})
+        self.assertEqual(r["error"]["data"]["code"], "session_mismatch")
+        # 平台反問客戶：INPUT_REQUIRED；時間是 RFC 3339
+        code, r, _ = self.http("POST", "/v1/a2a", {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {
+            "parts": [{"text": "我的卡不見了"}], "metadata": {"customerId": "C001"}}}}, {"Authorization": "Bearer " + self.hub, "A2A-Version": "1.0"})
+        st = r["result"]["task"]["status"]
+        self.assertEqual(st["state"], "TASK_STATE_INPUT_REQUIRED")
+        self.assertRegex(st["timestamp"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        code, g, _ = self.http("POST", "/v1/a2a", {"jsonrpc": "2.0", "id": 2, "method": "GetTask", "params": {"id": r["result"]["task"]["id"]}}, {"Authorization": "Bearer " + self.hub, "A2A-Version": "1.0"})
+        self.assertRegex(g["result"]["task"]["status"]["timestamp"], r"T\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        # 名片不放客訴、範圍外的範例
+        card = self.http("GET", "/.well-known/agent-card.json")[1]
+        ex = " ".join(e for k in card["skills"] for e in k["examples"])
+        self.assertNotIn("客訴", ex)
+        self.assertNotIn("股票", ex)
+        # 試打只限系統管理員與數據團隊，而且留稽核
+        self.assertEqual(self.http("POST", "/api/interop/try", {}, {"X-User": "u_pm"})[0], 403)
+        n0 = self.s.q("SELECT COUNT(*) n FROM audit WHERE action='試打對內標準介面'")[0]["n"]
+        self.assertEqual(self.http("POST", "/api/interop/try", {}, {"X-User": "u_admin"})[0], 200)
+        self.assertEqual(self.s.q("SELECT COUNT(*) n FROM audit WHERE action='試打對內標準介面'")[0]["n"], n0 + 1)
 
 
 if __name__ == "__main__":

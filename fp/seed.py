@@ -136,7 +136,7 @@ SKILLS = [
                 "text": "股票、基金等投資標的不在信用卡助理的服務範圍，我**不能提供投資建議或推薦標的**。需要的話可以使用 App 既有的投資理財功能，或洽詢理財專員。信用卡相關的問題可以直接問我。"}]},
     {"id": "overseas", "name": "海外消費", "risk": "低", "order": 1, "triggers": ["BEST_CARD", "REWARD_RATE"], "weak_kinds": ["地區"], "entity_kind": "地區", "unless_words": UNLESS_APPLY,
      "examples": ["去東京刷哪張卡划算？"], "rule": "比較持有卡的海外回饋與出發日仍有效的活動；活動需登錄而未登錄時說明差異", "action_note": "建議＋導向活動頁",
-     "steps": [{"tool": "compare_overseas", "as": "o"}, {"tool": "list_campaigns", "as": "cp", "when": PLAN_Q}, {"tool": "check_limit", "as": "lm", "when": PLAN_Q}],
+     "steps": [{"tool": "compare_overseas", "as": "o"}, {"tool": "list_campaigns", "as": "cp", "when": PLAN_Q}, {"tool": "check_limit", "as": "lm", "when": PLAN_Q + " or x.amount"}],
      "reply": [
          {"when": "o.case == 'live' and not o.camp.registered and not o.camp.now_best", "action": "查看活動入口",
           "text": "**{o.camp.card|card}較划算**：{o.region_name}實體消費最高 {o.camp.rate}%（基本 {o.camp.base}%＋加碼 {o.camp.add}%，加碼每期上限 {o.camp.cap|nt}），要先{o.camp.todo}，活動到 {o.camp.end_md}。"},
@@ -154,6 +154,12 @@ SKILLS = [
          {"when": "o.case == 'none' and o.n_cards == 1", "text": "您持有的{o.best.id|card}，{o.region_name}消費回饋最高 {o.best.rate}%{('（' + o.best.tier + '等級，加碼每期上限 ' + nt(o.best.cap) + '）') if o.best.tier else ''}，目前沒有其他適用的加碼活動。"},
          # 等級加碼還沒達成（DAWHO 大戶加碼要先完成指定任務）：不算進回饋率，講清楚完成後才有（審查 U7）
          {"when": "o.tier_pending", "text": "您的{o.tier_pending.id|card}{o.tier_pending.tier}加碼（再加 {o.tier_pending.add}%，{o.region_name}最高 {o.tier_pending.rate_after}%）要先完成指定任務，還差：{o.tier_pending.missing}；目前以 {o.tier_pending.base}% 計算。"},
+         # 客戶說了這趟要刷多少：順便看推薦的那張額度夠不夠，不要推一張額度不夠的卡卻不講（獨立審查 2026-12-04）
+         {"when": "not (" + PLAN_Q + ") and x.amount and lm.amount and lm.enough", "text": "您預計刷 {lm.amount|nt}，{lm.card|card}可用額度 {lm.avail|nt}，**足夠**。"},
+         {"when": "not (" + PLAN_Q + ") and x.amount and lm.amount and not lm.enough", "action": "申請臨時調額", "guard": NO_PROMISE_GUARD,
+          "text": "不過您預計刷 {lm.amount|nt}，{lm.card|card}可用額度 {lm.avail|nt}，**還差約 {lm.gap|nt}**：出發前可以申請臨時調額（以審核結果為準）"},
+         {"when": "not (" + PLAN_Q + ") and x.amount and lm.amount and not lm.enough and lm.alt", "kind": "cont", "text": "，或部分改刷{lm.alt.id|card}（可用 {lm.alt.avail|nt}）"},
+         {"when": "not (" + PLAN_Q + ") and x.amount and lm.amount and not lm.enough", "kind": "cont", "text": "。"},
          # 客戶問「要先做什麼／怎麼準備」：照先後列出步驟，每一步都來自查到的資料（任務進度、可用額度、回饋與上限）
          {"when": PLAN_Q + " and o.case == 'live' and not o.camp.registered", "text": "**出發前｜先完成任務**（加碼才會算）"},
          {"each": "i in cp.items", "when": PLAN_Q + " and o.case == 'live' and i.name == o.camp.name and i.progress", "kind": "cont", "text": "：{i.progress}"},
@@ -383,7 +389,7 @@ SKILLS = [
      "examples": ["可以換日圓嗎？"], "rule": "報牌告參考匯率，交易導向既有換匯功能，不預測走勢", "action_note": "導向既有功能",
      "steps": [{"tool": "fx_quote", "as": "fq"}],
      "reply": [
-         {"text": "{fq.code} 目前牌告參考匯率約 **{fq.rate}**（{fq.trend}）。"},
+         {"text": "{fq.name}（{fq.code}）目前牌告參考匯率約 **{fq.rate}**（{fq.trend}；PoC 為模擬牌告）。"},
          {"action": "前往換匯", "text": "要換匯請使用 App 的換匯功能，匯率以交易當下為準。"}]},
     {"id": "market", "name": "市場重點", "risk": "低", "order": 16, "triggers": ["MARKET"], "carry": ["region"],
      "examples": ["最近日圓走勢怎麼樣？"], "rule": "摘要來源內容，註明來源與日期，不提供投資建議", "action_note": "僅資訊",
@@ -761,7 +767,7 @@ API_CLIENTS = [
      "identity": "token", "handoff_to": "cc_desk",
      "note": "客戶在 App 內發問，由 App 後端帶 App 登入系統簽發的客戶身分權杖呼叫；轉真人時把交接代碼交給客服系統"},
     {"id": "ai_hub", "name": "行內 AI 助理平台（示意，MCP／A2A）", "owner": "資訊處", "channels": ["staff"], "rate_per_min": 60, "daily_quota": 20000, "enabled": True,
-     "identity": "trusted", "mcp_agent": "credit_card",
+     "identity": "trusted", "protocols": ["mcp", "a2a"], "mcp_agent": "credit_card",
      "note": "行內其他 AI 平台（例如行員助理、知識助理）用業界標準協定叫用：MCP（/v1/mcp）拿信用卡 Agent 的查詢類工具、A2A（/v1/a2a）把客戶的一句話交給 FinPulse。寫入類（代客戶辦理）不開放"},
     {"id": "cc_desk", "name": "客服系統（示意）", "owner": "客服中心", "channels": ["staff"], "rate_per_min": 60, "daily_quota": 20000, "enabled": True,
      "identity": "trusted",
@@ -904,6 +910,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r94", "customer": "C001", "channel": "staff", "turns": ["韓國刷哪張卡", "這期帳單多少", "點數有多少", "額度還剩多少", "那最近走勢怎麼樣？"], "expect_skills": ["market"], "expect_not": ["韓元"], "source": "反例：隔三句以上就不沿用地區（主線 8）"},
     {"id": "r95", "customer": "C001", "channel": "staff", "turns": ["下週去東京大概刷5萬，刷哪張卡最划算？", "那最近走勢怎麼樣？", "那這張卡額度夠嗎？"], "expect_skills": ["limit"], "expect_contains": ["預計 NT$50,000", "還差約"], "source": "多 Agent 交接：交回信用卡 Agent 查額度時沿用兩句前講的 5 萬（情境設定 carry: amount，主線 8 第二步）"},
     {"id": "r96", "customer": "C001", "channel": "staff", "turns": ["帳單5000可以分期嗎", "額度還剩多少"], "expect_skills": ["limit"], "expect_not": ["預計"], "source": "反例：分期、帳單的金額不是要刷的錢，不沿用到額度（主線 8 第二步）"},
+    {"id": "r97", "customer": "C001", "channel": "staff", "turns": ["我上個月在日本刷了5萬，回饋有多少？", "額度還剩多少？"], "expect_skills": ["limit"], "expect_not": ["預計", "還差"], "source": "反例：已經花掉的錢不是要刷的金額，不沿用到額度（獨立審查 2026-12-04）"},
+    {"id": "r98", "customer": "C001", "channel": "staff", "turns": ["下週去東京大概刷5萬，刷哪張卡最划算？"], "expect_skills": ["overseas"], "expect_contains": ["幣倍卡較划算", "還差約 NT$18,000"], "source": "客戶說了要刷多少：推薦的卡額度不夠要直接講（獨立審查 2026-12-04）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},

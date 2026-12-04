@@ -121,7 +121,7 @@ class HandoffTest(unittest.TestCase):
 
     def test_bill_amount_not_carried(self):
         """反例：帳單、分期的金額不是要刷的錢；「調高到 10 萬」是想要的額度。都不沿用。"""
-        for first in ("帳單5000可以分期嗎", "額度調高到10萬"):
+        for first in ("帳單5000可以分期嗎", "額度調高到10萬", "我上個月在日本刷了5萬，回饋有多少？"):
             sess = {}
             self.ask(sess, first)
             r = self.ask(sess, "額度夠嗎？")

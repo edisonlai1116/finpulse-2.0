@@ -1158,6 +1158,7 @@ const DEMOS = [
         fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。',
           btn: '行內其他 AI 平台也能叫用（MCP／A2A）', fn: async () => {
             say('數據團隊 → 對外 API →「讓行內其他 AI 平台叫用」：實際走一次 MCP 與 A2A'); await toPage('api', 'u_data'); await A.interopTry(); await wait(900);
+            const s3 = document.querySelectorAll('#interopcard details.iop')[innerWidth <= 820 ? 2 : 0]; if (s3) s3.scrollIntoView({block: 'start', behavior: 'smooth'});
             const d = S.tab.iop || {steps: []}, ok = d.steps.filter(x => x.status === 200).length;
             return {say: `行內其他 AI 平台不用另寫轉接：用 MCP（${esc((d.versions || {}).mcp || '')} 無狀態版）直接拿信用卡 Agent 的 ${d.tools || 0} 個查詢工具（第 3 步：查林先生去日本刷哪張），想直接暫停卡片這種寫入動作一律不開放（第 4 步）；用 A2A 把客戶的一句話交給 FinPulse，走完整的護欄與審核流程（第 6 步）。認證沿用對外 API 的金鑰與客戶權杖，查客戶資料留稽核；目前限行內叫用。`}; }}; }}; }},
 ];
@@ -1165,17 +1166,18 @@ const DEMOS = [
 const IOP = {
   short(o, n) { const t = JSON.stringify(o, null, 1); return t.length > n ? t.slice(0, n) + '\n…（以下省略）' : t; },
   gist(st) { const b = st.body || {}, r = b.result || {}, e = b.error;
+    if (e && /freeze|unfreeze|ebill/.test(e.message)) return `暫停卡片屬於代客戶辦理，不開放給其他平台（要客戶在 App 畫面上同意才能辦）；對方只會看到「${esc(e.message)}」，不透露內部原因`;
     if (e) return `<span class="tag bad">拒絕</span> ${esc(e.message)}`;
     if (r.supportedVersions) return `支援版本 ${esc(r.supportedVersions.join('、'))}・能力：工具`;
     if (r.tools) return `${r.tools.length} 個查詢類工具：${esc(r.tools.slice(0, 6).map(t => t.title).join('、'))}…（寫入類不開放）`;
     if (r.structuredContent) return esc((r.structuredContent.found || []).slice(0, 3).join('；'));
     if (r.isError) return `<span class="tag bad">不能使用</span> ${esc((r.content || [{}])[0].text || '')}`;
     if (b.skills) return `${esc(b.name)}・${b.skills.length} 個 Agent：${esc(b.skills.map(x => x.name).join('、'))}`;
-    if (r.task) { const t = r.task, m = t.metadata || {}; return `${esc(t.status.state)}・${esc((m.agents || []).join('、'))}：${esc(((t.artifacts[0] || {}).parts[0] || {}).text || '').slice(0, 80)}…`; }
+    if (r.task) { const t = r.task, m = t.metadata || {}; return `${t.status.state === 'TASK_STATE_COMPLETED' ? '已完成' : t.status.state === 'TASK_STATE_INPUT_REQUIRED' ? '等客戶回答' : esc(t.status.state)}（${esc(t.status.state)}）・${esc((m.agents || []).join('、'))} 回答：${esc(((t.artifacts[0] || {}).parts[0] || {}).text || '').slice(0, 80)}…`; }
     return ''; },
   card(d) {
     const intro = `<div class="flow2"><div><b>MCP：拿工具</b><span>別的平台的模型（例如行員助理、知識助理）直接用信用卡 Agent 的查詢工具，參數檢查、授權、稽核和平台自己的模型一樣；寫入類（暫停卡片、改帳單）不開放</span></div><div><b>A2A：交給 Agent</b><span>別的 Agent 把客戶的一句話交給 FinPulse，走完整流程（護欄、工具閘道、審核、紀錄），回覆與「要不要轉真人、要不要客戶同意」一起帶回去</span></div><div><b>沿用 /v1 的安全</b><span>每個系統一把金鑰、限定通路與流量、客戶身分以權杖為準；限行內叫用，之後要開放給行外也不用改架構</span></div></div>`;
-    const steps = d ? d.steps.map(st => `<details class="iop"><summary><span class="tag ${st.proto === 'MCP' ? 'n' : 'p'}">${st.proto}</span><b>${esc(st.title)}</b><span class="tag ${st.status < 300 && !(st.body || {}).error ? 'ok' : 'bad'}">HTTP ${+st.status || 0}${(st.body || {}).error ? '・JSON-RPC 錯誤 ' + (+(st.body.error.code) || 0) : ''}</span><div class="mut sm">${IOP.gist(st)}</div></summary>
+    const steps = d ? d.steps.map(st => `<details class="iop"><summary><span class="tag ${st.proto === 'MCP' ? 'n' : 'p'}">${st.proto}</span><b>${esc(st.title)}</b><span class="tag ${st.status < 300 && !(st.body || {}).error ? 'ok' : 'g'}">${st.status < 300 && !(st.body || {}).error ? '成功' : '依設計拒絕'}</span><div class="mut sm">${IOP.gist(st)}</div></summary>
       <pre class="apipre">${esc(`${st.request.method} ${st.request.path}` + (st.request.headers ? '\n' + Object.entries(st.request.headers).map(([k, v]) => `${k}: ${v}`).join('\n') : '') + (st.request.body ? '\n\n' + IOP.short(st.request.body, 900) : ''))}</pre><pre class="apipre">${esc(IOP.short(st.body, 2200))}</pre></details>`).join('') : '';
     return `<div class="card dt" id="interopcard"><div class="h2">讓行內其他 AI 平台叫用<small>業界標準：MCP（${d ? esc(d.versions.mcp) : '2026-07-28'} 無狀態版）＋ A2A（v1.0）</small><span class="r"><a class="b l s" href="/.well-known/agent-card.json" target="_blank" rel="noopener">Agent 名片</a></span></div>${intro}
       <div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.interopTry()">實際走一次（不發金鑰）</button><span class="mut sm">用「行內 AI 助理平台（示意）」用戶端的設定、示範客戶林先生，真的呼叫平台的 MCP 與 A2A 處理流程；對話標成模擬</span></div>
@@ -1849,7 +1851,7 @@ const P = {
   },
 
   async api() {
-    await need('channels');
+    await need('channels', 'agents');
     const ac = await api('GET', '/api/apiclients'), st = Object.fromEntries(ac.items.map(x => [x.id, x])), canKey = ['admin', 'data'].includes(me().role), key = S.tab.apiKey;
     const origin = location.origin, sample = `curl -X POST ${origin}/v1/chat \\\n  -H "Authorization: Bearer <金鑰>" -H "Content-Type: application/json" \\\n  -d '{"customer_token":"${S.tab.ctok ? S.tab.ctok.token : '<App 登入系統簽發的客戶身分權杖>'}","text":"幣倍卡機場貴賓室可以用幾次"}'`;
     const idName = {token: 'App 簽章權杖', trusted: '呼叫端負責驗證'};
@@ -1857,9 +1859,11 @@ const P = {
       spec: [['name', '名稱', 'text'], ['owner', '負責單位', 'text'], ['channels', '可用通路', 'multi', () => D.channels.map(c => [c.id, c.name])], ['rate_per_min', '每分鐘上限', 'number', null, '超過回 429，並告知幾秒後再試'],
         ['daily_quota', '每日配額', 'number'], ['enabled', '狀態', 'bool', '啟用（取消勾選＝立刻拒絕這個用戶端的所有呼叫）'],
         ['identity', '客戶身分', 'select', [['token', 'App 登入系統簽章的權杖（對客通路建議）'], ['trusted', '呼叫端負責驗證（例如客服系統）']], '選「權杖」時，客戶是誰以權杖為準，不接受只帶 customer_id'],
-        ['handoff_to', '轉真人交給', 'select', () => [['', '（不發交接代碼）']].concat((D.api_clients || []).map(c => [c.id, c.name])), '轉真人時發一次性交接代碼，只有這個用戶端能用它讀交接內容'],
+        ['protocols', '標準協定', 'multi', [['mcp', 'MCP：讓對方平台的模型用 Agent 的查詢工具'], ['a2a', 'A2A：把客戶的一句話交給 FinPulse']], '行內其他 AI 平台用業界標準協定叫用（預設不開，要勾選才能用；寫入類動作一律不開放）'],
+        ['mcp_agent', 'MCP 用哪個 Agent', 'select', () => D.agents ? D.agents.map(a => [a.id, a.name]) : [['credit_card', '信用卡 Agent']], '對方平台拿到的是這個 Agent 在這個通路「可以交給模型」的查詢類工具'],
+                ['handoff_to', '轉真人交給', 'select', () => [['', '（不發交接代碼）']].concat((D.api_clients || []).map(c => [c.id, c.name])), '轉真人時發一次性交接代碼，只有這個用戶端能用它讀交接內容'],
         ['note', '用途說明', 'textarea', 2]],
-      blank: {name: '', owner: '', channels: ['staff'], rate_per_min: 60, daily_quota: 10000, enabled: true, identity: 'trusted', handoff_to: '', note: ''},
+      blank: {name: '', owner: '', channels: ['staff'], rate_per_min: 60, daily_quota: 10000, enabled: true, identity: 'trusted', protocols: [], mcp_agent: 'credit_card', handoff_to: '', note: ''},
       cols: [['用戶端', c => `<b>${esc(c.name)}</b><div class="mut sm">${c.id}・${esc(c.owner || '')}</div>`], ['通路', c => (c.channels || []).map(x => esc(byId('channels', x)?.name || x)).join('、') + `<div class="mut sm">客戶身分：${idName[c.identity || 'trusted']}</div>`],
         ['狀態', c => { const u = st[c.id] || {}; return c.enabled === false ? '<span class="tag bad">停用</span>' : u.has_key ? '<span class="tag ok">可呼叫</span>' + keyTag(u) : (u.keys || []).length ? '<span class="tag bad">金鑰已失效</span>' : '<span class="tag g">尚未發金鑰</span>'; }],
         ['今日用量', c => { const u = st[c.id] || {}; return `${(u.today || 0).toLocaleString('en-US')}<span class="mut">／${(c.daily_quota || 0).toLocaleString('en-US')}</span>${u.today_limited ? ` <span class="tag bad">被擋 ${u.today_limited}</span>` : ''}`; }],

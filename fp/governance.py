@@ -143,6 +143,8 @@ def validate(cfg, coll, body):
                 raise Invalid("「啟用」只能是 是／否")
             if body.get("identity", "trusted") not in ("token", "trusted"):
                 raise Invalid("「客戶身分」只能是 token（App 簽章權杖）或 trusted（呼叫端負責驗證）")
+            if not isinstance(body.get("protocols", []), list) or any(p not in ("mcp", "a2a") for p in body.get("protocols", [])):
+                raise Invalid("「標準協定」只能選 MCP、A2A")
             if body.get("mcp_agent") and body["mcp_agent"] not in cfg.get("agents", {}):
                 raise Invalid(f"MCP 用的 Agent {body['mcp_agent']} 不存在")
             if body.get("handoff_to") and body["handoff_to"] not in cfg.get("api_clients", {}):

@@ -440,7 +440,8 @@ def _v1_rpc(h, method, path, cfg):
     if method != "POST":  # 無狀態版 MCP 沒有 GET 串流與 DELETE session
         return 405, {"jsonrpc": "2.0", "id": None, "error": {"code": interop.INVALID_REQ, "message": "只接受 POST（無狀態版，沒有 GET 串流與 session）"}}, [("Allow", "POST")]
     origin = h.headers.get("Origin")
-    if origin and urlparse(origin).netloc not in {h.headers.get("Host", ""), h.headers.get("X-Forwarded-Host", "")}:  # 規格要求：防 DNS rebinding
+    hosts = {h.headers.get("Host", "")} | ({h.headers.get("X-Forwarded-Host", "")} if _trusted_peer(h.client_address[0]) else set())
+    if origin is not None and (origin == "null" or not urlparse(origin).netloc or urlparse(origin).netloc not in hosts):  # 規格要求驗 Origin；伺服器對伺服器不帶 Origin。真正的防線是 Bearer 金鑰
         return 403, {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": "來源不明的請求，已拒絕"}}, []
     client = None
     try:
@@ -455,7 +456,11 @@ def _v1_rpc(h, method, path, cfg):
         else:
             def chat(cid, chan, text, sid):
                 try:
-                    return _api_chat(h, cfg, client, cid, chan, text, sid)[0]
+                    out = _api_chat(h, cfg, client, cid, chan, text, sid)[0]
+                    st = STORE.q("SELECT state FROM sessions WHERE id=?", (out.get("session_id", ""),))
+                    if st and json.loads(st[0]["state"] or "{}").get("await"):
+                        out = dict(out, _await=True)  # 平台在等客戶回答：A2A 回 INPUT_REQUIRED
+                    return out
                 except apigw.ApiError as e:
                     raise interop.RpcError(e.status, -32000, e.message, {"code": e.code})
             code, out = interop.a2a_handle(STORE, cfg, client, h.headers, h.body, chat, version=__version__)
@@ -533,6 +538,9 @@ def _api_chat(h, cfg, client, cid, chan, text, sid, simulated=False, polish=True
         own = STORE.q("SELECT customer_id, channel FROM sessions WHERE id=?", (str(sid),))
         if own and (own[0]["customer_id"], own[0]["channel"]) != (cid, chan):
             raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不屬於這位客戶或這個通路，請開新的對話")
+        first = STORE.q("SELECT id FROM conversations WHERE session_id=? ORDER BY id LIMIT 1", (str(sid),)) if own else []
+        if first and not apigw.owns(STORE, first[0]["id"], client):  # 別的用戶端（或管理畫面）開的對話接不上（A2A 的 contextId 是公開欄位，獨立審查）
+            raise apigw.ApiError(409, "session_mismatch", "這個 session_id 不是這個用戶端開的，請開新的對話")
     try:
         with (contextlib.nullcontext() if locked else _session_lock(str(sid) if sid else None)):  # 同一段對話一次只跑一則：前一題（含先回後補的背景那一則）存好狀態，追問才接得上
             res = runtime.turn(STORE, cid, text[:500], channel=chan, session_id=sid, polish=polish, typed_consent=False,  # App 端沒有確認卡：不走打字同意
@@ -752,10 +760,14 @@ def apiclients_try(req, cid):
 def interop_try(req):
     """對內標準介面試打（不發金鑰）：用「行內 AI 助理平台」用戶端的設定，實際跑一次 MCP（server/discover → tools/list → tools/call）
     與 A2A（Agent 名片 → SendMessage），回傳每一步的請求與回應，讓人看到別的平台會收到什麼。客戶固定示範客戶 C001、對話標成模擬、不寫查詢稽核。"""
+    if req.user.get("role") not in ("admin", "data"):  # 和金鑰管理同一群人（獨立審查：PM 不該能讓平台去查客戶資料）
+        raise Http(403, "只有系統管理員與數據團隊可以試打對內標準介面")
+    limit(req, "customer_view")  # 試打會查（模擬）客戶資料：和查看客戶資料同一個上限
     cfg = STORE.snapshot()
-    cl = next((c for c in apigw.clients(cfg).values() if c.get("mcp_agent") and c.get("enabled", True)), None)
+    cl = next((c for c in apigw.clients(cfg).values() if {"mcp", "a2a"} <= set(c.get("protocols") or []) and c.get("enabled", True)), None)
     if not cl:
-        raise Http(400, "沒有設定 MCP 用的 API 用戶端（用戶端設定 mcp_agent）")
+        raise Http(400, "沒有同時開放 MCP 與 A2A 的 API 用戶端（用戶端設定「標準協定」）")
+    STORE.audit(req.user["id"], "試打對內標準介面", cl["id"], "MCP＋A2A，示範客戶 C001、模擬資料（MockBank），對話標成模擬")
     meta = {"io.modelcontextprotocol/protocolVersion": interop.MCP_VERSION, "io.modelcontextprotocol/clientInfo": {"name": "行內 AI 助理平台（試打）", "version": "1.0"},
             "io.modelcontextprotocol/clientCapabilities": {}}
     if cl.get("identity") != "token":
@@ -766,7 +778,7 @@ def interop_try(req):
             hdr["X-Customer-Token"] = identity.sign("C001")
         except Exception:  # noqa: BLE001  正式環境平台不代簽客戶權杖：試打照樣跑，工具會回「要帶客戶身分權杖」
             pass
-    bank, steps = connectors.bank(cfg), []
+    bank, steps = MockBank(cfg), []  # 試打一律用模擬資料：正式環境也不會因為試打去查行內系統
 
     class H(dict):
         def get(self, k, d=None):
@@ -787,7 +799,7 @@ def interop_try(req):
     steps.append({"title": "5. 讀 Agent 名片（A2A）", "proto": "A2A", "request": {"method": "GET", "path": "/.well-known/agent-card.json"}, "status": 200, "body": card})
 
     def chat(cid, chan, text, sid):
-        res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=True, simulated=True, typed_consent=False)  # 試打不算進成效數字
+        res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=True, simulated=True, typed_consent=False, bank=bank)  # 試打不算進成效數字、只用模擬資料
         return apigw.public_reply(res, cfg["channels"][chan], cat=actions.catalog(cfg), acfg=cfg["settings"].get("actions"), ref=apigw.conv_ref(STORE, res["conv_id"]), cfg=cfg)
     body = {"jsonrpc": "2.0", "id": "a2a-1", "method": "SendMessage", "params": {"message": {"role": "ROLE_USER", "messageId": "m-1", "parts": [{"text": "下週去東京刷哪張卡最划算？"}],
                                                                                          **({"metadata": {"customerId": "C001"}} if cl.get("identity") != "token" else {})}}}
@@ -2703,8 +2715,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self.body = self._read_body(64 * 1024)
                 if not isinstance(self.body, dict):
-                    raise BadBody(400, "請求內容不是合法的 JSON 物件")
+                    raise BadBody(400, "請求內容不是合法的 JSON 物件（不支援批次）")
             except BadBody as e:
+                if u.path in ("/v1/mcp", "/v1/a2a"):  # JSON-RPC 端點：錯誤也用 JSON-RPC 格式（-32700 解析失敗、-32600 不是單一請求）
+                    rpc = interop.PARSE if "JSON" in e.msg and "物件" not in e.msg else interop.INVALID_REQ
+                    return self._send(e.code, {"jsonrpc": "2.0", "id": None, "error": {"code": rpc, "message": e.msg}})
                 return self._send(e.code, {"error": {"code": "too_large" if e.code == 413 else "bad_request", "message": e.msg}})
             code, out, headers = _v1(self, method, u.path)
             return self._send(code, out, headers=headers)

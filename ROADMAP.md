@@ -19,6 +19,7 @@
 
 ## 主線（依順序）
 
+**2026-12-04 進度（四）**：依獨立審查修主線 8 兩步（0.27.29：4 必修＋8 應做）。
 **2026-12-04 進度（三）**：主線 8 第三步（0.27.28）：MCP（2026-07-28 無狀態版）＋A2A（v1.0）對內標準介面。
 **2026-12-04 進度（二）**：主線 8 第二步（0.27.27）：脈絡多帶金額、只套用到設了 carry 的情境、情境頁可勾選、交接次數進看板與 /metrics。
 **2026-12-04 進度**：主線 7 稽核鏈外部錨點（V11）完成（0.27.23：刪尾、整條重算拿外部錨點對得出來、背景比對與告警、離線比對工具、竄改演練＋示範第 17 段）。主線 2 成效報告與匯出不再讀整張表（0.27.24：10 萬則時報告 718→299 毫秒、看報告時發問最慢 456→96 毫秒）。主線 8 第一步多 Agent 接力（0.27.25，示範第 18 段）。依獨立審查修 5 項必修＋5 項應做（0.27.26）。
@@ -186,7 +187,7 @@ IT 第一個問題一定是「撐得住嗎」。用數字回答，不用口頭�
 - 2026-12-02 審查應做併入：V8 讀逐字稿（`/api/conversations/{id}`、`?limit=5000`、`/otlp`）寫稽核、稽核頁限資安／稽核角色（PM、數據團隊現在讀得到）；V10 備份還原、保存期限、資料庫加密、WAL（上一期 S5／T6 再提）；V11 稽核鏈刪尾偵測（刪最後 2 筆仍驗證 ok）、未設 `FP_AUDIT_KEY` 畫面警示、示範模式 `/api/reset` 清空稽核要寫清楚（上一期 T5 再提）；V12 logging 模組、存取紀錄、metrics、告警通道（現在只進稽核表）；V15 `FP_ENV=prod` 強制 `FP_LLM_ALLOW`、模型連線錯誤訊息統一（現在分得出內網埠開沒開）、連線用檢查時解析到的位址（防 DNS rebinding）；可考慮：`Server` 標頭露 Python 版本、HTTP/1.0、501 預設頁沒安全標頭、`/healthz` 露版本、靜態檔不壓縮、`test_knowledge` 在 `FP_POP_N=30000` 時寫死 S0500000 會錯。
 
 ### 8. 多 Agent 協作　〔主管〕
-- [x] 第三步（0.27.28）：對內標準介面——MCP 2026-07-28 無狀態版 `POST /v1/mcp`（server/discover、tools/list、tools/call；照規格驗 MCP-Protocol-Version／Mcp-Method／Mcp-Name、-32020／-32022；只開查詢類工具，和模型規劃同一份清單、參數檢查與閘道）＋A2A v1.0（相容 v0.3）名片 `/.well-known/agent-card.json` 與 `POST /v1/a2a`（SendMessage／GetTask，走 /v1/chat 同一套流程、contextId 接續）；認證沿用 /v1、查客戶資料寫稽核、`/metrics` 計數、OpenAPI；對外 API 頁「實際走一次」、示範第 18 段最後一步；種子用戶端「行內 AI 助理平台」。⬜ 剩：OIDC／mTLS（正式由 API 閘道）、A2A 串流（SendStreamingMessage）與長任務、MCP resources（知識庫筆記）與 tasks 擴充、`subscriptions/listen`（工具清單變更通知）、外部 Agent 登錄（FinPulse 叫用別人的 Agent）。
+- [x] 第三步（0.27.28）：對內標準介面——MCP 2026-07-28 無狀態版 `POST /v1/mcp`（server/discover、tools/list、tools/call；照規格驗 MCP-Protocol-Version／Mcp-Method／Mcp-Name、-32020／-32022；只開查詢類工具，和模型規劃同一份清單、參數檢查與閘道）＋A2A v1.0（相容 v0.3）名片 `/.well-known/agent-card.json` 與 `POST /v1/a2a`（SendMessage／GetTask，走 /v1/chat 同一套流程、contextId 接續）；認證沿用 /v1、查客戶資料寫稽核、`/metrics` 計數、OpenAPI；對外 API 頁「實際走一次」、示範第 18 段最後一步；種子用戶端「行內 AI 助理平台」。✅（0.27.29，獨立審查）已花掉的錢不沿用、海外消費講額度夠不夠、MCP 每個工具都留稽核、怪參數不 500、斷線不露例外、標準協定要逐一勾選、對話接續綁用戶端、試打限角色＋稽核＋模擬資料、A2A 時間與 INPUT_REQUIRED。⬜ 剩：只講「下個月要刷 5 萬」（沒地區）接不住；名片 securitySchemes 改 v1.0 格式；/v1 與 A2A metadata 帶「沿用了什麼」（只加欄位）；Origin 允許清單；OIDC／mTLS（正式由 API 閘道）、A2A 串流（SendStreamingMessage）與長任務、MCP resources（知識庫筆記）與 tasks 擴充、`subscriptions/listen`（工具清單變更通知）、外部 Agent 登錄（FinPulse 叫用別人的 Agent）。
 - [x] 第二步（0.27.27）：脈絡多帶金額與出發日（「下週去東京大概刷 5 萬」→ 外匯 → 市場 → 交回信用卡問額度，直接拿 5 萬比）；借來的脈絡只套用到設了 carry 的情境；情境頁「接手時沿用」勾選欄（變更單檢查種類）、缺口診斷認得；同一個 Agent 沿用也標「↪ 沿用」；交接與沿用次數進計數器（rollup VERSION 3）→ 即時看板、總覽 API、`/metrics` 的 `finpulse_agent_handoffs_total{from_agent,to_agent}`；示範第 18 段；題庫 r95、r96，基準 137。
 - [x] 第一步（0.27.25）：同一段對話換 Agent 接手時帶過去客戶講過的脈絡（情境設定 `carry`，先做「地區」，最多三句、這句講的優先）；交接紀錄進執行軌跡（`agent.handoff` 節點）、對話泡泡「↪」、即時看板；示範第 18 段（行員助理：信用卡 → 外匯 → 市場資訊 → 交回信用卡）；題庫 r93、r94。⬜ 剩：`/v1` 是否加交接欄位（對外承諾，要先定格式）；脈絡帶「卡片」（現在靠 card_ctx 兩句）；理財 Agent（要先有公開商品資料與工具）；A2A／MCP 對內介面 ✅（0.27.28）。
 - 信用卡、外匯、理財 Agent 在同一段對話裡交接，脈絡不中斷（「換匯的部分交給外匯助理」）。

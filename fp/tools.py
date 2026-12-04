@@ -28,13 +28,18 @@ def tool(id):
 CARRY_KINDS = {"region": "地區", "amount": "金額", "travel_date": "出發日"}
 
 
+SPENT = re.compile(r"上個?月|上週|上禮拜|上次|昨天|前天|去年|之前|已經|刷了|花了|買了|付了|繳了|消費了|用了")
+
+
 def carry_said(U, ctx):
     """這一句客戶自己講了哪些可以沿用的脈絡。「額度調高到 10 萬」的 10 萬是想要的額度、不是要刷的金額，不沿用。"""
     said = {}
     if U.get("region"):
         said["region"] = U["region"]
     # 金額只記「要花多少」：同一句有講去哪裡、在哪刷，或本來就在談額度。帳單、分期、繳款的金額不沿用到別的情境（避免「分期 5,000」被當成要刷的錢）
-    spend = U.get("region") or U.get("category") or "LIMIT" in (U.get("ids") or [])
+    # 已經花掉的錢（「上個月在日本刷了 5 萬」）、問消費／回饋／帳單的金額也不是「要刷多少」（獨立審查）
+    ids = set(U.get("ids") or [])
+    spend = (U.get("region") or U.get("category") or "LIMIT" in ids) and not (ids & {"SPEND", "REWARD", "BILL", "INSTALL", "POINTS"}) and not SPENT.search(ctx.text or "")
     if U.get("amount") and spend and not TARGET_LIMIT.search(ctx.text or ""):
         said["amount"] = U["amount"]
     if ctx.travel_date:
@@ -632,6 +637,8 @@ def check_limit(ctx):
     card = next((k for k in cards if k["id"] == cid), cards[0])
     ctx.access("帳務 T24", "可用額度", f"{_nm(ctx, card['id'])} 約 {expr.fmt_nt(card['avail'])}・信用額度 {expr.fmt_nt(card['limit'])}")
     amount, target = ctx.amount, None
+    if amount and amount == ctx.U.get("amount") and SPENT.search(ctx.text or ""):  # 「上個月刷了 5 萬」是已經花掉的，不是要刷的（獨立審查）
+        amount = None
     if amount and TARGET_LIMIT.search(ctx.text or ""):  # 「額度調高到 10 萬」：10 萬是想要的額度，不是要刷的金額（審查 R1）
         amount, target = None, ctx.amount
     out = {"card": card["id"], "avail": card["avail"], "limit": card["limit"], "amount": amount, "target": target, "lower": bool(target and LOWER_LIMIT.search(ctx.text or "")), "enough": None, "gap": 0, "alt": None, "last_trip": 0, "calc": ""}
@@ -697,9 +704,12 @@ def fx_quote(ctx):
     q = ctx.cfg["settings"]["business"]["fx"].get(code)
     if not q:  # 沒有這個幣別的牌告：照實說，不要默默換成美元（獨立審查）
         ctx.access("匯率系統（模擬）", f"{code} 牌告", "查無資料")
-        return {"code": code, "rate": "依官網公告", "trend": "目前查不到這個幣別的牌告"}
+        return {"code": code, "name": FX_NAMES.get(code, code), "rate": "依官網公告", "trend": "目前查不到這個幣別的牌告"}
     ctx.access("匯率系統（模擬）", f"{code} 牌告", f"{q['rate']}（{q['trend']}）")
-    return dict(q, code=code)
+    return dict(q, code=code, name=FX_NAMES.get(code, code))
+
+
+FX_NAMES = {"JPY": "日圓", "KRW": "韓元", "EUR": "歐元", "USD": "美元"}
 
 
 @tool("search_knowledge")

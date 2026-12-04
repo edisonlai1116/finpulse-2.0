@@ -94,6 +94,15 @@ def _envelope(body):
 
 # ---------------------------------------------------------------- MCP
 
+PROTOCOLS = {"mcp": "MCP（拿工具）", "a2a": "A2A（交給 Agent）"}
+
+
+def allowed(client, proto):
+    """用戶端要明確開放才能用（用戶端設定 protocols），新的叫用路徑一律最小授權（獨立審查）。"""
+    if proto not in (client.get("protocols") or []):
+        raise RpcError(403, -32000, f"這個用戶端沒有開放 {PROTOCOLS[proto]}，請平台管理者在用戶端設定勾選（高風險變更，需覆核）", {"code": "protocol_not_enabled"})
+
+
 def mcp_agent(cfg, client):
     """這個用戶端用哪個 Agent 的工具（用戶端設定 mcp_agent，預設信用卡 Agent）。要已上架。"""
     aid = client.get("mcp_agent") or "credit_card"
@@ -149,6 +158,7 @@ def mcp_handle(store, cfg, client, headers, body, bank, version="", audit=True):
             raise RpcError(400, UNSUPPORTED_VERSION, "Unsupported protocol version", {"supported": MCP_SUPPORTED, "requested": str(want)})
         if hv != want:
             raise RpcError(400, HEADER_MISMATCH, "MCP-Protocol-Version 標頭和 _meta 的版本不同")
+        allowed(client, "mcp")
         if method == "server/discover":
             res = {"supportedVersions": MCP_SUPPORTED, "capabilities": {"tools": {}},
                    "instructions": ("永豐 FinPulse 的信用卡查詢工具（PoC，資料全部是模擬的）。每個工具都要在 why 用一句白話說明為什麼要查（會給稽核人員看）。"
@@ -193,8 +203,9 @@ def _customer(client, headers, given):
         raise RpcError(e.status, -32000, e.message, {"code": e.code})
 
 
-def _note(store, client, cid, what, detail):
-    k = (client["id"], cid, what)
+def _note(store, client, cid, what, detail, key=""):
+    """讀客戶資料寫稽核：同一個用戶端、同一位客戶、同一個工具 10 分鐘一筆（不同工具各自一筆）。"""
+    k = (client["id"], cid, what, key)
     t = time.time()
     with _lock:
         if t - _noted.get(k, 0) < AUDIT_EVERY_S:
@@ -214,18 +225,26 @@ def _call_tool(store, cfg, client, headers, meta, name, args, bank, audit):
     from . import ratelimit
     ok, wait = ratelimit.check(cfg, "v1_customer", f"{client['id']}:{cid}")
     if not ok:
+        from . import apigw
+        apigw.refund(store, client)  # 一位客戶查太多不能把整個用戶端的額度吃光（同 /v1）
         raise RpcError(429, -32000, f"這位客戶的查詢太頻繁，請 {wait} 秒後再試", {"retryAfter": wait})
+    from . import connectors
     try:
         bank.customer(cid)
     except KeyError:
         raise RpcError(404, -32000, "找不到這位客戶", {"code": "customer_not_found"})
+    except connectors.Unavailable:  # 行內系統查不到：和工具查不到同一種回法（工具結果 isError），照實說查不到
+        return {"content": [{"type": "text", "text": "不能使用：這項資料目前查不到（行內系統暫時無法回應），請稍後再試"}], "isError": True}
     q = str(args.get("query") or "")[:60]
     ctx = tools.Ctx(cfg, bank, cid, semantic.understand(cfg, q), {"shown": []}, q, ch)
     steps, evidence, cites, writes = [], [], [], []
-    text, _ = planner._exec(ctx, cfg, agent, {"id": "mcp", "name": name, "args": args}, avail, {}, steps, evidence, cites, writes, lambda t: t, False)  # 和模型規劃同一套檢查與閘道
+    try:
+        text, _ = planner._exec(ctx, cfg, agent, {"id": "mcp", "name": name, "args": args}, avail, {}, steps, evidence, cites, writes, lambda t: t, False)  # 和模型規劃同一套檢查與閘道
+    except (TypeError, ValueError, OverflowError, AttributeError):  # 參數型別怪異：白話錯誤，不是 500
+        raise RpcError(200, BAD_PARAMS, "參數格式不對，請照 tools/list 的 inputSchema")
     st = steps[-1] if steps else {"status": "error", "note": "沒有執行"}
     if audit:
-        _note(store, client, cid, "MCP 工具查詢客戶資料", f"{name}（{st.get('title', name)}）・原因：{str(args.get('why') or '')[:60] or '未說明'}")
+        _note(store, client, cid, "MCP 工具查詢客戶資料", f"{name}（{st.get('title', name)}）・原因：{str(args.get('why') or '')[:60] or '未說明'}", key=name)
     if st.get("status") != "ok":
         return {"content": [{"type": "text", "text": "不能使用：" + str(st.get("note") or "這項資料目前查不到")}], "isError": True}
     try:
@@ -246,7 +265,7 @@ def agent_card(cfg, base, version=""):
     sk = cfg.get("skills", {})
     skills = []
     for a in sorted(pub, key=lambda a: a["id"]):
-        mine = [sk[s] for s in a.get("skills", []) if s in sk and sk[s].get("enabled", True)]
+        mine = [sk[s] for s in a.get("skills", []) if s in sk and sk[s].get("enabled", True) and sk[s].get("risk") != "高" and "範圍外" not in sk[s].get("name", "")]  # 名片公開：不放客訴、範圍外的範例
         skills.append({"id": a["id"], "name": a["name"], "description": a.get("desc", ""),
                        "tags": [s["name"] for s in mine][:12], "examples": [e for s in mine for e in (s.get("examples") or [])[:1]][:4],
                        "inputModes": ["text/plain"], "outputModes": ["text/markdown", "text/plain"]})
@@ -275,16 +294,28 @@ def _a2a_text(msg):
     return t[:500]
 
 
+def _not_found(tid, v1):
+    return [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "TASK_NOT_FOUND", "domain": "a2a-protocol.org", "metadata": {"taskId": str(tid or "")[:64]}}] if v1 else None
+
+
 STATE = {"completed": ("TASK_STATE_COMPLETED", "completed"), "input": ("TASK_STATE_INPUT_REQUIRED", "input-required")}
 
 
+def _rfc3339(at=""):
+    """A2A 的時間要 RFC 3339（2026-12-04T09:30:46+08:00）；資料庫存的是本地時間「YYYY-MM-DD HH:MM:SS」。"""
+    t = time.localtime(time.mktime(time.strptime(at[:19], "%Y-%m-%d %H:%M:%S"))) if at else time.localtime()
+    z = time.strftime("%z", t) or "+0000"
+    return time.strftime("%Y-%m-%dT%H:%M:%S", t) + z[:3] + ":" + z[3:]
+
+
 def _task(out, v1, created=""):
-    """把 /v1 的對外回應包成 A2A Task。轉真人、需要客戶同意的代辦都放在 metadata，交給對方系統處理。"""
+    """把 /v1 的對外回應包成 A2A Task。轉真人、需要客戶同意的代辦都放在 metadata，交給對方系統處理。
+    平台在等客戶回答（「是哪一張不見了？」）時狀態是 INPUT_REQUIRED，對方 Agent 才知道要再問客戶。"""
     md = "\n\n".join(m["text"] for m in out.get("messages", []) if m.get("text"))
-    state = STATE["completed"][0 if v1 else 1]
+    state = STATE["input" if out.get("_await") else "completed"][0 if v1 else 1]
     part = {"text": md, "mediaType": "text/markdown"} if v1 else {"kind": "text", "text": md}
     task = {"id": out.get("conversation_ref") or str(out.get("conversation_id", "")), "contextId": out.get("session_id", ""),
-            "status": {"state": state, "timestamp": created or time.strftime("%Y-%m-%dT%H:%M:%S%z")},
+            "status": {"state": state, "timestamp": _rfc3339(created)},
             "artifacts": [{"artifactId": "reply", "name": "回覆", "parts": [part]}],
             "metadata": {k: out.get(k) for k in ("answered", "handoff", "risk", "agents", "actions", "action_items", "sources", "generated_by", "disclosure", "handoff_code") if k in out}}
     if not v1:
@@ -303,6 +334,7 @@ def a2a_handle(store, cfg, client, headers, body, chat, version=""):
         if hv and hv not in A2A_VERSIONS:
             raise RpcError(400, VERSION_NOT_SUPPORTED, "不支援這個 A2A 版本", {"supported": list(A2A_VERSIONS), "requested": hv[:16]})
         v1 = hv == "1.0" or method in ("SendMessage", "GetTask")
+        allowed(client, "a2a")
         ch = mcp_channel(cfg, client)
         if method in ("SendMessage", "message/send"):
             msg = params.get("message") or {}
@@ -318,10 +350,10 @@ def a2a_handle(store, cfg, client, headers, body, chat, version=""):
             from . import apigw
             conv = apigw.resolve_conv(store, params.get("id"))
             if not conv or not apigw.owns(store, conv, client):  # 不是這個用戶端開的對話：一律當成找不到
-                raise RpcError(200, TASK_NOT_FOUND, "Task not found", [{"reason": "TASK_NOT_FOUND", "domain": "a2a-protocol.org"}] if v1 else None)
+                raise RpcError(200, TASK_NOT_FOUND, "Task not found", _not_found(params.get("id"), v1))
             row = store.q("SELECT id, session_id, customer_id, reply, ok, handoff, risk, agents, at FROM conversations WHERE id=?", (conv,))[0]
             if client.get("identity") == "token" and _customer(client, headers, "") != row["customer_id"]:
-                raise RpcError(200, TASK_NOT_FOUND, "Task not found", [{"reason": "TASK_NOT_FOUND", "domain": "a2a-protocol.org"}] if v1 else None)
+                raise RpcError(200, TASK_NOT_FOUND, "Task not found", _not_found(params.get("id"), v1))
             rp = json.loads(row["reply"] or "{}")
             out = {"conversation_ref": apigw.conv_ref(store, conv), "session_id": row["session_id"], "answered": bool(row["ok"]), "handoff": bool(row["handoff"]),
                    "risk": row["risk"], "agents": [a for a in (row["agents"] or "").split("、") if a],

@@ -23,7 +23,7 @@ import re
 import threading
 import time
 
-from . import guards, llm, semantic, tools
+from . import connectors, guards, llm, semantic, tools
 
 DEFAULT = {"enabled": True, "when": "complex", "max_calls": 6, "max_rounds": 4, "budget_s": 15, "multi": False,
            "words": ["要先", "先做", "該怎麼", "怎麼安排", "怎麼準備", "要準備", "要做什麼", "要注意什麼", "哪些步驟", "步驟"]}
@@ -145,7 +145,7 @@ def _apply(ctx, cfg, tid, args):
         if k == "why" or k not in allowed:
             continue
         if k in ("region", "topic"):
-            if v not in regions and not (k == "topic" and v == "ALL"):
+            if not isinstance(v, str) or v not in regions and not (k == "topic" and v == "ALL"):
                 return None, None, f"地區代號「{v}」不在清單裡"
             if k == "region":
                 ctx.region = v
@@ -154,35 +154,39 @@ def _apply(ctx, cfg, tid, args):
             shown[k] = regions.get(v, "全部")
         elif k == "days_from_now":
             try:
-                n = int(v)
-            except (TypeError, ValueError):
+                n = int(v) if isinstance(v, (int, str)) and not isinstance(v, bool) else None
+                if n is None:
+                    raise TypeError
+            except (TypeError, ValueError, OverflowError):
                 return None, None, "出發天數要是整數"
             if not 0 <= n <= 365:
                 return None, None, "出發天數要在 0 到 365 天之間"
             ctx.travel_date = (datetime.date.fromisoformat(ctx.today) + datetime.timedelta(days=n)).isoformat()
             shown["出發日"] = ctx.travel_date[5:].replace("-", "/")
         elif k == "month":
-            if v not in ("this", "last"):
+            if not isinstance(v, str) or v not in ("this", "last"):
                 return None, None, "月份只能是本月或上月"
             biz = cfg["settings"]["business"]
             ctx.month = biz["this_month"] if v == "this" else biz["last_month"]
             shown["月份"] = "本月" if v == "this" else "上月"
         elif k == "amount":
             try:
-                n = int(float(v))
-            except (TypeError, ValueError):
+                n = int(float(v)) if isinstance(v, (int, float, str)) and not isinstance(v, bool) else None
+                if n is None:
+                    raise TypeError
+            except (TypeError, ValueError, OverflowError):  # 對內 MCP 也走這裡：任何型別都要回白話錯誤，不能變成 500（獨立審查）
                 return None, None, "金額要是數字"
             if not 1 <= n <= 10000000:
                 return None, None, "金額超出合理範圍"
             ctx.amount = n
             shown["金額"] = f"NT${n:,}"
         elif k == "periods":
-            if v not in (3, 6, 12, 24):
+            if isinstance(v, bool) or v not in (3, 6, 12, 24):
                 return None, None, "分期期數只能是 3、6、12、24"
             ctx.periods = v
             shown["期數"] = v
         elif k == "kind":
-            if v not in ("lounge", "pickup"):
+            if not isinstance(v, str) or v not in ("lounge", "pickup"):
                 return None, None, "權益種類只能是機場貴賓室或機場接送"
             kw["kind"] = v
             shown["權益"] = "機場貴賓室" if v == "lounge" else "機場接送"
@@ -314,8 +318,11 @@ def _exec(ctx, cfg, agent, c, avail, cache, steps, evidence, cites, writes, hide
         except tools.ToolDenied as e:
             step.update(status="denied", note=str(e))
             return json.dumps({"錯誤": "不能使用：" + str(e)}, ensure_ascii=False), 0
-        except Exception as e:  # 工具內部錯誤：告訴模型這項查不到，不讓整個回答失敗
-            step.update(status="error", note=f"查詢失敗（{type(e).__name__}）")
+        except connectors.Unavailable:  # 行內系統查不到：照實說查不到（不能當成 0 或「沒有」），不露例外類別
+            step.update(status="error", note="這項資料目前查不到（行內系統暫時無法回應）", core_down=True)
+            return json.dumps({"錯誤": "這項資料目前查不到（行內系統暫時無法回應）"}, ensure_ascii=False), 0
+        except Exception:  # 工具內部錯誤：告訴模型這項查不到，不讓整個回答失敗（不露例外類別）
+            step.update(status="error", note="查詢失敗（內部錯誤）")
             return json.dumps({"錯誤": "這項資料目前查不到"}, ensure_ascii=False), 0
     finally:  # 還原執行環境：模型查的東西（地區、金額、知識庫段落…）不能影響規則模式的回覆與下一題的承接
         for k in _CTX_ATTRS:

@@ -85,7 +85,9 @@ def scenario(cfg, agent, active=None):
                     "text": "全部是唯讀的查詢、計算與檢索；不能寫入、不能送出申請、不能交易" if not writes else "可寫入的工具：" + "、".join(
                         t["title"] + ("（每次要客戶當下同意並留紀錄）" if "同意" in t.get("permission", "") else "") for t in tools if action_level(t)) + "；其餘唯讀，不能送出申請或交易"},
         "outputs": [{"name": c["name"], "audience": c.get("audience", ""), "status": c.get("status", ""), "external": c in external, "disclosure": c.get("disclosure", ""), "disclosure_rules": c.get("disclosure_rules", "")} for c in chans]
-                   + [{"name": f"API 用戶端：{c['name']}", "audience": f"{c.get('owner', '')}・每分鐘上限 {c.get('rate_per_min')}・每日 {c.get('daily_quota')}", "status": "", "external": False, "disclosure": ""}
+                   + [{"name": f"API 用戶端：{c['name']}", "audience": f"{c.get('owner', '')}・每分鐘上限 {c.get('rate_per_min')}・每日 {c.get('daily_quota')}"
+                       + ("・標準協定 " + "、".join(p.upper() for p in c.get("protocols") or []) + ("（MCP 只開查詢類工具）" if "mcp" in (c.get("protocols") or []) else "") if c.get("protocols") else ""),
+                       "status": "", "external": False, "disclosure": ""}
                       for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True) and set(c.get("channels", [])) & set(agent.get("channels", []))]
                    + [{"name": "對話紀錄與執行軌跡", "audience": "平台內，供審核與稽核", "status": "", "external": False, "disclosure": ""}]
                    + [{"name": f"回覆潤飾模型：{model}", "audience": "內容會送到行外的模型服務" if outside else "行內或地端" if active and active.get("source") != "rules" else "未使用模型，回覆由規則產生",
@@ -184,7 +186,7 @@ def evidence(store, cfg, active=None, facts=None):
                                                                                        for c in a.get("channels", []) for f in planner.specs(cfg, a, c)}),
         "disclosure": [[c["name"], bool(c.get("disclosure"))] for c in chans],
         "model": active or {"source": "rules", "label": "規則草稿", "model": ""},
-        "api_clients": len([c for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True)]), "api_keys": _n(store, "SELECT COUNT(*) n FROM api_keys"),
+        "api_clients": len([c for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True)]), "interop_clients": len([c for c in (cfg.get("api_clients") or {}).values() if c.get("enabled", True) and c.get("protocols")]), "api_keys": _n(store, "SELECT COUNT(*) n FROM api_keys"),
         "api_limited": _n(store, "SELECT COALESCE(SUM(limited),0) n FROM api_usage"),
         "auth_mode": accounts.mode(store), "policy": accounts.policy(cfg), "identities": len([a for a in cfg["agents"].values() if a.get("identity")]),
         "sso_domains": sorted(accounts.sso_domains()), "rate_limit": ratelimit.enabled(), "limits": cfg["settings"].get("limits") or {},
@@ -287,7 +289,8 @@ def controls(e):
         _item(B, "安全控管｜設備與執行環境、網路", "限制執行環境與可連線的對象", "後端只用 Python 內建函式庫、可離線執行；對外連線只有「模型」頁設定的端點", TODO,
               f"目前模型：{e['model']['label']}", "網路區隔、主機強化、容器與金鑰管理屬於部署，要依行內環境設計"),
         _item(B, "安全控管｜身分", "其他系統來呼叫時要驗證身分、限制用量", "對外 API 每個用戶端一把金鑰（只存雜湊，可重新產生與撤銷）、限定可用通路、每分鐘上限與每日配額；新增用戶端要覆核", OK,
-              f"啟用中的用戶端 {e['api_clients']} 個、已發金鑰 {e['api_keys']} 把；被限流擋下 {e['api_limited']} 次", "限流計數放在單一主機的記憶體；多台主機要改用共用的計數服務。正式環境建議再放到行內 API 管理平台後面（mTLS、IP 白名單）", "api"),
+              f"啟用中的用戶端 {e['api_clients']} 個、已發金鑰 {e['api_keys']} 把；被限流擋下 {e['api_limited']} 次；開放 MCP／A2A 標準協定的 {e['interop_clients']} 個（要逐一勾選、和 /v1 同一套金鑰與客戶權杖，MCP 不開寫入類工具）",
+              "限流計數放在單一主機的記憶體；多台主機要改用共用的計數服務。正式環境建議再放到行內 API 管理平台後面（mTLS、IP 白名單）；MCP／A2A 的 OIDC 身分交給 API 閘道", "api"),
         _item(B, "安全控管｜應用與工作負載", "限制可呼叫的工具（最小權限）", "Agent 只能透過工具閘道取資料；沒授權的工具呼叫不到；上架前檢查情境需要的工具都已授權", OK,
               f"工具 {e['tools']} 個，全部登記來源與權限" + (f"；模型規劃模式可自己挑的只有 {len(e['plan_tools'])} 個查詢類工具，寫入類與核准文案不交給模型" if e["plan_on"] else "；模型規劃模式已關閉"), "", "tools"),
         _item(B, "安全控管｜資料", "保護敏感資料", "輸入個資遮蔽、工具唯讀、輪廓只取級距、對客內容只引用有來源的已發布筆記", OK if e["pii"] else PART,
