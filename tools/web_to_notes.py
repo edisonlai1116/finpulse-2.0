@@ -2,6 +2,7 @@
 
     python tools/web_to_notes.py            # 寫進 knowledge/，並印出報告
     python tools/web_to_notes.py --dry      # 只印報告，不寫檔
+    python tools/web_to_notes.py --pages var/crawl/pages_firecrawl.json --all-site   # 用 Firecrawl 抓的全站（tools/firecrawl_sinopac.py）
 
 規則：
   - 一個網頁一篇筆記；來源（source）是該網頁、查核日（checked）是抓取日、來源等級「官網」，標籤加「官網擷取」。
@@ -10,6 +11,8 @@
   - 已經有人工整理筆記的卡片與活動（knowledge/ 裡 source 是同一個網址、或標題就是這張卡），不另開一篇：
     把官網全文併到那篇的後面，來源改成官網；人工整理的重點保留在最前面。重點裡的數字對不到官網原文的，列在報告裡請人檢查。
   - 用固定的 id（網址雜湊），重跑會覆蓋同一篇，不會越長越多。
+  - --all-site：信用卡以外的業務（存款外匯、貸款、財富管理…，頁面的 area 欄位）也收，但一律是「草稿」、標籤「其他業務」＋業務名稱，
+    要有人在知識庫按發布才會被引用——信用卡 Agent 的回答不會被其他業務的頁面蓋過。沒加這個參數時照舊只收信用卡相關的頁面。
 """
 import hashlib
 import json
@@ -219,7 +222,7 @@ def found(x, text):
     return any(re.search(r"(?<![\d,.])" + re.escape(f) + r"(?![\d,])", flat) for f in forms)
 
 
-def build(pages, existing, today):
+def build(pages, existing, today, all_site=False):
     by_source = {n.get("source", "").rstrip("/"): n for n in existing}
     by_title = {}
     for n in existing:
@@ -243,7 +246,11 @@ def build(pages, existing, today):
             continue
         if not title or GENERIC_TITLE.match(title):
             continue
-        why = admit(p, title)
+        other = p.get("area") not in (None, "信用卡")  # Firecrawl 全站擷取：信用卡以外的業務
+        if other and not all_site:
+            report["off"].append({"url": p["url"], "title": title, "why": f"非信用卡業務（{p['area']}），加 --all-site 才收成草稿"})
+            continue
+        why = admit(p, title) if not other else ("英文頁面" if len(re.findall(r"[\u4e00-\u9fff]", md)) < len(md) * 0.08 else None)
         if why:
             report["off"].append({"url": p["url"], "title": title, "why": why})
             continue
@@ -266,6 +273,16 @@ def build(pages, existing, today):
             continue
         seen_body[sig] = p["url"]
         typ = TYPE.get(kind, "制度")
+        if other:  # 其他業務：一律草稿，請人看過再發布（不併進既有筆記、不給別名）
+            while any(n["title"] == title for n in list(notes.values()) + existing if n["id"] != nid(p["url"])):
+                title = title + "（" + p["area"] + "）" if "（" not in title else title + "＋"
+            notes[nid(p["url"])] = {"id": nid(p["url"]), "title": title, "type": "制度", "aliases": [],
+                                    "tags": sorted({"官網擷取", "其他業務", p["area"]} | ({"PDF"} if p.get("pdf") else set())),
+                                    "status": "草稿", "audience": "對客", "owner": "待指定", "source": p["url"], "source_level": "官網", "checked": today,
+                                    "valid_from": "", "valid_to": end or "", "text": "# " + title + "\n\n" + text}
+            report["other"] = report.get("other", 0) + 1
+            report.setdefault("areas", {})[p["area"]] = report.setdefault("areas", {}).get(p["area"], 0) + 1
+            continue
         cur = by_source.get(p["url"].rstrip("/")) or (by_title.get(title.replace(" ", "").lower()) if typ == "信用卡" else None)
         if cur:
             keep = re.split(r"\n(?:## )?" + MARK, cur["text"])[0].rstrip()
@@ -300,12 +317,12 @@ def build(pages, existing, today):
     return list(notes.values()), report
 
 
-def main(dry=False):
-    with open(PAGES, encoding="utf-8") as f:
+def main(dry=False, pages=PAGES, all_site=False):
+    with open(pages, encoding="utf-8") as f:
         data = json.load(f)
     today = data["at"][:10]
     existing = [n for n in knowledge.load_vault(VAULT) if not n["id"].startswith("web-")]
-    notes, rep = build(data["pages"], existing, today)
+    notes, rep = build(data["pages"], existing, today, all_site)
     if not dry:
         for d, _, files in os.walk(VAULT):  # 先清掉上一次產生的筆記（只限 web- 開頭、標了官網擷取的），再寫新的
             for fn in files:
@@ -322,6 +339,8 @@ def main(dry=False):
     print(f"草稿（活動頁沒寫期間，請人確認）{len(rep['draft'])} 篇；和信用卡無關或內容太少 {len(rep['off'])} 頁")
     print(f"頁面裡已結束的舊期活動段落：從 {len(rep.get('trimmed', []))} 頁拿掉，共 {sum(x['lines'] for x in rep.get('trimmed', []))} 行")
     print(f"略過：已結束的活動 {len(rep['ended'])} 頁、正文太少 {len(rep['thin'])} 頁、內容重複 {len(rep['dupes'])} 頁")
+    if rep.get("other"):
+        print(f"其他業務收成草稿 {rep['other']} 篇（" + "、".join(f"{k} {v}" for k, v in rep["areas"].items()) + "）：請各業務窗口在知識庫看過再發布")
     for t, miss in rep["unverified"].items():
         print(f"  ⚠ 〈{t}〉重點裡這些數字在官網原文找不到，請人檢查：{'、'.join(miss)}")
     with open(os.path.join(ROOT, "var", "crawl", "report.json"), "w", encoding="utf-8") as f:
@@ -330,4 +349,5 @@ def main(dry=False):
 
 
 if __name__ == "__main__":
-    main(dry="--dry" in sys.argv)
+    a = sys.argv
+    main(dry="--dry" in a, pages=a[a.index("--pages") + 1] if "--pages" in a else PAGES, all_site="--all-site" in a)

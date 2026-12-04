@@ -221,6 +221,28 @@ curl -X POST http://localhost:8080/v1/chat -H "Authorization: Bearer <金鑰>" -
 - 檢索為了這一大批內容做了幾件事：只有卡名（別名）算「點名」，「網購」「機場貴賓室」這種頁面標題不算；同一篇裡人工整理的重點優先於官網原文；官網長文裡問題的詞要連在一起出現才算有把握；索引快取（每題不再重算）。
 - 題庫加了 6 題只有官網內容才答得出來的題目（k20–k25），含「同一頁的上一期活動不能拿來回答」。
 
+### 用自架 Firecrawl 抓全站（含 PDF 與要用瀏覽器才看得到的頁面）
+
+上面那支只用標準函式庫，抓不到 PDF（產品說明書、權益手冊、約定條款）與用程式畫出來的頁面。使用者決定（2026-12-04）改用**自架**的開源擷取服務 [Firecrawl](https://github.com/firecrawl/firecrawl)（AGPL-3.0）抓**全站**。它是在能上網的電腦上另外跑的工具，不是平台的相依套件：平台與公司電腦版都不需要它，內容也不經過第三方雲端。
+
+在能上網、有 Docker 的電腦上：
+
+```
+git clone https://github.com/firecrawl/firecrawl && cd firecrawl
+# 依它的 SELF_HOST.md 建 .env（USE_DB_AUTHENTICATION=false 就不需要金鑰），然後
+docker compose up -d                       # 服務預設在 http://localhost:3002
+
+cd <FinPulse 資料夾>
+python tools/firecrawl_sinopac.py          # 抓 bank.sinopac.com 全站（預設最多 8,000 頁；--api 指定別台、--limit 調上限）
+python tools/web_to_notes.py --pages var/crawl/pages_firecrawl.json --all-site --dry   # 先看報告
+python tools/web_to_notes.py --pages var/crawl/pages_firecrawl.json --all-site         # 寫進 knowledge/
+python tools/eval_baseline.py              # 換了來源一定要跑題庫（k20–k25 是官網內容的題目），不能低於基準
+```
+
+- 遵守 robots.txt、每次最多 2 條連線、間隔 0.5 秒；不抓新聞稿、英文站、網銀登入與下載區（同 `crawl_sinopac.SKIP_PATH`）。原始結果存 `var/crawl/firecrawl_raw.json`，可用 `--from` 重新轉換不必重抓；中斷時用 `--job 代號` 接著拿結果。
+- **信用卡相關的頁面**照原本規則收成筆記（已發布、可被引用）。**其他業務**（存款外匯、貸款、財富管理、數位帳戶…）一律收成**草稿**，標籤「其他業務」＋業務名稱，要由該業務窗口在知識庫看過按發布才會被引用——信用卡的回答不會被其他業務的頁面蓋過。不加 `--all-site` 就只收信用卡。
+- 自架版若有設金鑰，用環境變數 `FIRECRAWL_API_KEY` 帶入；`FIRECRAWL_URL` 可改預設位址。金鑰不寫進任何檔案。
+
 ## 成效報告與環境搬遷
 
 - **成效報告**（管理平台「成效報告」）：回答率、轉真人率、滿意度、線上一次解決率（自訂定義：一段對話每一則都答得出來、沒有轉真人、沒有 👎；同業參考星展台灣約八成，定義不同僅供參考）、題庫通過率、回覆時間、待審量，對照 `settings/poc` 的驗收門檻標示達標與否；另有各通路、各情境、每日量、用量與成本。可匯出 CSV 或可列印的 HTML。少於 30 則對話時標「樣本不足」；含模擬流量時標「僅示範」，達到門檻也不算成果。門檻是示意值，請依 PoC 計畫調整。
