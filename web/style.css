@@ -505,3 +505,5 @@ details.aidisc summary i{font-style:normal;margin-left:auto;color:var(--navy);te
 @media(max-width:820px){.embph{max-width:none;height:560px;border-width:6px;border-radius:18px}.emblog{max-width:none}}
 @media(max-width:820px){table.stk,table.stk tbody,table.stk tr,table.stk td{display:block;width:100%;min-width:0}table.stk tr:first-child{display:none}table.stk tr{padding:8px 0;border-bottom:1px solid var(--line)}table.stk td{border:0;padding:3px 10px;white-space:normal}table.stk td *{white-space:normal}table.stk td[data-h]::before{content:attr(data-h) '　';color:var(--mut);font-size:12px}}
 .hof{font-size:12px;color:var(--pur);background:var(--purbg);border-radius:6px;padding:3px 8px;margin:0 0 6px;display:inline-block}
+
+details.iop{border:1px solid var(--line,#e3e8ef);border-radius:8px;padding:8px 10px;margin:6px 0}details.iop summary{cursor:pointer;display:flex;flex-wrap:wrap;gap:6px;align-items:center}details.iop summary .mut{flex-basis:100%}details.iop pre{margin-top:6px}

@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -348,6 +348,8 @@ def _v1(h, method, path):
     if method == "GET" and path == "/v1/openapi.json":
         return 200, apigw.openapi(__version__, list(cfg["channels"]), cfg), []
     client = None
+    if path in ("/v1/mcp", "/v1/a2a"):  # 對內標準介面（主線 8）：MCP、A2A 都是 JSON-RPC，錯誤也用 JSON-RPC 格式回
+        return _v1_rpc(h, method, path, cfg)
     try:
         client = apigw.authenticate(STORE, cfg, h.headers.get("Authorization", ""))
         b = h.body
@@ -421,6 +423,53 @@ def _v1(h, method, path):
         traceback.print_exc()
         apigw.failed(STORE, client)
         return 500, {"error": {"code": "internal_error", "message": "伺服器內部錯誤"}}, []
+
+
+def _base_url(h):
+    """這個平台對外的網址（A2A 名片要寫絕對網址）。Host 只收主機名稱格式，其他一律不用。"""
+    host = h.headers.get("X-Forwarded-Host") if _trusted_peer(h.client_address[0]) else None
+    host = (host or h.headers.get("Host") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9.\-]{1,253}(:\d{1,5})?", host):
+        host = "localhost"
+    https = h.headers.get("X-Forwarded-Proto", "") == "https" and _trusted_peer(h.client_address[0]) or GATE.hosted
+    return ("https://" if https else "http://") + host
+
+
+def _v1_rpc(h, method, path, cfg):
+    """/v1/mcp（MCP 2026-07-28 無狀態版）與 /v1/a2a（A2A v1.0／v0.3）。認證與 /v1 相同：API 金鑰＋客戶身分權杖。"""
+    if method != "POST":  # 無狀態版 MCP 沒有 GET 串流與 DELETE session
+        return 405, {"jsonrpc": "2.0", "id": None, "error": {"code": interop.INVALID_REQ, "message": "只接受 POST（無狀態版，沒有 GET 串流與 session）"}}, [("Allow", "POST")]
+    origin = h.headers.get("Origin")
+    if origin and urlparse(origin).netloc not in {h.headers.get("Host", ""), h.headers.get("X-Forwarded-Host", "")}:  # 規格要求：防 DNS rebinding
+        return 403, {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": "來源不明的請求，已拒絕"}}, []
+    client = None
+    try:
+        client = apigw.authenticate(STORE, cfg, h.headers.get("Authorization", ""))
+    except apigw.ApiError as e:
+        return e.status, {"jsonrpc": "2.0", "id": h.body.get("id"), "error": {"code": -32000, "message": e.message, "data": {"code": e.code}}}, \
+            ([("Retry-After", str(e.retry_after))] if e.retry_after else [])
+    try:
+        if path == "/v1/mcp":
+            code, out = interop.mcp_handle(STORE, cfg, client, h.headers, h.body, connectors.bank(cfg), version=__version__)
+            hdr = [("MCP-Protocol-Version", interop.MCP_VERSION)]
+        else:
+            def chat(cid, chan, text, sid):
+                try:
+                    return _api_chat(h, cfg, client, cid, chan, text, sid)[0]
+                except apigw.ApiError as e:
+                    raise interop.RpcError(e.status, -32000, e.message, {"code": e.code})
+            code, out = interop.a2a_handle(STORE, cfg, client, h.headers, h.body, chat, version=__version__)
+            hdr = []
+        if code >= 400 and code not in (401, 429):
+            apigw.failed(STORE, client)
+        return code, (b"" if out is None else out), apigw.key_headers(cfg, client) + hdr
+    except connectors.Unavailable:
+        return 503, {"jsonrpc": "2.0", "id": h.body.get("id"), "error": {"code": -32000, "message": "行內系統暫時無法回應，請稍後再試", "data": {"code": "core_unavailable"}}}, [("Retry-After", "30")]
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        apigw.failed(STORE, client)
+        return 500, {"jsonrpc": "2.0", "id": h.body.get("id"), "error": {"code": interop.INTERNAL, "message": f"伺服器內部錯誤（錯誤代碼 {h.rid}）"}}, []
 
 
 def _v1_limit(cfg, client, cid):
@@ -697,6 +746,56 @@ def apiclients_try(req, cid):
     return {"request": {"method": "POST", "path": "/v1/chat", "body": dict(who, text=text)}, "status": 200,
             "body": apigw.public_reply(res, cfg["channels"][chan], model_on=llm.CONN.public()["active"].get("source", "rules") != "rules", cat=actions.catalog(cfg), acfg=cfg['settings'].get('actions'),
                                       ref=apigw.conv_ref(STORE, res["conv_id"]) if res.get("conv_id") else "", cfg=cfg)}
+
+
+@route("POST", "/api/interop/try")
+def interop_try(req):
+    """對內標準介面試打（不發金鑰）：用「行內 AI 助理平台」用戶端的設定，實際跑一次 MCP（server/discover → tools/list → tools/call）
+    與 A2A（Agent 名片 → SendMessage），回傳每一步的請求與回應，讓人看到別的平台會收到什麼。客戶固定示範客戶 C001、對話標成模擬、不寫查詢稽核。"""
+    cfg = STORE.snapshot()
+    cl = next((c for c in apigw.clients(cfg).values() if c.get("mcp_agent") and c.get("enabled", True)), None)
+    if not cl:
+        raise Http(400, "沒有設定 MCP 用的 API 用戶端（用戶端設定 mcp_agent）")
+    meta = {"io.modelcontextprotocol/protocolVersion": interop.MCP_VERSION, "io.modelcontextprotocol/clientInfo": {"name": "行內 AI 助理平台（試打）", "version": "1.0"},
+            "io.modelcontextprotocol/clientCapabilities": {}}
+    if cl.get("identity") != "token":
+        meta[interop.CUST_META] = "C001"
+    hdr = {"MCP-Protocol-Version": interop.MCP_VERSION, "Authorization": "Bearer <金鑰>"}
+    if cl.get("identity") == "token":
+        try:
+            hdr["X-Customer-Token"] = identity.sign("C001")
+        except Exception:  # noqa: BLE001  正式環境平台不代簽客戶權杖：試打照樣跑，工具會回「要帶客戶身分權杖」
+            pass
+    bank, steps = connectors.bank(cfg), []
+
+    class H(dict):
+        def get(self, k, d=None):
+            return next((v for kk, v in self.items() if kk.lower() == k.lower()), d)
+
+    def mcp(title, method, params, name=None):
+        h = H(hdr, **{"Mcp-Method": method}, **({"Mcp-Name": name} if name else {}))
+        body = {"jsonrpc": "2.0", "id": len(steps) + 1, "method": method, "params": dict(params, _meta=meta)}
+        code, out = interop.mcp_handle(STORE, cfg, cl, h, body, bank, version=__version__, audit=False)
+        steps.append({"title": title, "proto": "MCP", "request": {"method": "POST", "path": "/v1/mcp", "headers": {k: ("<客戶權杖>" if k == "X-Customer-Token" else v) for k, v in h.items()}, "body": body}, "status": code, "body": out})
+        return out
+
+    mcp("1. 問平台會什麼（server/discover）", "server/discover", {})
+    lst = mcp("2. 列出可以用的工具（tools/list）", "tools/list", {})
+    mcp("3. 呼叫工具：林先生下週去日本刷哪張（tools/call）", "tools/call", {"name": "compare_overseas", "arguments": {"why": "行員助理：客戶說下週要去日本", "region": "JP", "days_from_now": 7}}, "compare_overseas")
+    mcp("4. 想直接暫停卡片（寫入類）→ 不開放", "tools/call", {"name": "freeze_card", "arguments": {"why": "測試"}}, "freeze_card")
+    card = interop.agent_card(cfg, _base_url(req), __version__)
+    steps.append({"title": "5. 讀 Agent 名片（A2A）", "proto": "A2A", "request": {"method": "GET", "path": "/.well-known/agent-card.json"}, "status": 200, "body": card})
+
+    def chat(cid, chan, text, sid):
+        res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=True, simulated=True, typed_consent=False)  # 試打不算進成效數字
+        return apigw.public_reply(res, cfg["channels"][chan], cat=actions.catalog(cfg), acfg=cfg["settings"].get("actions"), ref=apigw.conv_ref(STORE, res["conv_id"]), cfg=cfg)
+    body = {"jsonrpc": "2.0", "id": "a2a-1", "method": "SendMessage", "params": {"message": {"role": "ROLE_USER", "messageId": "m-1", "parts": [{"text": "下週去東京刷哪張卡最划算？"}],
+                                                                                         **({"metadata": {"customerId": "C001"}} if cl.get("identity") != "token" else {})}}}
+    code, out = interop.a2a_handle(STORE, cfg, cl, H(hdr, **{"A2A-Version": "1.0"}), body, chat, version=__version__)
+    steps.append({"title": "6. 把客戶的一句話交給 FinPulse（A2A SendMessage）", "proto": "A2A", "request": {"method": "POST", "path": "/v1/a2a", "headers": {"A2A-Version": "1.0", "Authorization": "Bearer <金鑰>"}, "body": body}, "status": code, "body": out})
+    n_tools = len(((lst or {}).get("result") or {}).get("tools") or [])
+    return {"client": {"id": cl["id"], "name": cl["name"], "agent": (cfg["agents"].get(cl["mcp_agent"]) or {}).get("name", cl["mcp_agent"])}, "tools": n_tools, "steps": steps,
+            "versions": {"mcp": interop.MCP_VERSION, "a2a": "1.0（相容 0.3）"}}
 
 
 @route("POST", "/api/customer-token")
@@ -2201,7 +2300,7 @@ _KNOWN = {}
 def _known_segs():
     """存取紀錄可以原樣寫出的路徑段：程式裡寫死的路徑（API、/v1、頁面）與網頁檔名。其他一律當成編號遮掉（獨立審查：靠「有沒有數字」猜會漏）。"""
     if not _KNOWN:
-        segs = {"v1", "api", "embed", "healthz", "readyz", "download"}
+        segs = {"v1", "api", "embed", "healthz", "readyz", "download", ".well-known"}
         with open(os.path.abspath(__file__), encoding="utf-8") as f:
             for lit in re.findall(r'"(/[^"\s]*)"', f.read()):
                 segs.update(x for x in lit.split("/") if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_\-.]*", x))
@@ -2609,6 +2708,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(e.code, {"error": {"code": "too_large" if e.code == 413 else "bad_request", "message": e.msg}})
             code, out, headers = _v1(self, method, u.path)
             return self._send(code, out, headers=headers)
+        if u.path == "/.well-known/agent-card.json":  # A2A Agent 名片（主線 8）：只有名稱、能力、範例與介面位址，不含客戶資料，不需登入
+            if GATE.locked:
+                return self._send(503, {"error": {"code": "locked", "message": "這個環境尚未設定存取密碼，暫不開放"}})
+            if method not in ("GET", "HEAD"):
+                return self._send(405, {"error": "只接受 GET"})
+            return self._send(200, interop.agent_card(STORE.snapshot(), _base_url(self), "" if prod_env() else __version__), headers=[("Access-Control-Allow-Origin", "*")])
         if u.path == "/embed" or u.path.startswith("/embed/"):  # App 嵌入頁（主線 6）：不經過整站存取密碼與登入，只認開啟票換來的工作階段代碼
             if GATE.locked:
                 return self._send(503, {"error": {"code": "locked", "message": "這個環境尚未設定存取密碼，暫不開放"}})

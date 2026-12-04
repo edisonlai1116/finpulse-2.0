@@ -487,6 +487,26 @@ def handoff_context(store, cfg, conv_id, client, code=None, customer=None, audit
 def openapi(version, channels, cfg=None):
     """OpenAPI 3 規格：交給行內的 API 管理平台或開發團隊。"""
     doc = _openapi(version, channels)
+    rpc = {"type": "object", "required": ["jsonrpc", "id", "method"], "properties": {"jsonrpc": {"type": "string", "enum": ["2.0"]}, "id": {}, "method": {"type": "string"}, "params": {"type": "object"}}}
+    rpc_body = {"required": True, "content": {"application/json": {"schema": rpc}}}
+    rpc_ok = {"200": {"description": "JSON-RPC 回應（result 或 error）", "content": {"application/json": {"schema": {"type": "object"}}}},
+              "400": {"description": "JSON-RPC 錯誤：標頭與內容不符（-32020）、不支援的協定版本（-32022，data.supported 列出支援的版本）"},
+              "401": {"description": "API 金鑰不對或過期（JSON-RPC 錯誤，data.code 同 /v1）"}, "404": {"description": "沒有這個方法（-32601）"},
+              "405": {"description": "只接受 POST（無狀態版，沒有 GET 串流與 session）"}, "429": {"description": "超過流量上限（標頭 Retry-After）"}}
+    doc["paths"]["/v1/mcp"] = {"post": {"summary": "MCP（Model Context Protocol 2026-07-28 無狀態版）：行內其他 AI 平台叫用 Agent 的查詢類工具",
+                                        "description": "方法：server/discover、tools/list、tools/call。每個請求自帶 params._meta（io.modelcontextprotocol/protocolVersion＝2026-07-28），"
+                                                       "標頭要帶 MCP-Protocol-Version、Mcp-Method，tools/call 另帶 Mcp-Name（要和內容相同）。只開放查詢類工具（和模型規劃模式同一份清單與參數檢查），"
+                                                       "代客戶辦理請用 /v1/act。客戶：identity=token 用戶端帶 X-Customer-Token；呼叫端負責驗證的用戶端在 _meta 帶 com.sinopac.finpulse/customerId。"
+                                                       "只回 application/json（不開 SSE）；用戶端用哪個 Agent 的工具由用戶端設定 mcp_agent 決定。",
+                                        "parameters": [{"name": h, "in": "header", "required": r, "schema": {"type": "string"}} for h, r in (("MCP-Protocol-Version", True), ("Mcp-Method", True), ("Mcp-Name", False), ("X-Customer-Token", False))],
+                                        "requestBody": rpc_body, "responses": rpc_ok}}
+    doc["paths"]["/v1/a2a"] = {"post": {"summary": "A2A（Agent2Agent v1.0，相容 v0.3）：別的 Agent 把客戶的一句話交給 FinPulse",
+                                        "description": "方法：SendMessage、GetTask（v0.3：message/send、tasks/get）；標頭 A2A-Version: 1.0 用 v1.0 格式。流程與 /v1/chat 完全相同（護欄、工具閘道、審核、紀錄），"
+                                                       "回 Task：artifacts 是回覆（markdown）、metadata 是 answered、handoff、action_items 等；contextId 帶回去可接續同一段對話。"
+                                                       "Agent 名片在 /.well-known/agent-card.json（不需金鑰）。客戶：X-Customer-Token 標頭，或（呼叫端負責驗證的用戶端）message.metadata.customerId。",
+                                        "parameters": [{"name": "A2A-Version", "in": "header", "required": False, "schema": {"type": "string", "enum": ["1.0", "0.3"]}},
+                                                       {"name": "X-Customer-Token", "in": "header", "required": False, "schema": {"type": "string"}}],
+                                        "requestBody": rpc_body, "responses": rpc_ok}}
     if cfg is not None:  # App 團隊要對應的全部按鈕代號（從現行設定產生）
         doc["x-feature-codes"] = feature_catalog(cfg)
     err = {"description": "錯誤", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
@@ -494,7 +514,7 @@ def openapi(version, channels, cfg=None):
               "503": "忙碌或行內系統暫時無法回應（core_unavailable 等），回應標頭帶 Retry-After"}
     for path, ops in doc["paths"].items():  # 每個端點都可能回的錯誤（審查 V13）
         for m, op in ops.items():
-            if path == "/v1/health":
+            if path in ("/v1/health", "/v1/mcp", "/v1/a2a"):  # JSON-RPC 的兩個端點錯誤格式不同，已各自列出
                 continue
             for code, why in common.items():
                 if code == "413" and m != "post":

@@ -2,6 +2,18 @@
 
 每完成一項記一筆：做了什麼、為什麼這樣做、下一步。最新的在最上面。
 
+## 2026-12-04　#110　對內標準介面：行內其他 AI 平台用 MCP／A2A 叫用 FinPulse（主線 8 第三步）
+
+- **為什麼**：主線 8 的完成條件之一是「對外介面採業界標準：工具用 MCP、Agent 之間用 A2A」，讓行內其他平台也能叫用，不必每個系統另寫轉接（依 2026-11-30／12-01 雷達：MCP＋A2A 並用已是共識；Microsoft Foundry、AWS AgentCore、Google 都已支援）。IT 會問：「我們的行員助理／知識助理要用你們的信用卡能力，怎麼接？安全嗎？」。
+- **怎麼查的**：照 MCP 2026-07-28 規格（changelog、Streamable HTTP、versioning、server/discover 頁）與 A2A v1.0（whats-new-v1、AWS AgentCore A2A 合約）實作。
+- **做了什麼**：
+  - `fp/interop.py`：**MCP** `POST /v1/mcp`——`server/discover`、`tools/list`、`tools/call`；沒有 initialize 與 session，每個請求的 `_meta` 帶版本，標頭 `MCP-Protocol-Version`／`Mcp-Method`／`Mcp-Name`（含 base64 包裝）要和內容相同，不符回 400／-32020；不支援的版本（含舊版 initialize）回 400／-32022 並列出支援版本；沒有的方法 404／-32601；通知 202；GET／DELETE 405；外站 Origin 403。工具清單＝用戶端設定 `mcp_agent` 的 Agent 在這個通路「可以交給模型」的查詢類工具（`planner.specs`），呼叫走 `planner._exec`（同一套參數檢查與工具閘道）；寫入類與核准文案一律回「沒有這個工具」。結果 `content`（白話查到什麼）＋`structuredContent`（查到、來源、參數、資料）。
+  - **A2A** v1.0（相容 v0.3）：`GET /.well-known/agent-card.json`（已上架的 Agent 當技能、範例問法、介面位址、Bearer 金鑰；不含客戶資料，不需金鑰）；`POST /v1/a2a` 的 `SendMessage`／`GetTask`（v0.3 `message/send`／`tasks/get`）走 `_api_chat`（和 `/v1/chat` 同一套護欄、閘道、審核、紀錄），回 Task：回覆在 artifacts、轉真人與代辦按鈕在 metadata；`contextId` 帶回去接續同一段對話（實測接著問「那這張卡額度夠嗎？」沿用 5 萬）；別的用戶端開的對話 GetTask 一律找不到。
+  - 安全：認證與客戶身分沿用 `/v1`（金鑰、通路、流量、客戶權杖；權杖用戶端不帶權杖回 401、權杖與客戶不同 403）；MCP 查客戶資料寫稽核（同用戶端、同客戶、同工具 10 分鐘一筆，含呼叫端寫的原因）；客戶層級限流沿用 `v1_customer`。`/metrics` 新增 `finpulse_interop_requests_total{protocol,method}`（方法名固定清單，其他一律 other）。OpenAPI 加兩個端點。種子新增用戶端「行內 AI 助理平台（示意）」（行員通路、`mcp_agent: credit_card`），變更單檢查 `mcp_agent`。
+  - 畫面：「對外 API」頁新增「讓行內其他 AI 平台叫用」卡——兩種協定白話說明、Agent 名片連結、「實際走一次（不發金鑰）」：discover → tools/list → tools/call（林先生去日本刷哪張）→ 想暫停卡片被拒 → 讀名片 → A2A SendMessage，每一步可點開看請求與回應（金鑰、權杖以佔位字顯示）。示範第 18 段最後多一步帶到這裡。
+- 新增 `tests/test_interop.py`（10 項：三個方法、標頭與版本規則、寫入類不開放、權杖用戶端、稽核限頻、A2A v1.0 送出／接續／GetTask／跨用戶端、v0.3 與錯誤、名片乾淨、/metrics 與 OpenAPI、試打路由）。單元測試全過；題庫 137／138（基準 137）；e2e、手機 27 頁、示範十八段全過。版本 0.27.28。
+- **下一步**：正式環境的身分（OIDC／mTLS）交給 API 閘道的分工寫進交接包；A2A 串流與長任務、MCP resources（知識庫筆記）；外部 Agent 登錄（FinPulse 叫用別人的 Agent）。
+
 ## 2026-12-04　#109　多 Agent 接力第二步：金額也帶過去、哪個情境沿用什麼可以勾選、交接次數進監控（主線 8）
 
 - **為什麼**：第一步只帶地區，而且借來的地區套用到整個回合（獨立審查指出）；「哪些情境沿用脈絡」只能改 JSON，業務看不到；交接次數總覽與行內監控都數不到。示範第 18 段最後一句「那這張卡額度夠嗎？」只能回可用額度，客戶前面講過的預算接不上。

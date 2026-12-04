@@ -1155,8 +1155,33 @@ const DEMOS = [
       say('切換到行員助理：理專陪林先生'); await toFront('C001'); A.chan('staff'); await wait(700);
       await askQ('下週去東京大概刷 5 萬，刷哪張卡最划算？', 1400); await askQ('那匯率現在多少？', 1800); await askQ('那最近走勢怎麼樣？', 1800);
       return {say: (innerWidth <= 820 ? '每則上方' : '每則上方與右邊執行軌跡') + '的「Agent 交接」：信用卡 Agent → 外匯 Agent（帶過去：地區 日本）→ 市場資訊 Agent。後兩句都沒說日本，答案仍是日圓與日本的市場重點。', btn: '再問額度：交回信用卡 Agent',
-        fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。'}; }}; }},
+        fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。',
+          btn: '行內其他 AI 平台也能叫用（MCP／A2A）', fn: async () => {
+            say('數據團隊 → 對外 API →「讓行內其他 AI 平台叫用」：實際走一次 MCP 與 A2A'); await toPage('api', 'u_data'); await A.interopTry(); await wait(900);
+            const d = S.tab.iop || {steps: []}, ok = d.steps.filter(x => x.status === 200).length;
+            return {say: `行內其他 AI 平台不用另寫轉接：用 MCP（${esc((d.versions || {}).mcp || '')} 無狀態版）直接拿信用卡 Agent 的 ${d.tools || 0} 個查詢工具（第 3 步：查林先生去日本刷哪張），想直接暫停卡片這種寫入動作一律不開放（第 4 步）；用 A2A 把客戶的一句話交給 FinPulse，走完整的護欄與審核流程（第 6 步）。認證沿用對外 API 的金鑰與客戶權杖，查客戶資料留稽核；目前限行內叫用。`}; }}; }}; }},
 ];
+/* ===== 對內標準介面（MCP／A2A，主線 8）：讓行內其他 AI 平台用標準協定叫用，不用另寫轉接程式 ===== */
+const IOP = {
+  short(o, n) { const t = JSON.stringify(o, null, 1); return t.length > n ? t.slice(0, n) + '\n…（以下省略）' : t; },
+  gist(st) { const b = st.body || {}, r = b.result || {}, e = b.error;
+    if (e) return `<span class="tag bad">拒絕</span> ${esc(e.message)}`;
+    if (r.supportedVersions) return `支援版本 ${esc(r.supportedVersions.join('、'))}・能力：工具`;
+    if (r.tools) return `${r.tools.length} 個查詢類工具：${esc(r.tools.slice(0, 6).map(t => t.title).join('、'))}…（寫入類不開放）`;
+    if (r.structuredContent) return esc((r.structuredContent.found || []).slice(0, 3).join('；'));
+    if (r.isError) return `<span class="tag bad">不能使用</span> ${esc((r.content || [{}])[0].text || '')}`;
+    if (b.skills) return `${esc(b.name)}・${b.skills.length} 個 Agent：${esc(b.skills.map(x => x.name).join('、'))}`;
+    if (r.task) { const t = r.task, m = t.metadata || {}; return `${esc(t.status.state)}・${esc((m.agents || []).join('、'))}：${esc(((t.artifacts[0] || {}).parts[0] || {}).text || '').slice(0, 80)}…`; }
+    return ''; },
+  card(d) {
+    const intro = `<div class="flow2"><div><b>MCP：拿工具</b><span>別的平台的模型（例如行員助理、知識助理）直接用信用卡 Agent 的查詢工具，參數檢查、授權、稽核和平台自己的模型一樣；寫入類（暫停卡片、改帳單）不開放</span></div><div><b>A2A：交給 Agent</b><span>別的 Agent 把客戶的一句話交給 FinPulse，走完整流程（護欄、工具閘道、審核、紀錄），回覆與「要不要轉真人、要不要客戶同意」一起帶回去</span></div><div><b>沿用 /v1 的安全</b><span>每個系統一把金鑰、限定通路與流量、客戶身分以權杖為準；限行內叫用，之後要開放給行外也不用改架構</span></div></div>`;
+    const steps = d ? d.steps.map(st => `<details class="iop"><summary><span class="tag ${st.proto === 'MCP' ? 'n' : 'p'}">${st.proto}</span><b>${esc(st.title)}</b><span class="tag ${st.status < 300 && !(st.body || {}).error ? 'ok' : 'bad'}">HTTP ${+st.status || 0}${(st.body || {}).error ? '・JSON-RPC 錯誤 ' + (+(st.body.error.code) || 0) : ''}</span><div class="mut sm">${IOP.gist(st)}</div></summary>
+      <pre class="apipre">${esc(`${st.request.method} ${st.request.path}` + (st.request.headers ? '\n' + Object.entries(st.request.headers).map(([k, v]) => `${k}: ${v}`).join('\n') : '') + (st.request.body ? '\n\n' + IOP.short(st.request.body, 900) : ''))}</pre><pre class="apipre">${esc(IOP.short(st.body, 2200))}</pre></details>`).join('') : '';
+    return `<div class="card dt" id="interopcard"><div class="h2">讓行內其他 AI 平台叫用<small>業界標準：MCP（${d ? esc(d.versions.mcp) : '2026-07-28'} 無狀態版）＋ A2A（v1.0）</small><span class="r"><a class="b l s" href="/.well-known/agent-card.json" target="_blank" rel="noopener">Agent 名片</a></span></div>${intro}
+      <div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.interopTry()">實際走一次（不發金鑰）</button><span class="mut sm">用「行內 AI 助理平台（示意）」用戶端的設定、示範客戶林先生，真的呼叫平台的 MCP 與 A2A 處理流程；對話標成模擬</span></div>
+      ${d ? `<div class="note b">「${esc(d.client.name)}」用的是 <b>${esc(d.client.agent)}</b> 的 ${d.tools} 個查詢類工具。點開每一步看對方系統送什麼、收到什麼（金鑰與客戶權杖以佔位字顯示）。</div>${steps}` : ''}</div>`;
+  },
+};
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
 const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
 const slots = t => esc(t).replace(/\{([a-z_]+)\}/g, (m, k) => `<span class="slot">${SLOT[k] || k}</span>`);
@@ -1852,7 +1877,7 @@ const P = {
       ['GET', '/v1/recommendation', 'App 首頁要顯示的個人化推薦（已套用分批上線的分組）'], ['POST', '/v1/events', '回報推薦被看到或被點擊（比較新舊兩版用）'],
       ['POST', '/v1/act', '代客戶辦理（暫停卡片、改電子帳單…）：先取確認內容與同意代碼，客戶在 App 按同意後再送一次才執行'],
       ['GET', '/v1/conversations/{id}/handoff', '轉真人時取得交接內容（整段對話、轉接原因）；客服系統要帶一次性交接代碼，App 自己讀要帶同一位客戶的權杖'],
-      ['POST', '/v1/embed/sessions', 'App 用 WebView 直接開對話畫面：換一次性開啟票（60 秒、只能用一次），App 開「平台網址/embed#t=票」即可，不用自己做聊天畫面'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
+      ['POST', '/v1/embed/sessions', 'App 用 WebView 直接開對話畫面：換一次性開啟票（60 秒、只能用一次），App 開「平台網址/embed#t=票」即可，不用自己做聊天畫面'], ['POST', '/v1/mcp', '行內其他 AI 平台用 MCP（2026-07-28 無狀態版）叫用 Agent 的查詢類工具（下方「讓行內其他 AI 平台叫用」）'], ['POST', '/v1/a2a', '別的 Agent 用 A2A（v1.0）把客戶的一句話交給 FinPulse；名片在 /.well-known/agent-card.json'], ['GET', '/v1/health', '服務狀態（不需金鑰）'], ['GET', '/v1/openapi.json', 'OpenAPI 3 規格，可匯入行內的 API 管理平台']];
     const due = ac.items.filter(x => x.has_key && x.key_state && x.key_state !== '有效'), dead = ac.items.filter(x => !x.has_key && (x.keys || []).length);
     const keyNote = due.length || dead.length ? `<div class="note${dead.length ? ' r' : ''}" id="keynote">${due.map(x => `「${esc((byId('api_clients', x.id) || {}).name || x.id)}」金鑰${esc(x.key_state)}${x.key_days_left !== null ? `（剩 ${x.key_days_left} 天）` : ''}`).concat(dead.map(x => `「${esc((byId('api_clients', x.id) || {}).name || x.id)}」金鑰已失效，對方系統呼叫會被拒絕`)).join('；')}。請按用戶端名稱進去「輪替金鑰」。</div>` : '';
     const spec = await fetch('/v1/openapi.json', {cache: 'no-store'}).then(r => r.json()).catch(() => ({}));
@@ -1862,6 +1887,7 @@ const P = {
         <div class="card dt"><div class="h2">呼叫範例</div><pre class="apipre">${esc(sample)}</pre>
           <div class="note b">回應只有回覆內容與必要欄位，不含執行軌跡、成本與內部規則代號。同一段對話請帶回 <code>session_id</code> 才能接續追問（session 綁客戶，換人接不上）。轉真人時回應帶一次性 <code>handoff_code</code>，交給客服系統讀交接內容。</div>
           <div class="note">PoC 的限制：限流計數在單一主機的記憶體；正式環境建議放在行內 API 管理平台後面，再加 mTLS 或來源 IP 白名單。</div></div></div>
+      ${IOP.card(S.tab.iop)}
       <div class="card dt" id="ctokcard"><div class="h2">客戶身分怎麼確認<small>金鑰只證明「是哪個系統」；「是哪位客戶」由 App 登入系統簽章決定</small></div>
         <div class="flow2"><div><b>1　客戶登入 App</b><span>App 的登入系統（行內 IdP）確認本人</span></div><div><b>2　簽一張短效權杖</b><span>內含客戶代號、給哪個系統用、幾點到期，最長 1 小時（技術格式：JWT）</span></div><div><b>3　App 後端呼叫 /v1</b><span>帶系統金鑰＋客戶權杖；平台核對簽章與到期，客戶以權杖為準</span></div></div>
         <table class="kgp"><tr><td>驗章方式</td><td>${tokRow(ac.token || {})}</td></tr>
@@ -2047,6 +2073,7 @@ const A = {
   async apiKeyDrop(id, prefix) { await guard(async () => { if (!confirm(`撤銷 fp_${prefix}_… 這一把？用這把的系統會立刻被拒絕。`)) return; await api('POST', `/api/apiclients/${id}/revoke`, {prefix}); toast('已撤銷這把金鑰', 'w'); await renderBack(); }); },
   async apiTryDemo(id) { await guard(async () => { const r = await api('POST', `/api/apiclients/${id}/try`, {});
     S.tab.apiOutId = id; S.tab.apiOut = `${r.request.method} ${r.request.path}\n${JSON.stringify(r.request.body)}\n\nHTTP ${esc(r.status)}\n` + JSON.stringify(r.body, null, 2); await renderBack(); }); },
+  async interopTry() { await guard(async () => { S.tab.iop = await api('POST', '/api/interop/try', {}); await renderBack(); const c = $('interopcard'); if (c) c.scrollIntoView({block: 'start', behavior: 'smooth'}); }); },
   async ctokSign() { await guard(async () => { S.tab.ctok = await api('POST', '/api/customer-token', {customer: 'C001'}); toast('✓ 已簽一張示範權杖（10 分鐘有效）'); await renderBack(); $('ctokcard') && $('ctokcard').scrollIntoView({block: 'center'}); }); },
   async apiTry() { await guard(async () => { const k = S.tab.apiKey, c = byId('api_clients', k.id), staff = (c.channels || [])[0] === 'staff';
     const who = c.identity === 'token' ? {customer_token: (await api('POST', '/api/customer-token', {customer: 'C001'}).catch(() => ({}))).token || ''} : {customer_id: 'C001'};

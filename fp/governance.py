@@ -143,6 +143,8 @@ def validate(cfg, coll, body):
                 raise Invalid("「啟用」只能是 是／否")
             if body.get("identity", "trusted") not in ("token", "trusted"):
                 raise Invalid("「客戶身分」只能是 token（App 簽章權杖）或 trusted（呼叫端負責驗證）")
+            if body.get("mcp_agent") and body["mcp_agent"] not in cfg.get("agents", {}):
+                raise Invalid(f"MCP 用的 Agent {body['mcp_agent']} 不存在")
             if body.get("handoff_to") and body["handoff_to"] not in cfg.get("api_clients", {}):
                 raise Invalid(f"交接對象 {body['handoff_to']} 不是已登錄的 API 用戶端")
         elif coll == "channels":

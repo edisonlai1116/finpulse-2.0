@@ -157,6 +157,10 @@ def render(store, ready=True, version=""):
     metric("finpulse_security_alerts_total", "counter", "Security alerts raised by the platform (see audit log)", [({}, m["sec"])])
     metric("finpulse_http_requests_total", "counter", "HTTP responses of this instance by interface and status class",
            [({"api": a, "code": c}, v) for (a, c), v in sorted(m["http"].items())] or [({"api": "web", "code": "2xx"}, 0)])
+    from . import interop
+    ic = interop.counts()
+    metric("finpulse_interop_requests_total", "counter", "MCP / A2A requests received by this instance (method names are a fixed set)",
+           [({"protocol": p, "method": m}, v) for (p, m), v in sorted(ic.items())] or [({"protocol": "mcp", "method": "tools/call"}, 0)])
     metric("finpulse_rate_limited_total", "counter", "Requests rejected by per-user rate limits on this instance",
            [({"kind": x["kind"]}, x["limited"]) for x in m["rl"]["items"]])
     metric("finpulse_core_breaker_open", "gauge", "1 if the circuit breaker to a core banking system is open on this instance",
