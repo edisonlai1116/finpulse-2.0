@@ -162,7 +162,8 @@ def _deleted(store, marks):
         return False
     _checked[id(store)] = t
     have = store.q("SELECT COUNT(*) n FROM conversations INDEXED BY conv_sim WHERE id <= ?", (int(marks["@c"]),))[0]["n"]
-    return have < marks.get("c.n", 0)
+    # 不相等就重算：少了＝有對話被刪；多了＝還原備份補回舊對話時剛好和背景補算撞在一起（審查：原本只抓「少了」，多了會永遠少算）
+    return have != marks.get("c.n", 0)
 
 
 def refresh(store, max_batches=None):
@@ -191,8 +192,9 @@ def refresh(store, max_batches=None):
             last = c["id"]
         if last == wm:
             break
-        if not _save(store, acc, "@c", wm, last):  # 別人已經算過：從最新的水位線接著算
+        if not _save(store, acc, "@c", wm, last):  # 別人已經算過：從最新的水位線接著算（這批也算進上限，不然輪詢會一直陪背景重做）
             wm = int(_load(store).get("@c", 0))
+            batches += 1
             continue
         done += sum(1 for c in rows if c["id"] <= last)
         wm, batches = last, batches + 1
@@ -229,18 +231,24 @@ def _catch_up(store):
         _bg[key] = True
 
     def run():
+        locked = 0
         try:
             while True:
                 try:
                     refresh(store, max_batches=1)
-                except sqlite3.OperationalError:  # 別台拿著寫入鎖：等一下再補
-                    time.sleep(0.5)
+                    locked = 0
+                except sqlite3.OperationalError as e:
+                    if ("locked" not in str(e) and "busy" not in str(e)) or locked >= 40:  # 只有「別台拿著寫入鎖」才等；唯讀、磁碟錯誤不會自己好
+                        raise
+                    locked += 1
+                    time.sleep(min(5.0, 0.25 * 2 ** min(locked, 4)))
                     continue
-                if backlog(store) <= BATCH:
+                if backlog(store) <= BATCH and _load(store).get("@v") == VERSION:
                     break
-                time.sleep(0.02)  # 讓客戶的發問插隊
-        except Exception:  # noqa: BLE001 —— 資料庫被關掉（例如容量實測的副本）就停；下次有人來看會再啟動
-            pass
+                time.sleep(0.05)  # 讓客戶的發問插隊
+        except Exception as e:  # noqa: BLE001 —— 資料庫被關掉（例如容量實測的副本）就停；下次有人來看會再啟動
+            if not getattr(store, "closed", False) and "closed" not in str(e):
+                print(f"監控計數器背景補算停止：{type(e).__name__}（下次有人看總覽會再試）", flush=True)
         finally:
             with _bg_lock:
                 _bg.pop(key, None)
@@ -258,16 +266,17 @@ def busy(store):
 
 
 def wait(store, timeout=120):
-    """等背景補算做完（容量實測、單元測試用）。"""
+    """等背景補算做完（容量實測、單元測試用）。回傳是否做完（逾時回 False）。"""
     t = time.time() + timeout
     while busy(store) and time.time() < t:
         time.sleep(0.05)
+    return not busy(store)
 
 
 def warm(store):
     """伺服器啟動時呼叫：落後很多就先在背景補，第一位來看總覽的人不用等。"""
     try:
-        if backlog(store) > BATCH:
+        if backlog(store) > BATCH or _load(store).get("@v") != VERSION:  # 改了計算方式（VERSION）時水位線還在，也要整份重算
             _catch_up(store)
     except sqlite3.OperationalError:
         pass
@@ -277,7 +286,8 @@ def read(store):
     """先補算新的（最多 READ_BATCHES 批），再回傳全部計數器（dict）。落後太多時其餘交給背景補，
     回傳的 catching_up 告訴畫面「補算中」（數字會再增加）。另外即時數：模擬幾則、待審幾則（會變動，用索引數）。"""
     try:
-        refresh(store, max_batches=READ_BATCHES)
+        if not busy(store):  # 背景正在補：直接回目前的數字（不陪背景重做，審查實測會把客戶發問拖慢到 1 秒）
+            refresh(store, max_batches=READ_BATCHES)
     except sqlite3.OperationalError:  # 另一台正拿著寫入鎖（多台共用資料庫）：這次先回目前的數字，下次再補
         pass
     r = _load(store)

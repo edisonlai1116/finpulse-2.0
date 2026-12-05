@@ -85,6 +85,28 @@ class RollupTest(unittest.TestCase):
         finally:
             rollup.BATCH, rollup.READ_BATCHES = old
 
+    def test_read_does_not_redo_while_background_runs(self):
+        """背景正在補：有人來看就直接回目前的數字，不陪背景重做（審查：輪詢會把客戶發問拖慢到 1 秒）。"""
+        self.ask(3)
+        rollup.refresh(self.s)
+        n0 = rollup.get(rollup.read(self.s), "c.n")
+        self.ask(3)
+        rollup._bg[id(self.s)] = True
+        try:
+            self.assertEqual(rollup.get(rollup.read(self.s), "c.n"), n0)
+        finally:
+            rollup._bg.pop(id(self.s), None)
+        self.assertEqual(rollup.get(rollup.read(self.s), "c.n"), n0 + 3)
+
+    def test_counter_short_after_restore_race_rebuilds(self):
+        """計數器比表裡少（還原備份補回舊對話時和背景補算撞在一起）：下次核對就整份重算（原本只抓「比表裡多」）。"""
+        self.ask()
+        rollup.refresh(self.s)
+        self.s.x("UPDATE rollup SET v = v - 2 WHERE k = 'c.n'")
+        rollup._checked.pop(id(self.s), None)
+        rollup.refresh(self.s)
+        self.check_equal()
+
     def test_events_counted(self):
         self.ask(4)
         cid = self.s.q("SELECT MAX(id) m FROM conversations")[0]["m"]

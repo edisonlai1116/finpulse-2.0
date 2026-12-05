@@ -3447,7 +3447,6 @@ def main():
     rollup.warm(STORE)  # 監控計數器落後很多（升級、還原備份後）：先在背景補，第一位來看總覽的人不用等
     secalert.start(STORE)  # 資安告警：待送清單在資料庫，背景送到 FP_ALERT_WEBHOOK／郵件，送不出去會重試
     anchor.start(STORE)  # 稽核鏈尾定期送到外部（FP_AUDIT_ANCHOR）＋背景驗證，被刪尾或重算會發資安告警
-    threading.Thread(target=lambda: rollup.refresh(STORE), daemon=True).start()  # 舊資料庫升級後第一次：在背景把監控計數器補算好（每批放開鎖，不擋發問）
     vectors.sync_async(STORE)
     p0 = llm.CONN.resolve()
     if p0 and p0.source == "free":  # 用到免費線上模型時，啟動後先自我測試一次，/healthz 看得到結果

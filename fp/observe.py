@@ -175,7 +175,7 @@ def render(store, ready=True, version=""):
     metric("finpulse_security_alert_push_failed_total", "counter", "Security alert pushes given up after retries (shared database, use max())", [({}, m["push_failed"])])
     metric("finpulse_security_alert_push_pending", "gauge", "Security alert pushes waiting to be sent (shared database, use max())", [({}, m["push_pending"])])
     metric("finpulse_security_alert_push_pending_oldest_seconds", "gauge", "Age of the oldest unsent security alert push (0 = none)", [({}, round(m["push_oldest"]))])
-    metric("finpulse_monitor_backlog_conversations", "gauge", "Conversations not yet folded into the monitoring counters (large after an upgrade or restore; filled in the background)",
+    metric("finpulse_monitor_backlog_conversations", "gauge", "Conversations not yet folded into the monitoring counters when more than one batch behind (after an upgrade or restore; filled in the background; shared database, use max())",
            [({}, (m["r"].get("catching_up") or {}).get("left", 0))])
     metric("finpulse_http_requests_total", "counter", "HTTP responses of this instance by interface and status class",
            [({"api": a, "code": c}, v) for (a, c), v in sorted(m["http"].items())] or [({"api": "web", "code": "2xx"}, 0)])

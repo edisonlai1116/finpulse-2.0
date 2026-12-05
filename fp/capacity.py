@@ -129,7 +129,7 @@ def monitor(cfg, n=10000, seed=7):
     rollup.invalidate(s)  # 升級或還原備份後第一次有人來看：只當場補兩批，其餘背景補
     first = _ms(lambda: metrics.summary(s), 1)
     t0 = time.perf_counter()
-    rollup.wait(s)
+    finished = rollup.wait(s, 300)
     bg = round((time.perf_counter() - t0) * 1000 + first, 1)
     rollup.refresh(s)
     poc = (cfg.get("settings", {}).get("poc") or {}).get("targets")
@@ -155,12 +155,12 @@ def monitor(cfg, n=10000, seed=7):
         ("總覽（預先彙總）", f"實測 {total:,} 則・讀計數器＋索引", f"{summ:,} 毫秒"),
         ("即時看板輪詢（沒有新對話）", "只回數字，不讀對話與軌跡", f"{poll:,} 毫秒"),
         ("新進 20 則後再看總覽", "只補算這 20 則", f"{incr:,} 毫秒"),
-        ("升級或還原備份後第一次打開總覽", f"當場最多補 {rollup.READ_BATCHES * rollup.BATCH:,} 則，其餘背景一批一批補（畫面標「補算中」）", f"{first:,} 毫秒（背景約 {bg / 1000:,.1f} 秒補完）"),
+        ("升級或還原備份後第一次打開總覽", f"當場最多補 {rollup.READ_BATCHES * rollup.BATCH:,} 則，其餘背景一批一批補（畫面標「補算中」）", f"{first:,} 毫秒（背景{'約 ' + format(bg / 1000, ',.1f') + ' 秒補完' if finished else '超過 5 分鐘還沒補完'}；沒有其他負載時量的，補算期間發問會稍慢）"),
         ("成效報告（不是輪詢頁，打開時才算）", f"實測 {total:,} 則・SQL 彙總只讀專用索引、每段查詢之間放開資料庫鎖", f"{rep:,} 毫秒"),
     ]
     res = {"n": total, "full_ms": full, "first_ms": first, "catchup_ms": bg, "summary_ms": summ, "poll_ms": poll, "incr_ms": incr, "report_ms": rep, "proj_ms": round(proj),
            "steps": [{"what": w, "how": h, "result": r} for w, h, r in steps], "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-           "note": f"記憶體副本比檔案資料庫快，推算偏樂觀（IT 用下面的工具在檔案資料庫量更準）。每 {rollup.BATCH:,} 則放開一次資料庫鎖：升級後或還原備份後的第一次補算，也不會讓發問卡住。回覆時間 P95 改用分桶直方圖（與 Prometheus 同算法）。"}
+           "note": f"記憶體副本比檔案資料庫快，推算偏樂觀（IT 用下面的工具在檔案資料庫量更準）。每 {rollup.BATCH:,} 則放開一次資料庫鎖：升級或還原備份後，來看的人當場最多補兩批、其餘交給背景（同一台只跑一條；檔案資料庫 15 萬則時，補算期間發問中位數約 60 毫秒，平常約 6 毫秒）。回覆時間 P95 改用分桶直方圖（與 Prometheus 同算法）。"}
     LAST["monitor"] = res
     return res
 

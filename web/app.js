@@ -759,7 +759,7 @@ const LV = {
     if (document.hidden) return;
     let d; try { d = await api('GET', '/api/live?since=' + LV.top); } catch (e) { return; }
     if (!LV.alive()) return;
-    const first = !LV.d, grew = d.kpi.n - (LV.d ? LV.d.kpi.n : d.kpi.n);
+    const first = !LV.d, grew = d.kpi.catching_up || (LV.d && LV.d.kpi.catching_up) ? 0 : d.kpi.n - (LV.d ? LV.d.kpi.n : d.kpi.n);  // 背景補算中總數會一直跳：不當成新進對話
     LV.drip(d.drip);
     if (d.recent) { LV.d = Object.assign(LV.d || {}, d); LV.top = d.top; } else LV.d.kpi = d.kpi;
     LV.head(LV.d.kpi, grew);
@@ -781,7 +781,7 @@ const LV = {
     const goal = LV.d && LV.d.trend && LV.d.trend.goal;
     LV.num($('lvRate'), k.answer_rate, v => v.toFixed(1) + '%');
     const ms = k.miss || {}, mtot = (ms.blocked || 0) + (ms.fraud || 0) + (ms.badout || 0) + (ms.unknown || 0) + (ms.nokb || 0) + (ms.core || 0);
-    $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}${k.sim ? `<span class="tag g lvdemo">${k.sim >= k.n ? '全部是示範資料' : '含示範資料'}</span>` : ''}${k.catching_up ? `<span class="tag g lvdemo" title="升級或還原備份後，監控數字在背景一批一批補算（不讓來看的人等），算完數字會再增加">補算中：還有 ${(+k.catching_up.left || 0).toLocaleString()} 則在背景計入</span>` : ''}`
+    $('lvSub').innerHTML = `共 ${k.n.toLocaleString()} 則對話${k.sim && !k.catching_up ? `（模擬 ${k.sim.toLocaleString()}）` : ''}${goal ? `・門檻 ${goal}%` : ''}${k.sim ? `<span class="tag g lvdemo">${k.sim >= k.n ? '全部是示範資料' : '含示範資料'}</span>` : ''}${k.catching_up ? `<span class="tag bad lvdemo" title="升級或還原備份後，監控數字在背景一批一批補算（不讓來看的人等）">補算中：下面的數字只算到一部分，還有 ${(+k.catching_up.left || 0).toLocaleString()} 則在背景計入</span>` : ''}`
       + (mtot ? `<br><span class="lvmiss">沒答的 ${mtot} 則：${[[ms.blocked, '正確擋下的攻擊'], [ms.fraud, '詐騙提醒並轉真人'], [ms.unknown, '還不認得的詞（AI 學習會處理）'], [ms.nokb, '答不出來'], [ms.core, '行內系統查不到（照實說、不猜）'], [ms.badout, '回覆被護欄攔下']].filter(x => x[0]).map(x => `${esc(x[1])} ${x[0]}`).join('・')}</span>` : '');
     $('lvRate').className = goal && k.n ? (k.answer_rate >= goal ? 'up' : 'dn') : '';
     if (grew > 0) { const e = $('lvNew'); e.textContent = '+' + grew + ' 則'; e.className = 'on'; clearTimeout(LV.nt); LV.nt = setTimeout(() => e.className = '', 2400); }
