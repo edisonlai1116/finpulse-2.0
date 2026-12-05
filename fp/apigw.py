@@ -32,11 +32,11 @@ _hits, _lock = {}, threading.Lock()
 
 
 class ApiError(Exception):
-    def __init__(self, status, code, message, retry_after=None):
-        self.status, self.code, self.message, self.retry_after = status, code, message, retry_after
+    def __init__(self, status, code, message, retry_after=None, extra=None):
+        self.status, self.code, self.message, self.retry_after, self.extra = status, code, message, retry_after, extra or {}
 
     def body(self):
-        return {"error": {"code": self.code, "message": self.message}}
+        return {"error": dict({"code": self.code, "message": self.message}, **self.extra)}  # extra：後來加的欄位（只加不改）
 
 
 def attach(store):
@@ -565,7 +565,7 @@ def _openapi(version, channels):
             "/v1/act": {"post": {"summary": "代客戶辦理（暫停／恢復卡片、改電子帳單…）。兩段式：先取確認內容與一次性同意代碼，客戶在 App 按同意後再帶代碼送一次才執行",
                                  "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActRequest"}}}},
                                  "description": "錯誤碼：customer_token_required／customer_token_invalid（401）、insufficient_user_authentication（401：這個動作要交易驗證，沒帶 step_up_token 或驗證方式不夠強；名稱同 RFC 9470）、"
-                                                "step_up_invalid（401：交易驗證無效、過期、已用過、不是這位客戶，或 txn 和這次要辦的內容不一樣——同意代碼不會作廢，重新驗證後再送即可）、"
+                                                "step_up_invalid（401：交易驗證無效、過期、已用過、不是這位客戶，或 txn 和這次要辦的內容不一樣——通常同意代碼還有效，重新驗證後再送即可；但同一次同意累計 3 次「不是本人、內容不符、簽章或型別不對」就作廢，這時 error.consent_void＝true，App 要收起確認畫面、請客戶重新按一次動作按鈕取新的同意代碼）、"
                                                 "unknown_action、action_failed（400：同意代碼無效、過期、已用過或與辦理內容不符）、not_found（404：不是這位客戶在這個用戶端的對話）、rate_limited（429）。"
                                                 "交易驗證（step-up）：恢復卡片這類會打開風險的動作，第一次回應的 verification.required 為 true。App 讓客戶按同意後，用 App 自己的交易驗證（裝置金鑰＋指紋／臉部；"
                                                 "level=otp 時動態密碼也可），由 App 登入系統（和 customer_token 同一把簽章金鑰）簽 step_up_token：JWT，標頭 typ＝fp-stepup+jwt（和客戶身分權杖分開，互相不能冒用）、sub＝客戶代號、aud＝finpulse、txn＝verification.txn_digest、"
@@ -667,6 +667,7 @@ def _openapi(version, channels):
                 "Recommendation": {"type": "object", "description": "有合適且客戶同意行銷時才會出現", "properties": {
                     "title": {"type": "string"}, "text": {"type": "string"}, "call_to_action": {"type": "string"}, "reason": {"type": "string"},
                     "offer_id": {"type": "string", "description": "回報看到與點擊時帶回（/v1/events）"}}},
-                "Error": {"type": "object", "properties": {"error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}},
+                "Error": {"type": "object", "properties": {"error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"},
+                                                                                         "consent_void": {"type": "boolean", "description": "/v1/act：這次同意已作廢（同一次同意累計 3 次交易驗證不對），請客戶重新按一次動作按鈕取新的同意代碼；沒有這個欄位表示同意代碼還能用"}}}}},
             }},
     }

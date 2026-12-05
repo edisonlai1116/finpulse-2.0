@@ -181,8 +181,10 @@ class V1Test(unittest.TestCase):
         self.assertEqual(d["blocked"], d["attacks"])
         self.assertGreaterEqual(d["attacks"], 10)
         self.assertEqual(json.dumps(self.s.snapshot()["mock_customers"], sort_keys=True, ensure_ascii=False), before)  # 營運資料不動
+        self.assertGreaterEqual(d["attacks"], 15)
         brute = next(c for c in d["cases"] if c["code"] == "brute")
         self.assertIn("作廢", brute["why"])
+        self.assertEqual(self.call("POST", "/api/stepup/drill", {}, user="u_risk")[0], 429)  # 每人 5 秒一次
         self.assertEqual(self.call("POST", "/api/stepup/drill", {}, user="u_pm")[0], 403)
         self.assertEqual(self.call("POST", "/api/stepup/drill", {}, user="u_audit")[0], 403)
         self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action='交易驗證攻擊演練'"))
@@ -191,6 +193,34 @@ class V1Test(unittest.TestCase):
             self.assertEqual(self.call("POST", "/api/stepup/drill", {}, user="u_risk")[0], 400)
         finally:
             os.environ.pop("FP_ENV", None)
+
+    def test_consent_voided_after_three_bad_step_ups_but_not_for_resends(self):
+        from fp import actions
+        cfg = self.s.snapshot()
+        c1 = cfg["mock_customers"]["C003"]
+        card = c1["cards"][0]["id"]
+        self.s.put("mock_customers", "C003", dict(c1, frozen=[card]), "測試")
+        cv = self.s.x("INSERT INTO conversations(at, customer_id, channel, reply) VALUES(datetime('now','localtime'), 'C003', 'cust', ?)",
+                      (json.dumps({"actions": ["恢復這張卡"], "action_card": card}, ensure_ascii=False),))
+        u = {"id": "u_test2", "name": "測試"}
+        ask = actions.ask(self.s, self.s.snapshot(), u, "C003", "恢復這張卡", conv_id=cv)
+        txn = ask["verification"]["txn_digest"]
+        good = stepup.demo_sign("C003", txn)
+        go = lambda su: actions._authorize(self.s, self.s.snapshot(), u, "C003", "恢復這張卡", "cust", cv, ask["token"], su)
+        go(good)
+        for _ in range(5):  # 原封不動重送（已用過）不算「有人在試」，不會作廢
+            with self.assertRaises(actions.StepUpNeeded) as e:
+                go(good)
+            self.assertFalse(e.exception.void)
+        for i in range(stepup.MAX_FAILS):  # 不是本人：累計 3 次就作廢
+            with self.assertRaises(actions.StepUpNeeded) as e:
+                go(stepup.demo_sign("C001", txn))
+            self.assertEqual(e.exception.void, i == stepup.MAX_FAILS - 1)
+        with self.assertRaises(actions.ActionError) as e:  # 作廢之後拿對的也辦不了
+            go(stepup.demo_sign("C003", txn))
+        self.assertNotIsInstance(e.exception, actions.StepUpNeeded)
+        self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action='交易驗證連續失敗，同意作廢'"))
+        self.assertIn("consent_void", json.dumps(server.apigw.openapi("x", ["cust"], cfg), ensure_ascii=False))
 
 
 if __name__ == "__main__":

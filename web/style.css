@@ -512,3 +512,4 @@ details.iop{border:1px solid var(--line,#e3e8ef);border-radius:8px;padding:8px 1
 /* 權限實測（帳號與權限 → 權限實測） */
 .pmx details{border-top:1px solid var(--line);padding:2px 0}.pmx summary{cursor:pointer;font-weight:800;padding:9px 2px;font-size:14px}
 .pmx td{white-space:nowrap}.pmx td:first-child{white-space:normal;min-width:180px}
+#main #sures td,#main #sures td b{white-space:normal}#sures td:first-child{min-width:150px}

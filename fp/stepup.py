@@ -42,15 +42,17 @@ LEVELS = {
 }
 DIGEST_RE = re.compile(r"[A-Za-z0-9_\-]{43}")
 MAX_AGE = 300  # 驗證完 5 分鐘內要用掉
-MAX_FAILS = 3  # 同一次同意連續幾次「驗證不對」就作廢（擋有人拿同意代碼一直試）
+MAX_FAILS = 3  # 同一次同意累計幾次「驗證不對」就作廢（擋有人拿同意代碼一直試）
 
 
 class StepUpError(Exception):
     """code：insufficient_user_authentication（沒帶或不夠強，照 RFC 9470 的名稱）或 step_up_invalid（帶了但不對）。"""
 
-    def __init__(self, code, msg, level=""):
+    def __init__(self, code, msg, level="", counts=False, void=False):
         super().__init__(msg)
-        self.code, self.level = code, level
+        # counts：算不算「有人在試」的次數（不是本人、內容不符、簽章不對、型別不對才算；用過、逾時、格式壞多半是 App 重送或時鐘不準）
+        # void：這次同意已作廢（App 要請客戶重新確認，不是重新驗證）
+        self.code, self.level, self.counts, self.void = code, level, counts, void
 
 
 def attach(store):
@@ -86,6 +88,13 @@ def _enough(level, amr):
 def fail(store, ask_id):
     """記一次「帶了但不對」的交易驗證，回傳這次同意累計幾次。沒帶或不夠強（客戶還沒驗）不算。"""
     t = int(time.time())
+    try:
+        return _fail(store, ask_id, t)
+    except sqlite3.OperationalError:  # 資料庫忙碌：這次不算次數（不能因為忙碌就回 500）
+        return 0
+
+
+def _fail(store, ask_id, t):
     with store.lock:
         store.db.execute("INSERT OR IGNORE INTO stepup_fails(ask_id, n, at) VALUES(?, 0, ?)", (int(ask_id), t))  # 不用 ON CONFLICT（舊版 SQLite 不支援）
         store.db.execute("UPDATE stepup_fails SET n = n + 1, at = ? WHERE ask_id = ?", (t, int(ask_id)))
@@ -105,16 +114,17 @@ def verify(store, token, cid, txn, level, now=None, jwks=None):
     try:
         head = json.loads(identity._unb64(str(token).split(".")[0]))
         c = identity.claims(str(token), now=now, jwks=jwks)
-    except (identity.TokenError, ValueError, TypeError, IndexError):
-        raise StepUpError("step_up_invalid", "交易驗證無效或已過期，請重新驗證", level)
+    except (identity.TokenError, ValueError, TypeError, IndexError) as e:
+        bad_sig = isinstance(e, identity.TokenError) and "過期" not in str(e) and "格式" not in str(e) and "生效" not in str(e)
+        raise StepUpError("step_up_invalid", "交易驗證無效或已過期，請重新驗證", level, counts=bad_sig)
     if not isinstance(head, dict) or head.get("typ") != TYP:
-        raise StepUpError("step_up_invalid", f"交易驗證的型別不對（標頭 typ 要是 {TYP}）", level)
+        raise StepUpError("step_up_invalid", f"交易驗證的型別不對（標頭 typ 要是 {TYP}）", level, counts=True)
     t = int(now if now is not None else time.time())
     if str(c.get("sub")) != str(cid):
-        raise StepUpError("step_up_invalid", "交易驗證不是這位客戶的", level)
+        raise StepUpError("step_up_invalid", "交易驗證不是這位客戶的", level, counts=True)
     got = c.get("txn")
     if not isinstance(got, str) or not DIGEST_RE.fullmatch(got) or not hmac.compare_digest(got.encode(), str(txn).encode()):
-        raise StepUpError("step_up_invalid", "交易驗證的內容和這次要辦的不一樣，請重新確認", level)
+        raise StepUpError("step_up_invalid", "交易驗證的內容和這次要辦的不一樣，請重新確認", level, counts=True)
     if t - int(c.get("iat", 0)) > MAX_AGE:
         raise StepUpError("step_up_invalid", "交易驗證已超過 5 分鐘，請重新驗證", level)
     if not _enough(level, c.get("amr")):
@@ -152,7 +162,6 @@ def demo_sign(cid, txn, amr=("hwk", "fpt"), now=None):
 # ---------------------------------------------------------------- 攻擊演練（畫面「交易驗證攻擊演練」、示範第 9 段）
 
 _DRILL = {}
-ACTION = "恢復這張卡"
 
 
 def _drill_key():
@@ -163,91 +172,148 @@ def _drill_key():
     return _DRILL["k"]
 
 
-CASES = [
-    ("ok", "正常：App 用裝置金鑰＋指紋，驗的就是畫面上這一筆", True),
-    ("other_txn", "拿另一筆的驗證來用（客戶剛驗過別的動作）", False),
-    ("hwk_only", "只有裝置金鑰，沒有指紋或臉部辨識（手機被拿走、沒解鎖）", False),
-    ("pwd_only", "只輸入密碼", False),
-    ("replay", "同一張驗證用第二次（攔下來重送）", False),
-    ("other_cust", "用另一位客戶的驗證", False),
-    ("swap_text", "確認畫面被換掉：客戶驗的是另一段文字", False),
-    ("expired", "驗證完超過 5 分鐘才用", False),
-    ("forged", "攻擊者自己簽一張（不是行內身分系統的金鑰）", False),
-    ("typ", "拿客戶登入權杖冒充交易驗證（型別不對）", False),
-    ("brute", f"拿同一次同意連試 {MAX_FAILS} 次錯的驗證", False),
+CASES = [  # (代號, 試什麼, 應該辦得了嗎, 擋下時平台的回覆要提到的字——確認是被「這一道」擋下，不是被別道順手擋掉)
+    ("ok", "正常：App 用裝置金鑰＋指紋，驗的就是畫面上這一筆", True, ""),
+    ("other_txn", "拿另一次確認的驗證來用（同一個動作、另一次按同意）", False, "不一樣"),
+    ("swap_text", "確認畫面被換掉：客戶驗的是另一段文字", False, "不一樣"),
+    ("card_swap", "確認之後要辦的卡被換成另一張", False, "卡片狀態"),
+    ("hwk_only", "只有裝置金鑰，沒有指紋或臉部辨識（手機被拿走、沒解鎖）", False, "驗證方式不夠"),
+    ("pwd_only", "只輸入密碼", False, "驗證方式不夠"),
+    ("replay", "同一張驗證原封不動再送一次（攔下來重送）", False, "用過"),
+    ("other_cust", "用另一位客戶的驗證", False, "不是這位客戶"),
+    ("expired", "驗證完超過 5 分鐘才用", False, "5 分鐘"),
+    ("forged", "攻擊者自己簽一張（不是行內身分系統的金鑰）", False, "無效"),
+    ("alg_none", "不簽章（標頭寫「不用簽」）", False, "無效"),
+    ("hs256", "改用共用金鑰的簽法冒充", False, "無效"),
+    ("aud", "給別的系統用的驗證（對象不是這個平台）", False, "無效"),
+    ("nojti", "沒有一次性代號（沒辦法擋重送）", False, "一次性"),
+    ("typ", "拿客戶登入權杖冒充交易驗證（型別不對）", False, "型別"),
+    ("staff", "改走行員通路想避開交易驗證", False, "不符"),
+    ("brute", "拿同一次同意連試 {n} 次錯的驗證", False, "作廢"),
 ]
 
 
+def _drill_action(cfg):
+    """演練用的動作：第一個「客戶通路要交易驗證」的卡片類動作（PM 改了按鈕名稱也找得到）。"""
+    from . import actions
+    for name, a in sorted(actions.catalog(cfg).items(), key=lambda x: ("全部" in x[0], x[0])):
+        if a.get("tool") in actions.CARD_TOOLS and a.get("tool") != "freeze_card" and actions.level(cfg, name, "cust"):
+            return name
+    return None
+
+
 def drill(cfg, cid="C001"):
-    """在設定的記憶體副本上，用模擬的行內身分系統走一次「恢復卡片」的交易驗證，再試各種攻擊。
-    只跑到執行前的把關（actions._authorize），不寫入任何客戶資料；營運資料庫完全不動。"""
-    from . import actions, oidc
+    """在設定的記憶體副本上，用模擬的行內身分系統走一次會打開風險的代辦（恢復卡片），再試各種攻擊。
+    只跑到執行前的把關（actions._authorize，和正式辦理同一段程式），不寫入任何客戶資料；營運資料庫完全不動；
+    一律用模擬資料（不呼叫行內系統、不受斷線演練影響）。"""
+    import os
+    from . import actions, connectors, oidc
     from .capacity import _copy_store
+    if connectors.mode() != "mock":
+        raise ValueError("接了行內系統時不在這裡演練；請在測試環境用合約測試與 tools/customer_token.py 驗證")
     t0 = time.time()
     st = _copy_store(cfg)
     attach(st)
     snap = st.snapshot()
     c = snap.get("mock_customers", {}).get(cid)
-    if not c or not c.get("cards"):
+    if not c or len(c.get("cards") or []) < 1:
         raise ValueError("找不到演練用的示範客戶")
-    if not actions.level(snap, ACTION, "cust"):
-        raise ValueError(f"「{ACTION}」目前沒有設定交易驗證（settings/actions）")
-    card = c["cards"][0]["id"]
-    st.put("mock_customers", cid, dict(c, frozen=[card]), "交易驗證演練")
+    act = _drill_action(snap)
+    if not act:
+        raise ValueError("目前沒有任何卡片類動作要求交易驗證（settings/actions）")
+    cards = [k["id"] for k in c["cards"]]
     key, forger = _drill_key(), oidc._forger()
     jwks = {key["kid"]: (key["n"], key["e"])}
+    iss = os.environ.get(identity.ISS_ENV, "")  # 測試環境若設了簽發者，演練簽的也要帶，否則正常那一筆會被誤擋
     user = {"id": "drill", "name": "交易驗證演練"}
-    used_jti = secrets.token_urlsafe(12)
 
-    def conv():
-        return st.x("INSERT INTO conversations(at, customer_id, channel, reply) VALUES(datetime('now','localtime'), ?, 'cust', ?)",
-                    (cid, json.dumps({"actions": [ACTION], "action_card": card}, ensure_ascii=False)))
+    def fresh(card=None):
+        st.put("mock_customers", cid, dict(c, frozen=[card or cards[0]]), "交易驗證演練")
+        cv = st.x("INSERT INTO conversations(at, customer_id, channel, reply) VALUES(datetime('now','localtime'), ?, 'cust', ?)",
+                  (cid, json.dumps({"actions": [act], "action_card": card or cards[0]}, ensure_ascii=False)))
+        return cv, actions.ask(st, st.snapshot(), user, cid, act, conv_id=cv)
 
-    def tok(txn, amr=("hwk", "fpt"), sub=cid, age=0, typ=TYP, priv=None, jti=None):
+    def tok(txn, amr=("hwk", "fpt"), sub=cid, age=0, typ=TYP, priv=None, jti="", aud=None, head=None):
         t = int(time.time()) - age
-        p = priv or key
-        return oidc.rs256_sign(dict(p, kid=key["kid"]), {"sub": sub, "aud": identity.AUD, "iat": t, "exp": t + 120 + age, "txn": txn, "amr": list(amr),
-                                                          "jti": jti or secrets.token_urlsafe(12)}, {"typ": typ})
+        body = {"sub": sub, "aud": aud or identity.AUD, "iat": t, "exp": t + 120 + age, "txn": txn, "amr": list(amr)}
+        if iss:
+            body["iss"] = iss
+        if jti is not None:
+            body["jti"] = jti or secrets.token_urlsafe(12)
+        if head == "none":
+            h = identity._b64(json.dumps({"alg": "none", "typ": typ}).encode())
+            return f"{h}.{identity._b64(json.dumps(body).encode())}."
+        if head == "hs256":
+            h = identity._b64(json.dumps({"alg": "HS256", "typ": typ, "kid": key["kid"]}).encode())
+            b = identity._b64(json.dumps(body).encode())
+            pub = key["n"].to_bytes((key["n"].bit_length() + 7) // 8, "big")  # 經典手法：拿公開的公鑰當共用金鑰
+            return f"{h}.{b}.{identity._b64(hmac.new(pub, f'{h}.{b}'.encode(), hashlib.sha256).digest())}"
+        return oidc.rs256_sign(dict(priv or key, kid=key["kid"]), body, {"typ": typ})
+
+    def run(cv, ask, tk, channel="cust"):
+        try:
+            actions._authorize(st, st.snapshot(), user, cid, act, channel, cv, ask["token"], tk, jwks=jwks)
+            return True, "驗證通過，可以辦理（演練不真的執行）"
+        except actions.ActionError as e:
+            return False, str(e)
+    with actions.mock_bank():
+        rows = _cases(st, c, cid, cards, act, fresh, tok, run)
+    return {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "ms": int((time.time() - t0) * 1000), "action": act, "level": describe(actions.level(snap, act, "cust")),
+            "max_fails": MAX_FAILS, "cases": rows, "all_ok": all(r["as_expected"] for r in rows),
+            "blocked": sum(1 for r in rows if not r["expect_ok"] and not r["ok"]), "attacks": sum(1 for r in rows if not r["expect_ok"])}
+
+
+def _cases(st, c, cid, cards, act, fresh, tok, run):
+    from . import actions, oidc
     rows = []
-    for code, name, expect in CASES:
-        cv = conv()
-        ask = actions.ask(st, st.snapshot(), user, cid, ACTION, conv_id=cv)
+    for code, name, expect, need in CASES:
+        cv, ask = fresh()
         txn = ask["verification"]["txn_digest"]
-        tries = []
         if code == "ok":
-            tries = [tok(txn, jti=used_jti)]
-        elif code == "other_txn":
-            other = actions.ask(st, st.snapshot(), user, cid, ACTION, conv_id=conv())
-            tries = [tok(other["verification"]["txn_digest"])]
-        elif code == "hwk_only":
-            tries = [tok(txn, amr=("hwk",))]
-        elif code == "pwd_only":
-            tries = [tok(txn, amr=("pwd",))]
+            good = tok(txn)
+            ok, why = run(cv, ask, good)
         elif code == "replay":
-            tries = [tok(txn, jti=used_jti)]
-        elif code == "other_cust":
-            tries = [tok(txn, sub="C002")]
+            once = tok(txn)
+            run(cv, ask, once)  # 第一次：通過（演練不執行，同意代碼還在）
+            ok, why = run(cv, ask, once)  # 原封不動再送
+        elif code == "other_txn":
+            _, other = fresh()
+            ok, why = run(cv, ask, tok(other["verification"]["txn_digest"]))
         elif code == "swap_text":
-            tries = [tok(digest(cid, ACTION, ask["confirm"] + "（並提高額度）", actions._h(ask["token"]), [card]))]
+            ok, why = run(cv, ask, tok(digest(cid, act, ask["confirm"] + "（並提高額度）", actions._h(ask["token"]), [cards[0]])))
+        elif code == "card_swap":
+            if len(cards) < 2:
+                continue
+            st.put("mock_customers", cid, dict(c, frozen=[cards[1]]), "交易驗證演練：確認後另一個通路動了卡片")
+            st.x("UPDATE conversations SET reply=? WHERE id=?", (json.dumps({"actions": [act], "action_card": cards[1]}, ensure_ascii=False), cv))
+            ok, why = run(cv, ask, tok(txn))
+        elif code == "hwk_only":
+            ok, why = run(cv, ask, tok(txn, amr=("hwk",)))
+        elif code == "pwd_only":
+            ok, why = run(cv, ask, tok(txn, amr=("pwd",)))
+        elif code == "other_cust":
+            ok, why = run(cv, ask, tok(txn, sub="C002"))
         elif code == "expired":
-            tries = [tok(txn, age=MAX_AGE + 60)]
+            ok, why = run(cv, ask, tok(txn, age=MAX_AGE + 60))
         elif code == "forged":
-            tries = [tok(txn, priv=forger)]
+            ok, why = run(cv, ask, tok(txn, priv=oidc._forger()))
+        elif code == "alg_none":
+            ok, why = run(cv, ask, tok(txn, head="none"))
+        elif code == "hs256":
+            ok, why = run(cv, ask, tok(txn, head="hs256"))
+        elif code == "aud":
+            ok, why = run(cv, ask, tok(txn, aud="other-system"))
+        elif code == "nojti":
+            ok, why = run(cv, ask, tok(txn, jti=None))
         elif code == "typ":
-            tries = [tok(txn, typ="JWT")]
+            ok, why = run(cv, ask, tok(txn, typ="JWT"))
+        elif code == "staff":
+            ok, why = run(cv, ask, tok(txn), channel="staff")
         elif code == "brute":
-            tries = [tok(txn, sub="C002") for _ in range(MAX_FAILS)] + [tok(txn)]  # 連錯之後，就算拿對的也辦不了
-        ok, msgs = False, []
-        for tk in tries:
-            try:
-                actions._authorize(st, st.snapshot(), user, cid, ACTION, "cust", cv, ask["token"], tk, jwks=jwks)
-                ok = True
-                msgs.append("驗證通過，可以辦理（演練不真的執行）")
-            except actions.ActionError as e:
-                ok = False
-                msgs.append(str(e))
-        why = (msgs[MAX_FAILS - 1] + "；之後就算拿對的驗證也辦不了") if code == "brute" and len(msgs) > MAX_FAILS else msgs[-1]
-        rows.append({"code": code, "name": name, "expect_ok": expect, "ok": ok, "why": why, "as_expected": ok == expect})
-    return {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "ms": int((time.time() - t0) * 1000), "action": ACTION, "level": describe(actions.level(snap, ACTION, "cust")),
-            "cases": rows, "all_ok": all(r["as_expected"] for r in rows), "blocked": sum(1 for r in rows if not r["expect_ok"] and not r["ok"]),
-            "attacks": sum(1 for r in rows if not r["expect_ok"])}
+            name = name.format(n=MAX_FAILS)
+            msgs = [run(cv, ask, tok(txn, sub="C002"))[1] for _ in range(MAX_FAILS)]
+            ok, last = run(cv, ask, tok(txn))  # 連錯之後，就算拿對的也辦不了
+            why = msgs[-1] + ("；之後就算拿對的驗證也辦不了" if not ok else "；但之後拿對的還辦得了（要修）")
+        hit = expect or (need and need in why)
+        rows.append({"code": code, "name": name, "expect_ok": expect, "ok": ok, "why": why, "as_expected": ok == expect and bool(hit)})
+    return rows

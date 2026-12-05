@@ -186,7 +186,7 @@ async function api(method, path, body) {
   if (r.status === 401 && j.login) { location.href = '/login'; throw new Error('請先輸入存取密碼'); }
   if (r.status === 401 && j.auth && !path.startsWith('/api/auth/')) { authWall(j.auth === 'accounts' ? 'login' : j.auth === 'oidc' ? 'oidc' : 'sso', j.error); throw new Error(j.error); }
   if (r.status === 403 && j.must_change && !path.startsWith('/api/auth/')) { authWall('change'); throw new Error(j.error); }
-  if (!r.ok) throw new Error(j.error || ('錯誤 ' + r.status));
+  if (!r.ok) { const e = new Error(j.error || ('錯誤 ' + r.status)); e.data = j; throw e; }  // e.data：畫面要判斷的欄位（例如同意已作廢 consent_void）
   return j;
 }
 function toast(m, c) { const t = $('toast'); t.textContent = m; t.className = 'on ' + (c || ''); clearTimeout(toast.t); toast.t = setTimeout(() => t.className = '', 3600); }
@@ -214,14 +214,14 @@ async function permStep(next) {
 }
 
 // 對外 API 頁：交易驗證攻擊演練（恢復卡片要再驗一次身分；拿別筆、只有裝置金鑰、重送…都要擋下）
-function suCard(d) {
-  const can = ['admin', 'risk', 'data'].includes(me().role);
-  const head = `<div class="card dt" id="sucard"><div class="h2">交易驗證攻擊演練<small>恢復卡片這類會「打開風險」的代辦，客戶按同意後還要在 App 再驗一次身分，而且驗的是「這一筆」</small><span class="r">${can ? `<button class="b" id="suGo" data-fp="${ONK}" data-onclick="A.suDrill()">${d ? '再演練一次' : '開始演練'}</button>` : '<span class="mut sm">系統管理員、風控法遵、數據團隊可以演練</span>'}</span></div>
-    <div class="note">在設定的記憶體副本上，用模擬的行內身分系統（自己的一把金鑰）走一次「恢復這張卡」：先試正常的，再試 10 種攻擊。只跑到執行前的把關，不改任何客戶資料。正式環境由 App 登入系統簽驗證結果，平台只拿公鑰驗，拿不到客戶的指紋或密碼。</div>`;
+function suCard(d, info) {
+  info = info || {}; const can = !!info.can_run && info.available !== false, nA = (d && d.attacks) || info.attacks || 0, nF = (d && d.max_fails) || info.max_fails || 3;
+  const head = `<div class="card dt" id="sucard"><div class="h2">交易驗證攻擊演練<small>恢復卡片這類會「打開風險」的代辦，客戶按同意後還要在 App 再驗一次身分，而且驗的是「這一筆」</small><span class="r">${can ? `<button class="b" id="suGo" data-fp="${ONK}" data-onclick="A.suDrill()">${d ? '再演練一次' : '開始演練'}</button>` : `<span class="mut sm">${info.available === false ? '正式環境或接了行內系統時不在這裡演練' : '系統管理員、風控法遵、數據團隊可以演練'}</span>`}</span></div>
+    <div class="note">在設定的記憶體副本上，用模擬的行內身分系統（演練專用的一把金鑰）走一次「恢復卡片」：先試正常的，再試 ${nA} 種攻擊。演練和正式辦理走同一段把關程式，但只跑到執行前，不改任何客戶資料。正式環境由 App 登入系統簽驗證結果，平台只拿公鑰驗，拿不到客戶的指紋或密碼。</div>`;
   if (!d) return head + '</div>';
   return head + `<div class="syn"><span class="tag ${d.all_ok ? 'ok' : 'bad'}">${d.all_ok ? '全部符合預期' : '有不符合預期的項目'}</span><span class="mut sm">${d.blocked}／${d.attacks} 種攻擊擋下・要求：${esc((d.level || {}).level_name || '')}・${+d.ms || 0} 毫秒・${esc(d.at)}</span></div>
     <table id="sures"><tr><th>試什麼</th><th>結果</th><th>平台怎麼回</th></tr>${d.cases.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${c.ok ? '<span class="tag ok">辦得了</span>' : '<span class="tag bad">擋下</span>'}${c.as_expected ? '' : ' <span class="tag bad">不符預期</span>'}</td><td class="sm">${esc(c.why)}</td></tr>`).join('')}</table>
-    <div class="note b">每一種被擋下的都寫進稽核紀錄；同一次同意連續 3 次驗證不對就作廢，要客戶重新確認。正式環境的交易驗證由 App 接行內 FIDO／動態密碼，平台照 RFC 9470 回「要再驗證」。</div></div>`;
+    <div class="note b">正式辦理時，帶了驗證卻不對或不夠強都寫進稽核紀錄（演練只記一筆摘要）；同一次同意累計 ${nF} 次「不是本人、內容不符、簽章不對」就作廢，要客戶重新確認。<span class="mut sm">技術上：App 接行內 FIDO 或動態密碼，平台照 RFC 9470 回「要再驗證」。</span></div></div>`;
 }
 
 async function permTab() {
@@ -586,7 +586,7 @@ function renderFront() {
     if (m.g) return `<div class="m a"><span class="lb vlb">🔊 語音助理</span><p>${esc(m.g)}</p></div>`;
     if (m.n) return `<div class="m a pr"><span class="lb">App 主動提醒</span><p>${esc(m.n.text)}</p></div>`;
     if (m.c && m.c.state === 'verify') return `<div class="m a cs ask" id="stepup${mi}"><span class="lb">再驗一次身分</span><p>${esc(m.c.confirm)}</p><div class="note b" style="margin:6px 0">🔒 ${esc(VERIFY_TXT)}</div><div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actVerify(${mi})">用指紋確認（示範模擬）</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">取消</button></div><div class="mut sm">正式在永豐 App 裡由手機的指紋或臉部辨識完成，平台拿不到指紋，只核對行內身分系統簽的結果。</div></div>`;
-    if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'done' && m.c.verified ? '<div class="mut sm">🔒 已完成手機交易驗證</div>' : ''}${m.c.state === 'ask' ? `<div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出（${Math.round((m.c.ttl_s || 300) / 60)} 分鐘內有效、只能用一次）；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
+    if (m.c) return `<div class="m a cs ${m.c.state}"><span class="lb">${m.c.state === 'done' ? '已代您辦理' : '需要您確認'}</span><p>${esc(m.c.state === 'done' ? m.c.done : m.c.confirm)}</p>${m.c.state === 'done' && m.c.verified ? '<div class="mut sm">🔒 已完成手機交易驗證</div>' : ''}${m.c.state === 'ask' ? `<div class="ac"><button class="cta" data-fp="${ONK}" data-onclick="A.actDo(${mi},true)">同意，幫我辦</button><button class="cta l" data-fp="${ONK}" data-onclick="A.actDo(${mi},false)">先不要</button></div><div class="mut sm">按「同意」才會送出（${Math.round((m.c.ttl_s || 300) / 60)} 分鐘內有效、只能用一次）；同意的內容與時間會留下紀錄。</div>` : m.c.state === 'no' ? '<div class="mut sm">好的，沒有幫您變更。</div>' : m.c.state === 'void' ? '<div class="mut sm">這次同意已作廢（驗證多次不對）；要辦的話請再按一次上面的按鈕。</div>' : `<div class="mut sm">${esc(m.c.undo || '')}</div>`}</div>`;
     const r = m.a, rp = r.reply;
     if (r.pending) return `<div class="m a">${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}<div class="src" id="pending_note"><span class="madeby">依核准規則產生</span><span class="mut sm">先給您這個答案，AI 正在整理更完整的說法…</span></div></div>`;
     const ho = rp.agent_handoff, hoC = ho ? Object.entries(ho.carried || {}).map(([, v]) => esc(v)).join('、') : '';
@@ -1151,7 +1151,7 @@ const DEMOS = [
         return {say: `${d && d.c.state === 'done' ? '已恢復。' : ''}暫停是止血，按同意就辦，不多擋一道；恢復會讓卡重新可以刷，所以按同意之後還要在手機上用指紋確認「這一筆」——驗證綁定這次的確認內容，被換掉內容或拿別筆的驗證都辦不了。哪個動作要再驗一次是設定，不用改程式；App 端怎麼接寫在對外 API 的規格裡。`,
           btn: '再演練：有人拿別筆的驗證、只有裝置金鑰、重送', fn: async () => {
             say('數據團隊 → 對外 API →「交易驗證攻擊演練」（記憶體副本＋模擬的行內身分系統，不改客戶資料）'); await toPage('api', 'u_data'); await A.suDrill(); const r = S.tab.suDrill || {cases: []};
-            return {say: `${r.blocked}／${r.attacks} 種攻擊都擋下：拿另一筆的驗證、只有裝置金鑰沒解鎖、只輸入密碼、攔下來重送、用別人的驗證、確認畫面被換掉、超過 5 分鐘、自己簽一張假的、拿登入權杖冒充，平台都不辦；同一次同意連錯 3 次就作廢，要客戶重新確認。每一次失敗都寫進稽核。正常的那一筆（裝置金鑰＋指紋、驗的就是這一筆）才辦得了。`,
+            return {say: `${r.blocked}／${r.attacks} 種攻擊都擋下：拿另一次確認的驗證、確認畫面被換掉、確認後卡被換、只有裝置金鑰沒解鎖、只輸入密碼、攔下來重送、用別人的驗證、超過 5 分鐘、自己簽一張假的、拿登入權杖冒充、改走行員通路，平台都不辦；同一次同意累計 ${r.max_fails || 3} 次驗證不對就作廢，要客戶重新確認。正式辦理時每一次驗證不對都寫進稽核。正常的那一筆（裝置金鑰＋指紋、驗的就是這一筆）才辦得了。`,
               btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }}; }}; }},
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
@@ -2019,7 +2019,7 @@ const P = {
           <tr><td>三種方式</td><td class="sm"><b>公鑰驗章（建議正式用）</b>：行內 IdP 用私鑰簽 RS256，平台只拿公鑰（OIDC 標準的 JWKS：設環境變數 <code>FP_CUSTOMER_TOKEN_JWKS</code>＝IdP 的 jwks_uri 網址或檔案），平台自己簽不出客戶權杖，IdP 換金鑰也不用重啟；可再設 <code>FP_CUSTOMER_TOKEN_ISS</code> 核對簽發者。<b>共用金鑰</b>：<code>FP_CUSTOMER_TOKEN_SECRET</code>（HS256，兩邊同一把，過渡用）。<b>示範金鑰</b>：都沒設時平台每次啟動隨機產生，可代簽示範權杖。想先試公鑰驗章：<code>python tools/customer_token.py keygen var/idp</code> 產生一組測試金鑰、<code>sign var/idp C001</code> 簽權杖。</td></tr>
           <tr><td>擋下什麼</td><td>只帶 customer_id、權杖被竄改、過期、有效期太長、和 customer_id 不同、拿別人的 session_id 接續，都會被拒絕</td></tr></table>
         ${demoMode() && !ac.token_configured ? '<div class="note b">切換為帳號密碼或單一登入、產生金鑰之後，這裡可以替模擬客戶簽示範權杖，用 curl 實際試打。</div>' : ''}
-        ${!demoMode() && !ac.token_configured && canKey ? `<div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="A.ctokSign()">替 林先生（C001）簽一張示範權杖</button><span class="mut sm">10 分鐘有效；上方呼叫範例會自動帶入</span></div>${S.tab.ctok ? `<pre class="apipre" id="ctok">${esc(S.tab.ctok.token)}</pre>` : ''}` : ''}</div>` + suCard(S.tab.suDrill);
+        ${!demoMode() && !ac.token_configured && canKey ? `<div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="A.ctokSign()">替 林先生（C001）簽一張示範權杖</button><span class="mut sm">10 分鐘有效；上方呼叫範例會自動帶入</span></div>${S.tab.ctok ? `<pre class="apipre" id="ctok">${esc(S.tab.ctok.token)}</pre>` : ''}` : ''}</div>` + suCard(S.tab.suDrill, ac.su_drill);
   },
 
   async comply() {
@@ -2325,7 +2325,8 @@ const A = {
     if (!yes) { m.c.state = 'no'; renderFront(); if (S.call && await speakText('好的，沒有幫您變更。') && voiceCaps().stt && !S.demoing) listen(); return; }
     const had = !!m.c.su;
     await guard(async () => { let r; try { r = await api('POST', '/api/act', {customer: S.cust, action: m.c.action, channel: S.chan, conv_id: m.c.conv, confirm: true, token: m.c.token, step_up: m.c.su || undefined}); }
-      catch (x) { if (had) { m.c.su = ''; m.c.state = 'verify'; renderFront(); } throw x; }  // 驗證沒過：回到「再驗一次身分」，同意代碼還有效
+      catch (x) { if (x.data && x.data.consent_void) { m.c.su = ''; m.c.token = ''; m.c.state = 'void'; renderFront(); }  // 同意已作廢：收起確認卡，要重新按一次動作按鈕
+        else if (had) { m.c.su = ''; m.c.state = 'verify'; renderFront(); } throw x; }  // 驗證沒過：回到「再驗一次身分」，同意代碼通常還有效
       m.c.state = 'done'; m.c.done = r.done; m.c.token = ''; m.c.verified = !!m.c.su; m.c.su = ''; await loadFront(); renderFront();
       if (S.call && await speakText(r.done) && voiceCaps().stt && !S.demoing) listen(); }); },
   async actVerify(mi) { const m = S.msgs[mi]; if (!m || m.c.state !== 'verify') return;

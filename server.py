@@ -54,8 +54,8 @@ def route(method, pattern):
 
 
 class Http(Exception):
-    def __init__(self, code, msg, retry_after=0):
-        self.code, self.msg, self.retry_after = code, msg, retry_after
+    def __init__(self, code, msg, retry_after=0, extra=None):
+        self.code, self.msg, self.retry_after, self.extra = code, msg, retry_after, extra or {}
 
 
 def limit(req, kind):
@@ -633,7 +633,8 @@ def _v1_act(h, cfg, client, b, cid=None):
                             step_up=b.get("step_up_token") or h.headers.get("X-Step-Up-Token"))
         return {"action": name, "done": True, "message": r["done"], "undo": r.get("undo", "")}
     except actions.StepUpNeeded as e:  # RFC 9470 的錯誤名稱：insufficient_user_authentication（沒帶或不夠強）、step_up_invalid（帶了但不對）
-        raise apigw.ApiError(503 if e.code == "step_up_busy" else 401, e.code, str(e), 2 if e.code == "step_up_busy" else None)
+        raise apigw.ApiError(503 if e.code == "step_up_busy" else 401, e.code, str(e), 2 if e.code == "step_up_busy" else None,
+                             extra={"consent_void": True} if e.void else None)
     except actions.ActionError as e:
         raise apigw.ApiError(400, "action_failed", str(e))
 
@@ -765,7 +766,8 @@ def embed_demo(req):
 def apiclients(req):
     cfg = STORE.snapshot()
     return {"items": apigw.status(STORE, cfg), "can_key": req.auth_mode == "demo" or req.user["role"] in ("admin", "data"),
-            "token_configured": identity.configured(), "token": identity.status(), "key_policy": apigw.key_policy(cfg), "embed": embed.stats(STORE)}
+            "token_configured": identity.configured(), "token": identity.status(), "key_policy": apigw.key_policy(cfg), "embed": embed.stats(STORE),
+            "su_drill": _stepup_drill_info(req)}
 
 
 @route("POST", "/api/apiclients/([A-Za-z0-9_\\-]+)/(key|rotate|revoke)")
@@ -1743,6 +1745,13 @@ def handoff_get(req):
 
 STEPUP_DRILL_ROLES = ("admin", "risk", "data")
 _STEPUP_LOCK = threading.Lock()
+_STEPUP_LAST = {}
+
+
+def _stepup_drill_info(req):
+    """畫面用：能不能演練、這個環境開不開（由伺服器決定，畫面不另存一份角色名單）。"""
+    return {"can_run": req.user.get("role") in STEPUP_DRILL_ROLES, "available": not prod_env() and connectors.mode() == "mock",
+            "max_fails": stepup.MAX_FAILS, "attacks": sum(1 for c in stepup.CASES if not c[2])}
 
 
 @route("POST", "/api/stepup/drill")
@@ -1752,8 +1761,12 @@ def stepup_drill(req):
         raise governance.Forbidden(f"交易驗證演練給系統管理員、風控法遵、數據團隊，{req.user.get('role_name', '')}沒有這個權限")
     if prod_env() or connectors.mode() != "mock":
         raise Http(400, "正式環境或接了行內系統時不在這裡演練；請在測試環境用合約測試與 tools/customer_token.py 驗證")
+    uid = req.user.get("id", "")
+    if time.time() - _STEPUP_LAST.get(uid, 0) < 5:  # 每個人 5 秒一次（每次都寫稽核，不能被連按洗版）
+        raise Http(429, "剛演練過，請 5 秒後再試", retry_after=5)
     if not _STEPUP_LOCK.acquire(blocking=False):  # 同時只跑一份（第一次要產生演練金鑰，約 1–2 秒）
         raise Http(409, "已經有一份演練在跑，請稍候")
+    _STEPUP_LAST[uid] = time.time()
     try:
         d = stepup.drill(STORE.snapshot())
     except ValueError as e:
@@ -2410,7 +2423,7 @@ def act(req):
             return actions.ask(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"))
         return actions.perform(STORE, cfg, req.user, cid, name, channel=chan, conv_id=b.get("conv_id"), token=str(b.get("token") or ""), step_up=b.get("step_up"))
     except actions.StepUpNeeded as e:
-        raise Http(503 if e.code == "step_up_busy" else 403, str(e))
+        raise Http(503 if e.code == "step_up_busy" else 403, str(e), extra={"consent_void": True} if e.void else None)
     except actions.ActionError as e:
         raise Http(400, str(e))
 
@@ -3151,7 +3164,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, out, headers=self.out_headers)
             self._send(404, {"error": "找不到這個 API"})
         except Http as e:
-            self._send(e.code, dict({"error": e.msg}, **({"retry_after": e.retry_after} if e.retry_after else {})),
+            self._send(e.code, dict({"error": e.msg}, **dict(e.extra, **({"retry_after": e.retry_after} if e.retry_after else {}))),
                        headers=[("Retry-After", str(e.retry_after))] if e.retry_after else ())
         except governance.Forbidden as e:
             self._send(403, {"error": str(e)})

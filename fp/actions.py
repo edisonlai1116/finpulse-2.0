@@ -13,8 +13,10 @@ PoC 的「寫入」是改模擬客戶資料（代表帳務系統）；正式環�
 確認「這一筆」，由 App 登入系統簽 step_up_token，平台核對內容一字不差才辦。
 """
 import hashlib
+import contextlib
 import json
 import secrets
+import threading
 import time
 
 from . import expr
@@ -34,9 +36,28 @@ def catalog(cfg):
 CARD_TOOLS = ("freeze_card", "unfreeze_card")  # 對象是單一張卡（最近一筆交易的卡），不是帳單
 
 
+_LOCAL = threading.local()
+
+
+def _bank(cfg):
+    """平常照設定（模擬或行內系統）；交易驗證演練時這個執行緒一律用模擬資料（不呼叫行內系統、不受斷線演練影響）。"""
+    if getattr(_LOCAL, "mock", False):
+        return connectors.MockBank(cfg, drill=False)
+    return connectors.bank(cfg)
+
+
+@contextlib.contextmanager
+def mock_bank():
+    _LOCAL.mock = True
+    try:
+        yield
+    finally:
+        _LOCAL.mock = False
+
+
 def _target(store, cfg, cid, conv_id):
     """暫停／恢復的是哪張卡：照提出這個動作的那則回覆記下的卡（客戶點名的、或盜刷那筆的卡）。"""
-    bank = connectors.bank(cfg)
+    bank = _bank(cfg)
     held = [k["id"] for k in bank.customer(cid)["cards"]]
     row = store.q("SELECT reply FROM conversations WHERE id=?", (conv_id,)) if conv_id not in (None, "") else []
     try:
@@ -49,7 +70,7 @@ def _target(store, cfg, cid, conv_id):
 
 
 def _card(cfg, cid, tool="", card=None):
-    bank = connectors.bank(cfg)
+    bank = _bank(cfg)
     if tool in CARD_TOOLS:
         if card == "*":
             held = [k["id"] for k in bank.customer(cid)["cards"]]
@@ -121,7 +142,7 @@ def _targets(store, cfg, cid, conv_id, tool):
     card = _target(store, cfg, cid, conv_id)
     if card != "*":
         return [card]
-    bank = connectors.bank(cfg)
+    bank = _bank(cfg)
     held, fz = [k["id"] for k in bank.customer(cid)["cards"]], set(bank.frozen(cid))
     return sorted(k for k in held if (k in fz) == (tool == "unfreeze_card"))
 
@@ -172,7 +193,7 @@ def _consume(store, ask_id):
 class StepUpNeeded(ActionError):
     def __init__(self, e):
         super().__init__(str(e))
-        self.code, self.level = e.code, e.level
+        self.code, self.level, self.void = e.code, e.level, getattr(e, "void", False)
 
 
 def _authorize(store, cfg, user, cid, name, channel, conv_id, token, step_up, jwks=None):
@@ -202,11 +223,11 @@ def _authorize(store, cfg, user, cid, name, channel, conv_id, token, step_up, jw
         try:
             amr = stepup.verify(store, step_up, cid, stepup.digest(cid, name, asked["shown"], asked["hash"], tgt), lv, jwks=jwks)
         except stepup.StepUpError as e:
-            if e.code == "step_up_invalid":
+            if e.code == "step_up_invalid" or (e.code == "insufficient_user_authentication" and step_up):  # 帶了卻不對或不夠強都留紀錄；沒帶是正常流程的第一步
                 store.audit(user, "交易驗證失敗", f"{cid}：{name}", str(e))
-                if stepup.fail(store, asked["id"]) >= stepup.MAX_FAILS and _consume(store, asked["id"]):
-                    store.audit(user, "交易驗證連續失敗，同意作廢", f"{cid}：{name}", f"同一次同意連續 {stepup.MAX_FAILS} 次驗證不對（可能有人在試）")
-                    e = stepup.StepUpError("step_up_invalid", f"連續 {stepup.MAX_FAILS} 次驗證不對，這次同意已作廢；請重新確認後再驗證", lv)
+            if e.counts and stepup.fail(store, asked["id"]) >= stepup.MAX_FAILS and _consume(store, asked["id"]):
+                store.audit(user, "交易驗證連續失敗，同意作廢", f"{cid}：{name}", f"同一次同意累計 {stepup.MAX_FAILS} 次驗證不對（不是本人、內容不符或簽章不對；可能有人在試）")
+                e = stepup.StepUpError("step_up_invalid", f"累計 {stepup.MAX_FAILS} 次驗證不對，這次同意已作廢；請重新按一次按鈕確認", lv, void=True)
             raise StepUpNeeded(e)
     return a, asked, tgt, lv, amr, agents, c
 
@@ -215,7 +236,7 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
     a, asked, tgt, lv, amr, agents, c = _authorize(store, cfg, user, cid, name, channel, conv_id, token, step_up)
     asked["verified"] = (stepup.LEVELS[lv]["name"] + "（" + "、".join(amr) + "）") if lv else ("行員依作業程序核對客戶身分" if a.get("verify") else "")
     asked["targets"] = tgt
-    bank = connectors.bank(cfg)
+    bank = _bank(cfg)
     if bank.remote:  # 設了 FP_CORE_URL：照介面規格呼叫行內系統辦理，狀態以行內系統為準
         return _perform_remote(store, cfg, user, cid, name, channel, a, asked, agents, bank)
     before, after = dict(c), dict(c)
@@ -319,7 +340,7 @@ def _perform_remote(store, cfg, user, cid, name, channel, a, asked, agents, bank
 def _verify(cfg, cid, op, card):
     """寫入逾時後重查狀態：True＝其實已經辦好、False＝確定沒辦、None＝還是查不到。"""
     try:
-        b = connectors.bank(cfg)
+        b = _bank(cfg)
         if op == "ebill":
             return bool(b.customer(cid).get("ebill"))
         fz = b.frozen(cid)

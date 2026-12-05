@@ -36,7 +36,7 @@
       .then(function (j) {
         var code = j.error && j.error.code;  // 交易驗證不夠或無效也是 401（RFC 9470），但對話沒有結束
         if (j._status === 401 && code !== 'insufficient_user_authentication' && code !== 'step_up_invalid') { ended(j.error && j.error.message); throw new Error('ended'); }
-        if (j._status >= 400) throw new Error((j.error && j.error.message) || '暫時無法處理，請稍後再試');
+        if (j._status >= 400) { var err = new Error((j.error && j.error.message) || '暫時無法處理，請稍後再試'); err.consentVoid = !!(j.error && j.error.consent_void); throw err; }
         return j;
       });
   }
@@ -140,7 +140,12 @@
         }).then(function (d) {
           add('mb a', '<p>' + md(d.message) + '</p>' + (d.undo ? '<p class="nt">' + md(d.undo) + '</p>' : ''));
           bridge({type: 'action_done', action: a.id, code: a.code || ''});
-        }).catch(function (e) { if (e.message === 'ended') return; sys(e.message, true); bs[0].disabled = bs[1].disabled = false; });  // 驗證沒過或取消：同意代碼還有效，可以再按一次
+        }).catch(function (e) {
+          if (e.message === 'ended') return;
+          sys(e.message, true);
+          if (e.consentVoid) { btn.disabled = false; return; }  // 同意已作廢：確認卡不能再按，回到原本的動作按鈕重新確認
+          bs[0].disabled = bs[1].disabled = false;  // 驗證沒過或取消：同意代碼通常還有效，可以再按一次
+        });
       });
       bs[1].addEventListener('click', function () { bs[0].disabled = bs[1].disabled = true; btn.disabled = false; sys('好的，沒有辦理。'); });
     }).catch(function (e) { btn.disabled = false; if (e.message !== 'ended') sys(e.message, true); });
