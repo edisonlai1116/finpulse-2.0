@@ -473,7 +473,7 @@ class GateTest(Api):
         for must in ("server.py", "start.bat", "check.bat", "fp/llm.py", "web/app.js", "tests/test_platform.py", "公司電腦使用說明.txt"):
             self.assertIn("FinPulse_AgentPlatform/" + must, names)
         self.assertFalse([n for n in names if "/var/" in n or n.endswith((".pyc", ".db", "llm_connection.json"))])  # 不帶資料、不帶金鑰
-        self.assertEqual(self.call("GET", "/api/bootstrap", headers={"Cookie": cookie[:-2] + "00"})[0], 401)
+        self.assertEqual(self.call("GET", "/api/bootstrap", headers={"Cookie": cookie[:-2] + ("11" if cookie.endswith("00") else "00")})[0], 401)  # 竄改最後兩碼（原本剛好是 00 時改成 11，否則約 1/256 機率沒改到）
         self.assertEqual(self.call("GET", "/", raw=True)[2]["X-Robots-Tag"], "noindex, nofollow")
 
     def test_guessing_is_throttled_and_tokens_expire(self):
