@@ -699,6 +699,23 @@ async def main():
         if SHOTS:
             await pg.screenshot(path=os.path.join(SHOTS, "sso.png"), full_page=True)
         await pg.evaluate("(async () => { S.tab.acc = 'acc'; S.tab.ssoDrill = null; await renderBack(); })()")
+        # 14c 權限實測：每個角色真的呼叫每個入口、和核定權限表比對（IT／資安最小權限舉證）
+        await pg.select_option("#user", "u_risk")
+        await settle()
+        await pg.evaluate("(async () => { S.tab.acc = 'perm'; S.page = 'roles'; await renderBack(); })()")
+        await pg.wait_for_selector("#permGo")
+        await pg.click("#permGo")
+        await pg.wait_for_function("document.querySelector('#permGo') && !document.querySelector('#permGo').disabled && document.querySelector('#permres')", timeout=60000)
+        assert "一致" in await pg.inner_text("#permres"), await pg.inner_text("#permres")
+        assert "核准高風險變更單" in await pg.inner_text("#permmx")  # 第一組「設定與變更單」預設展開
+        if SHOTS:
+            await pg.screenshot(path=os.path.join(SHOTS, "perm.png"), full_page=True)
+        await pg.select_option("#user", "u_audit")
+        await settle()
+        await pg.evaluate("(async () => { S.tab.acc = 'perm'; S.page = 'roles'; await renderBack(); })()")
+        await pg.wait_for_selector("#permmx")
+        assert not await pg.is_visible("#permGo")  # 稽核看得到結果、不能啟動
+        await pg.evaluate("(async () => { S.tab.acc = 'acc'; await renderBack(); })()")
         # 15 帳號與登入：切到帳號密碼 → 發臨時密碼 → 登出 → 錯誤密碼 → 臨時密碼登入被要求先改 → 稽核可驗證 → 切回示範模式
         n_err = len(errs)
         pw_admin, pw_pm = "Tulip-River-2026!", "Maple-Bridge-4471"

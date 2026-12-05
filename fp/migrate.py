@@ -116,14 +116,14 @@ def get(store, mid):
 
 def decide(store, user, mid, approve):
     """核准＝整包套用。回傳 (搬遷單, 有異動的筆記 [(id, 舊內容)])，後者給呼叫端同步知識庫資料夾。"""
+    if "高" not in user["approve"]:  # 先看權限再看資料：沒有權限的人連搬遷單存不存在都不該知道（權限實測）
+        raise governance.Forbidden(f"搬遷單屬高風險，需要風控法遵核准，{user['role_name']}沒有這個權限")
     row = store.q("SELECT * FROM migrations WHERE id=?", (int(mid),))
     if not row:
         raise governance.Invalid("搬遷單不存在")
     row = row[0]
     if row["status"] != "待覆核":
         raise governance.Invalid("這張搬遷單已經處理過了")
-    if "高" not in user["approve"]:
-        raise governance.Forbidden(f"搬遷單屬高風險，需要風控法遵核准，{user['role_name']}沒有這個權限")
     cfg = store.snapshot()
     if cfg["settings"]["governance"].get("four_eyes", True) and row["by"] == user["id"]:
         raise governance.Forbidden("送出的人不能核准自己的搬遷單（四眼原則）")
@@ -156,11 +156,11 @@ def decide(store, user, mid, approve):
 
 def revert(store, user, mid):
     """整包還原：更新過的改回原樣，新增的拿掉。之後又被改過的文件不動，列出來請人處理。"""
+    if "高" not in user["approve"]:
+        raise governance.Forbidden(f"還原搬遷單需要風控法遵，{user['role_name']}沒有這個權限")
     row = store.q("SELECT * FROM migrations WHERE id=?", (int(mid),))
     if not row or row[0]["status"] != "已套用":
         raise governance.Invalid("只有已套用的搬遷單可以還原")
-    if "高" not in user["approve"]:
-        raise governance.Forbidden(f"還原搬遷單需要風控法遵，{user['role_name']}沒有這個權限")
     cfg, colls = store.snapshot(), json.loads(row[0]["payload"])
     applied = {(c, d["id"]): d for c, docs in colls.items() for d in docs}
     skipped, notes, done = [], [], 0

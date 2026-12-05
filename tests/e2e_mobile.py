@@ -103,6 +103,11 @@ async def main():
         assert "已拒絕" in await pg.inner_text("#ssores")
         await no_sideways("單一登入與 AD 群組")
         await shot("sso")
+        # 權限實測（角色 × 功能）：表格寬，只能在卡片裡左右滑，整頁不能橫向捲動
+        await pg.evaluate("(async () => { S.tab.acc = 'perm'; S.page = 'roles'; await renderBack(); })()")
+        await pg.wait_for_selector("#permmx", timeout=60000)
+        await no_sideways("權限實測")
+        await shot("perm")
         await pg.evaluate("(async () => { S.tab.acc = 'acc'; S.tab.ssoDrill = null; await asUser('u_pm'); await renderBack(); })()")
         await pg.select_option(".navsel", "campaigns")
         await pg.wait_for_timeout(600)

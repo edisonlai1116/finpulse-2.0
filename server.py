@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -27,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -122,6 +123,13 @@ def not_in_demo(req, what):
     """示範模式下任何人都能冒充別人：帳號、密碼、金鑰這類動作不開放。"""
     if req.auth_mode == "demo":
         raise governance.Forbidden(f"示範模式下任何人都能切換身分，所以不能{what}；請先切換為帳號密碼登入")
+
+
+def _editor(req, coll):
+    """先看權限再看資料（權限實測）：這個角色能不能改這類設定，和變更單用同一份政策（policies.editors）。"""
+    pol = STORE.snapshot().get("policies", {}).get(coll) or {}
+    if req.user.get("role") not in pol.get("editors", []):
+        raise governance.Forbidden(f"{req.user['role_name']}沒有修改「{pol.get('name', coll)}」的權限")
 
 
 def admin_only(req):
@@ -1082,11 +1090,11 @@ def _mode_req():
 @route("POST", "/api/security/mode/decide")
 def security_mode_decide(req):
     """核准或退回「切回示範模式」的申請。申請人自己不能核准；只有可核准高風險變更的角色（風控法遵）能決定。"""
+    if "高" not in req.user.get("approve", []):  # 先看權限再看有沒有申請（權限實測：沒權限的人不該知道有沒有待核准的申請）
+        raise governance.Forbidden(f"切回示範模式屬高風險，需要風控法遵核准，{req.user['role_name']}沒有這個權限")
     ask = _mode_req()
     if not ask:
         raise Http(404, "沒有待核准的切換申請")
-    if "高" not in req.user.get("approve", []):
-        raise governance.Forbidden(f"切回示範模式屬高風險，需要風控法遵核准，{req.user['role_name']}沒有這個權限")
     if req.user["id"] == ask["by"]:
         raise governance.Forbidden("申請人不能核准自己的申請")
     if time.time() - ask.get("ts", 0) > 86400:
@@ -1542,6 +1550,7 @@ def unmatched(req):
 
 @route("POST", "/api/unmatched/map")
 def unmatched_map(req):
+    _editor(req, "glossary")
     cfg = STORE.snapshot()
     term, concept = req.body["term"].strip(), req.body["concept"]
     g = cfg["glossary"].get(concept)
@@ -1556,6 +1565,7 @@ def unmatched_map(req):
 
 @route("POST", "/api/unmatched/ignore")
 def unmatched_ignore(req):
+    _editor(req, "glossary")  # 忽略＝這個說法不收進詞庫：和改詞庫同一群人決定
     STORE.x("DELETE FROM unmatched WHERE term=?", (req.body["term"],))
     STORE.audit(req.user, "忽略新說法", req.body["term"])
     return {"ok": True}
@@ -1622,6 +1632,7 @@ def kb_diagnose(req):
 
 @route("POST", "/api/kb/sync")
 def kb_sync(req):
+    _editor(req, "notes")
     if not VAULT or not os.path.isdir(VAULT):
         raise Http(400, "這個環境沒有知識庫資料夾可以同步")
     d = knowledge.diff_vault(STORE.snapshot(), VAULT)
@@ -1680,6 +1691,7 @@ def kb_import(req):
 
 @route("POST", "/api/kb/gaps")
 def kb_gap_update(req):
+    _editor(req, "notes")  # 標記「已補充／忽略」＝決定知識庫要不要補：和改知識筆記同一群人
     if req.body.get("status") not in ("已補充", "忽略"):
         raise Http(400, "狀態必須是 已補充 或 忽略")
     STORE.x("UPDATE kb_gaps SET status=? WHERE question=?", (req.body["status"], req.body["question"]))
@@ -1723,9 +1735,53 @@ def handoff_get(req):
     data, name, files = handoff.build(STORE, cfg, {
         "version": __version__, "who": f"{req.user.get('name', '')}（{req.user.get('role_name', '')}）", "auth_mode": {"demo": "示範模式", "accounts": "帳號密碼", "sso": "行內單一登入（閘道）", "oidc": "行內單一登入（OIDC＋AD 群組）"}.get(req.auth_mode, req.auth_mode),
         "boot": START_ARGS, "openapi_v1": apigw.openapi(__version__, list(cfg["channels"]), cfg), "limits": ratelimit.status(cfg),
-        "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH}})
+        "guard": {"backlog": Server.request_queue_size, "max_conn": Server.max_conn, "timeout_s": Handler.timeout, "json_depth": JSON_MAX_DEPTH},
+        "perm": permmatrix.load(STORE)})
     STORE.audit(req.user, "下載交接包", __version__, f"{len(files)} 個檔案")
     return Raw(data, "application/zip", name)
+
+
+PERM_RUN_ROLES = ("admin", "risk", "data", "manager")  # 稽核是唯讀角色：看得到結果，不能啟動（入口統一擋 POST）
+
+
+@route("GET", "/api/perm")
+def perm_get(req):
+    """角色 × 功能的權限實測結果（最近一次）＋和版本庫「核定權限表」的比對。"""
+    res = permmatrix.load(STORE)
+    out = {"can_run": req.user.get("role") in PERM_RUN_ROLES, "running": permmatrix._LOCK.locked(), "baseline": bool(permmatrix.baseline())}
+    if res:
+        out.update(res=res, summary=permmatrix.summarize(res))
+    return out
+
+
+@route("POST", "/api/perm/run")
+def perm_run(req):
+    """另開子程序、全新記憶體資料庫，照這個環境目前的角色與變更政策，用每個角色真的呼叫每個入口一次（約 5 秒）。營運資料不動。"""
+    if req.user.get("role") not in PERM_RUN_ROLES:
+        raise governance.Forbidden(f"權限實測給系統管理員、風控法遵、數據團隊與主管執行，{req.user.get('role_name', '')}可以看結果")
+    try:
+        res = permmatrix.run(cfg=STORE.snapshot())
+    except RuntimeError as e:
+        raise Http(409, str(e))
+    except subprocess.TimeoutExpired:
+        raise Http(503, "權限實測逾時，請稍後再試")
+    permmatrix.save(STORE, res)
+    s = permmatrix.summarize(res)
+    STORE.audit(req.user, "執行權限實測", f"{s['entries']} 個入口 × {len(res['roles'])} 個角色",
+                "和核定權限表一致" if s["match"] else f"和核定權限表不一致 {len(s['diff'])} 處、伺服器錯誤 {len(s['errors'])} 次")
+    return {"res": res, "summary": s, "can_run": True, "baseline": bool(permmatrix.baseline())}
+
+
+def _perm_boot():
+    try:
+        res = permmatrix.run(cfg=STORE.snapshot(), force=True)
+    except Exception as e:  # 實測失敗不影響服務；畫面會顯示上一次的結果
+        sys.stderr.write(f"[權限實測] 啟動時沒有完成：{type(e).__name__}\n")
+        return
+    permmatrix.save(STORE, res)
+    s = permmatrix.summarize(res)
+    STORE.audit("system", "權限實測（啟動時自動）", f"{s['entries']} 個入口 × {len(res['roles'])} 個角色",
+                "和核定權限表一致" if s["match"] else f"和核定權限表不一致 {len(s['diff'])} 處、伺服器錯誤 {len(s['errors'])} 次")
 
 
 RETENTION_RUN_ROLES = ("admin", "risk")
@@ -2016,6 +2072,8 @@ def population_get(req):
 @route("POST", "/api/population/rebuild")
 def population_rebuild(req):
     """推薦規則或 Persona 改了以後重算名單。主檔沒變時只重算抽樣的部分；客群定義變了才整個重算。"""
+    if req.user["role"] not in ("pm", "data", "manager"):  # 會吃這台機器的 CPU：給維護推薦規則與客群的人
+        raise governance.Forbidden(f"{req.user['role_name']}不能重算推薦名單（信用卡部 PM、數據團隊、主管可以）")
     started = population.index_async(STORE, force=bool(req.body.get("force")))
     STORE.audit(req.user, "重新試算客戶名單", f"{population.N:,} 位模擬客戶")
     return {"ok": True, "started": started}
@@ -3275,6 +3333,8 @@ def main():
     if not prod_env() and connectors.mode() == "mock":  # 模擬客戶母體只給示範與測試；正式環境、接了行內系統都不建
         _later(90, lambda: population.index_async(STORE))  # 另開程序（最低優先）建立模擬客戶的索引，不擋住啟動
     _later(30, lambda: knowledge.health(STORE.snapshot()))  # 先算好知識庫的健康檢查，第一次開知識庫頁不用等
+    if os.environ.get("FP_PERM_PROBE", "1") not in ("0", "off", "false"):
+        _later(45, _perm_boot)  # 每次啟動自動做一次角色 × 功能的權限實測（子程序、記憶體資料庫，約 5 秒），合規舉證一定是這一版程式的結果
     dbbackup.start(STORE, __version__)  # 設了 FP_DB_BACKUP_DIR 才開：每天線上備份資料庫一次（多台只有一台做）
     retention.start(STORE)  # 個資保存期限：每天到點把到期的對話內容去識別化、其他紀錄刪除（多台時只有一台在跑）
     anchor.start(STORE)  # 稽核鏈尾定期送到外部（FP_AUDIT_ANCHOR）＋背景驗證，被刪尾或重算會發資安告警

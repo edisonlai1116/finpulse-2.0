@@ -205,7 +205,20 @@ def evidence(store, cfg, active=None, facts=None):
         "audit_readers": [cfg["roles"][r]["name"] for r in accounts.AUDIT_ROLES if r in cfg["roles"]],
         "roles_front": len([r for r in cfg["roles"].values() if r.get("front_only")]), "roles_ro": len([r for r in cfg["roles"].values() if r.get("readonly")]),
         "otel": otel.PUSHER.info(),
+        "perm": _perm(store),
     }
+
+
+def _perm(store):
+    """最近一次角色 × 功能權限實測（fp/permmatrix.py）：真的用每個角色呼叫每個入口，和版本庫的核定權限表比對。"""
+    from . import permmatrix
+    res = permmatrix.load(store)
+    if not res:
+        return None
+    s = permmatrix.summarize(res)
+    return {"at": res.get("at", ""), "entries": s["entries"], "writes": s["writes"], "calls": s["calls"], "roles": len(res.get("roles", [])),
+            "match": s["match"], "diff": len(s["diff"]), "errors": len(s["errors"]), "auditor_ok": s["auditor_write_blocked"],
+            "open_all": len(s["open_all"]), "open_unexplained": len([x for x in s["open_all"] if not x["why"]]), "baseline": s["baseline"]}
 
 
 def _keys(store, cfg):
@@ -378,8 +391,16 @@ def sec_rows(e, rt, rt_ok):
               + f"密碼至少 {pol.get('min_len', '—')} 碼、連錯 {pol.get('lock_after')} 次鎖 {pol.get('lock_minutes')} 分鐘、閒置 {pol.get('idle_minutes')} 分鐘登出",
               ("示範模式不用密碼，只能放模擬資料；" if mode == "demo" else "") + ("多因子與帳號停用由行內身分系統負責，要請資訊處在 IdP 設定" if mode in ("oidc", "sso") else "本機帳號沒有多因子，正式上線要接行內單一登入（FP_AUTH=oidc）"), "roles"),
         _item(S, "防線二｜最小權限", "人員與系統只拿得到工作需要的權限", "角色分權（設定、覆核、稽核唯讀、試用同仁只能用對話）；稽核紀錄只給負責查核的角色；試用同仁能呼叫的 API 列成白名單、其餘入口統一拒絕；稽核角色在入口擋掉所有寫入",
-              PART, f"角色 {e['roles']} 個（唯讀 {e['roles_ro']}、只限對話 {e['roles_front']}）；系統管理員 {e['admins']} 位；看得到稽核紀錄的角色：{'、'.join(e['audit_readers'])}",
-              "還沒有「每個角色 × 每個寫入 API」的自動權限測試", "roles"),
+              OK if (e.get("perm") or {}).get("match") and not (e.get("perm") or {}).get("open_unexplained") else PART,
+              f"角色 {e['roles']} 個（唯讀 {e['roles_ro']}、只限對話 {e['roles_front']}）；系統管理員 {e['admins']} 位；看得到稽核紀錄的角色：{'、'.join(e['audit_readers'])}；"
+              + (lambda p: f"權限實測 {p['at']}：{p['entries']} 個入口 × {p['roles']} 個角色＝{p['calls']:,} 次真的呼叫，"
+                 + ("和核定權限表一致" if p["match"] else f"和核定權限表不一致 {p['diff']} 處、伺服器錯誤 {p['errors']} 次")
+                 + f"；稽核角色寫入一律被擋：{'是' if p['auditor_ok'] else '否'}；所有後台角色都能用的動作 {p['open_all']} 個（都已寫明原因）" if p
+                 else "還沒有權限實測結果（帳號與權限 → 權限實測）")(e.get("perm")),
+              "；".join(x for x in (("還沒有權限實測結果" if not e.get("perm") else ""),
+                                     ("實測結果和核定權限表不一致，請到「帳號與權限 → 權限實測」確認" if e.get("perm") and not e["perm"]["match"] else ""),
+                                     (f"有 {e['perm']['open_unexplained']} 個所有後台角色都能用的動作沒寫原因" if e.get("perm") and e["perm"]["open_unexplained"] else ""),
+                                     "實測是在記憶體副本用這個環境的角色設定跑；正式環境的服務帳號與資料庫帳號權限由行內 DBA 與 IAM 管") if x), "roles"),
         _item(S, "防線二｜API 金鑰與服務帳號", "API 金鑰要嚴管：最小範圍、定期輪替、監控異常使用",
               "每個用戶端有自己的金鑰（輪替時新舊兩把並存幾天）、限定通路、每分鐘上限與每日配額；金鑰有有效期限、只存雜湊；過期或停用的金鑰被拿來用會寫稽核；每個 Agent 有獨立身分，用了哪些工具都記在執行軌跡",
               PART, key_txt + f"；被限流擋下 {e['api_limited']} 次；Agent 有獨立身分 {e['identities']}／{e['agents']} 個",

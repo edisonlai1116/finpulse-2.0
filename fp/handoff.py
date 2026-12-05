@@ -70,6 +70,8 @@ ENV = [
     ("OTEL_EXPORTER_OTLP_HEADERS", "推送時帶的標頭（例如認證）", "選用", True),
     ("FP_METRICS_TOKEN", "行內監控平台（Prometheus）抓 /metrics 用的金鑰（至少 24 字）；沒設 /metrics 就不開", "建議", True),
     ("FP_RATE_LIMIT", "設 0 會關掉每位使用者的上限（只給壓測子程序用）", "不要設", False),
+    ("FP_PERM_PROBE", "設 0 關掉「啟動時自動做一次角色 × 功能權限實測」（子程序、記憶體資料庫，約 5 秒；合規舉證會變成沒有結果）", "不要設", False),
+    ("FP_PERM_CFG", "權限實測子程序內部用（傳這個環境的角色設定檔路徑）", "不要設", False),
     ("FP_MAX_CONN", "同時處理的連線上限（預設 256）", "選用", False),
     ("FP_BACKLOG", "等待佇列長度（預設 512）", "選用", False),
     ("FP_SOCKET_TIMEOUT", "每次讀取逾時秒數（預設 20）", "選用", False),
@@ -542,6 +544,9 @@ def build(store, cfg, ctx):
         "08_合規與測試摘要.md": _compliance(store, cfg),
         "09_程式模組.md": _modules(),
     }
+    if ctx.get("perm"):
+        from . import permmatrix
+        files["10_角色權限表.csv"] = permmatrix.to_csv(ctx["perm"])
     codes = (ctx["openapi_v1"] or {}).get("x-feature-codes")
     if codes:
         files["04_介面規格/App按鈕代號.md"] = "# App 按鈕代號\n\n嵌入頁 `open_feature` 與 `/v1` 回應 `action_items` 帶的 `code`；App 照代號接原生功能頁。\n\n" + \

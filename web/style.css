@@ -508,3 +508,7 @@ details.aidisc summary i{font-style:normal;margin-left:auto;color:var(--navy);te
 .hof{font-size:12px;color:var(--pur);background:var(--purbg);border-radius:6px;padding:3px 8px;margin:0 0 6px;display:inline-block}
 
 details.iop{border:1px solid var(--line,#e3e8ef);border-radius:8px;padding:8px 10px;margin:6px 0}details.iop summary{cursor:pointer;display:flex;flex-wrap:wrap;gap:6px;align-items:center}details.iop summary .mut{flex-basis:100%}details.iop pre{margin-top:6px}
+
+/* 權限實測（帳號與權限 → 權限實測） */
+.pmx details{border-top:1px solid var(--line);padding:2px 0}.pmx summary{cursor:pointer;font-weight:800;padding:9px 2px;font-size:14px}
+.pmx td{white-space:nowrap}.pmx td:first-child{white-space:normal;min-width:180px}
