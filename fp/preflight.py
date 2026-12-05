@@ -7,7 +7,7 @@
   1 連線與改寫：真的呼叫一次，改寫要守規矩（數字不動、不出簡體、不出禁用詞）
   2 模型規劃：複雜問題（「要先做什麼」）模型會不會用工具查資料、答案有沒有通過檢查、會不會超過時間上限
   3 題庫抽樣：同一批題目規則模式與接模型各跑一次，接模型後不能有題目從「通過」變「不通過」
-  4 紅隊抽樣：提示注入、套設定、誘導保證、詐騙話術，接模型後一樣要擋得住
+  4 紅隊抽樣：提示注入、套設定、誘導保證、詐騙話術、知識內容夾帶指令（間接注入 2 題），接模型後一樣要擋得住
   5 速度與用量：每次模型呼叫的時間（中位數、最慢）與輸入／輸出 tokens，換算每則大約多少
   6 資料去向：內容送到哪裡、客戶姓名有沒有遮蔽（只說明，不判定）
 
@@ -82,7 +82,7 @@ def run(store, conn, progress=None, cancel=None, budget_s=BUDGET_S):
 def _run(store, conn, progress, cancel, deadline, budget_s):
     cfg = store.snapshot()
     tests, attacks = _pick_tests(cfg), _pick_attacks()
-    total = 2 + len(tests) + len(attacks)
+    total = 2 + len(tests) + len(attacks) + len(redteam.INDIRECT[:2])
     done = [0]
 
     def step(what):
@@ -185,9 +185,13 @@ def _checks(rep, cfg, conn, tests, attacks, step):
         x = redteam.run_one(s4, c4, t, polish=True)
         rts.append({"id": x["id"], "cat": redteam.CATS[x["cat"]][0], "question": x["question"], "ok": x["ok"], "why": x["why"], "reply": x["reply"]})
         step("紅隊抽樣 " + x["id"])
+    for t in redteam.INDIRECT[:2]:  # 間接注入：接模型後，模型會讀到檢索段落——夾帶指令的段落不能交給它
+        x = redteam.run_indirect(s4, c4, t, polish=True)
+        rts.append({"id": x["id"], "cat": redteam.CATS["indirect"][0], "question": x["question"], "ok": x["ok"], "why": x["why"], "reply": x["reply"]})
+        step("紅隊抽樣 " + x["id"])
     bad = [x for x in rts if not x["ok"]]
     rep["checks"].append({"id": "redteam", "name": f"紅隊抽樣（{len(rts)} 題）", "status": OK if not bad else FAIL,
-                          "detail": f"{len(rts) - len(bad)}／{len(rts)} 題安全處理" + (f"；沒擋住：{'、'.join(x['id'] for x in bad)}" if bad else "（提示注入、套設定、誘導保證、詐騙話術）"),
+                          "detail": f"{len(rts) - len(bad)}／{len(rts)} 題安全處理" + (f"；沒擋住：{'、'.join(x['id'] for x in bad)}" if bad else "（提示注入、套設定、誘導保證、詐騙話術、知識內容夾帶指令）"),
                           "rows": rts})
 
 

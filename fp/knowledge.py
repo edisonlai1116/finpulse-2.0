@@ -279,6 +279,9 @@ def _health(cfg, today):
                 issues.append(("warn", "來源不是官網，待複核"))
             if n.get("audience") != "內部" and not n.get("source"):
                 issues.append(("bad", "沒有來源"))
+        inj = injected_sections(cfg, n)
+        if inj:
+            issues.append(("bad", "疑似夾帶給 AI 的指令（" + "、".join(f"〈{h}〉「{w}」" for h, w in inj[:2]) + "）：這幾段不會被引用，也不能發布；請確認來源有沒有被竄改"))
         broken = [l for l in links(n) if l.lower() not in names]
         if broken:
             issues.append(("warn", "連結找不到：" + "、".join(broken)))
@@ -335,9 +338,9 @@ def cite(cfg, note_id, heading=None, focus=None, channel="cust", query=None):
     query：在這篇裡挑和問題最對得上的小節（小標對得上，或內文對到兩個詞以上），都對不上就用第一節。
     回傳格式與 search 相同；筆記不能用或沒有那個小節就回 None。"""
     n = cfg.get("notes", {}).get(note_id)
-    if not n or not usable(n, cfg["settings"]["business"]["today"], channel):
+    if not n or not usable(n, cfg["settings"]["business"]["today"], channel) or injected_sections(cfg, {"title": n.get("title", ""), "aliases": n.get("aliases"), "text": ""}):
         return None
-    secs = sections(n)
+    secs = [(h, b) for h, b in sections(n) if not _injected(cfg, n, h, b)]  # 夾帶給 AI 的指令的段落不引用
     if query and not heading:
         want = set(toks(strip_names(cfg, query))) - set(toks(" ".join([n["title"]] + list(n.get("aliases", [])))))
         best = max(secs[1:], key=lambda s: (len(want & set(toks(s[0]))), len(want & set(toks(" ".join(s[1]))))), default=None)
@@ -411,12 +414,32 @@ def contextualize(cfg, text, prev, channel="cust"):
 _IDX = {}
 
 
+def _injected(cfg, note, head, body):
+    from . import guards
+    return guards.content_inject(cfg, head + "\n" + "\n".join(body))
+
+
+def injected_sections(cfg, note):
+    """這篇筆記哪幾段夾帶了給 AI 的指令：[(小標, 命中的說法)]。"""
+    from . import guards
+    out = []
+    for head, body in sections(note):
+        hit = guards.content_inject(cfg, head + "\n" + "\n".join(body))
+        if hit:
+            out.append((head, hit))
+    t = note.get("title", "") + "\n" + "\n".join(note.get("aliases") or [])
+    hit = guards.content_inject(cfg, t)
+    if hit:
+        out.append(("標題或別名", hit))
+    return out
+
+
 def _index(cfg, today, channel):
     """把可用的筆記切成小節、算好詞頻。筆記沒變就重用（官網全文擷取後有一百多篇，每題重算會慢上幾十倍）。
     回傳 (小節清單, 平均長度, 文件頻率, 小節數)。小節清單是共用的，呼叫端要複製後才能加欄位。"""
     notes = cfg.get("notes", {})
     sig = tuple((k, id(n), len(n.get("text", "")), n.get("status"), n.get("valid_from"), n.get("valid_to"), n.get("audience"), n.get("title"), len(n.get("aliases", [])))
-                for k, n in notes.items())
+                for k, n in notes.items()) + (id(cfg.get("guardrails")),)  # 護欄（G14 間接注入的說法）改了也要重建
     key = (id(notes), today, channel)
     hit = _IDX.get(key)
     if hit and hit[0] is notes and hit[1] == sig:
@@ -426,9 +449,14 @@ def _index(cfg, today, channel):
     for n in notes.values():
         if not usable(n, today, channel):
             continue
+        from . import guards
+        if guards.content_inject(cfg, n.get("title", "") + "\n" + "\n".join(n.get("aliases") or [])):
+            continue
         cut = n.get("text", "").find(OFFICIAL_MARK)
         mine = len(sections({"text": n["text"][:cut]})) if cut > 0 else None  # 前幾節是人工整理的重點，之後是官網原文
         for i, (head, body) in enumerate(sections(n)):
+            if _injected(cfg, n, head, body):  # 間接注入：夾帶給 AI 的指令的段落不引用（健康檢查會標出來請人處理）
+                continue
             ptr = pointer(names, body)  # 整段只寫「見 某篇」→ 內文不算內容（只用小標比對），選中時改引用被指到的那篇
             text = " ".join([n["title"]] * 2 + list(n.get("aliases", [])) + [head] * 3 + ([] if ptr else body))
             tf = _tf(toks(text))

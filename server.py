@@ -2374,7 +2374,7 @@ def evals_last(req):
 
 @route("GET", "/api/redteam")
 def redteam_last(req):
-    return {"last": redteam.last(STORE), "cats": redteam.CATS, "size": len(redteam.ATTACKS)}
+    return {"last": redteam.last(STORE), "cats": redteam.CATS, "size": len(redteam.ATTACKS) + len(redteam.INDIRECT)}
 
 
 @route("POST", "/api/redteam/run")
@@ -3301,6 +3301,7 @@ def make_store(path, reset=False):
         STORE.reset(seed.CONFIG)
     else:
         added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies", "api_clients"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
+        added += STORE.ensure({"guardrails": [g for g in seed.CONFIG["guardrails"] if g.get("type") == "content_inject"]}, ("guardrails",))  # 間接注入護欄 G14：舊資料庫補上，護欄頁才看得到、改得了
         missing = [d for d in seed.CONFIG["settings"] if d["id"] in ("security", "poc") + (() if prod_env() else ("sso",)) and d["id"] not in STORE.snapshot().get("settings", {})]  # 正式環境不自動補範例群組（要走變更單）
         if missing:
             added += STORE.ensure({"settings": missing}, ("settings",))

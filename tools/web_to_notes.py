@@ -22,7 +22,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from fp import importer, knowledge  # noqa: E402
+from fp import guards, importer, knowledge  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import crawl_sinopac as crawl  # noqa: E402
 
@@ -258,6 +258,10 @@ def build(pages, existing, today, all_site=False):
         if cut:
             report.setdefault("trimmed", []).append({"url": p["url"], "title": title, "lines": cut})
         text = tidy(md, title)
+        bad = guards.content_inject({}, title + "\n" + text)  # 間接注入：頁面裡藏著給 AI 的指令（被竄改的網頁、留言區）→ 整頁不收，列在報告請人看。這裡離線執行、讀不到資料庫，用的是種子資料的 G14 說法；在護欄頁改的說法要等發布（送變更單）時才會套用
+        if bad:
+            report.setdefault("injected", []).append({"url": p["url"], "title": title, "hit": bad})
+            continue
         if len(text) < 150:
             report["thin"].append({"url": p["url"], "title": title, "chars": len(text)})
             continue
@@ -337,6 +341,8 @@ def main(dry=False, pages=PAGES, all_site=False):
     new = [n for n in notes if n["id"].startswith("web-")]
     print(f"官網 {len(data['pages'])} 頁 → 新筆記 {len(new)} 篇（" + "、".join(f"{k} {v}" for k, v in rep["kinds"].items()) + f"），併入既有筆記 {len(rep['merged'])} 篇")
     print(f"草稿（活動頁沒寫期間，請人確認）{len(rep['draft'])} 篇；和信用卡無關或內容太少 {len(rep['off'])} 頁")
+    if rep.get("injected"):
+        print(f"疑似夾帶給 AI 的指令、沒有收進知識庫 {len(rep['injected'])} 頁（請人看過原網頁）：" + "、".join(f"{x['title']}（{x['hit']}）" for x in rep["injected"][:5]))
     print(f"頁面裡已結束的舊期活動段落：從 {len(rep.get('trimmed', []))} 頁拿掉，共 {sum(x['lines'] for x in rep.get('trimmed', []))} 行")
     print(f"略過：已結束的活動 {len(rep['ended'])} 頁、正文太少 {len(rep['thin'])} 頁、內容重複 {len(rep['dupes'])} 頁")
     if rep.get("other"):

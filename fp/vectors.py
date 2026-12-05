@@ -63,6 +63,8 @@ def _chunks(cfg):
         if n.get("status") != "已發布":
             continue
         for head, body in knowledge.sections(n):
+            if knowledge._injected(cfg, n, head, body):  # 夾帶給 AI 的指令的段落不進向量索引
+                continue
             text = f"{n['title']}｜{head}\n" + "\n".join(body)
             out[(n["id"], head)] = (text[:2000], hashlib.sha1(text.encode("utf-8")).hexdigest())
     return out

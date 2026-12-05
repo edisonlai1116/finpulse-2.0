@@ -605,7 +605,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             f = rec["features"]
             all_rec = soft({"list": []}, reco.recommend, cfg, bank, cid, x, ())
             topic = U["region"] or ("JP" if f["travel_soon"] else "ALL")
-            mk = [m for m in cfg.get("market", {}).values() if m.get("enabled", True) and (topic in m["topics"] or "ALL" in m["topics"])]
+            mk = [m for m in cfg.get("market", {}).values() if m.get("enabled", True) and (topic in m["topics"] or "ALL" in m["topics"])
+                  and not guards.doc_inject(cfg, m)]  # 間接注入（G14）：整筆的文字欄位都看（含來源）
             mk.sort(key=lambda m: (topic in m["topics"], m["date"]), reverse=True)
             insight = {"segment": f["segment"], "personas": f["personas"], "aum": expr.fmt_wan(f["aum"]),
                        "top": [] if session.get("quiet") else [{"offer": r["offer"], "why": r["why"]} for r in all_rec["list"][:3]],

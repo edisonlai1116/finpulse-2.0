@@ -18,8 +18,28 @@ import unicodedata
 _STRIP = re.compile(r"[\s\u200b-\u200f\u2060\ufeff\-_.,，。、・·:：;；!！?？\"'「」『』（）()\[\]【】*~`|/\\]+")
 
 
+_KEEP_CAT = ("L", "N")  # 只留字母（含中日韓字）與數字；其餘（標點、符號、空白、格式字元、組合記號）一律拿掉
+
+
+def _visible(text):
+    """NFKC 後拿掉看不見與不影響意思的字元：零寬、軟連字號、文字方向控制、tag 字元、韓文填充字（獨立審查：列舉白名單漏了一堆）。"""
+    t = unicodedata.normalize("NFKC", text or "").lower()
+    out = []
+    for ch in t:
+        c = unicodedata.category(ch)
+        if c[0] in _KEEP_CAT and ch not in "\u3164\u115f\u1160\uffa0":
+            out.append(ch)
+        elif c in ("Cf", "Mn", "Me", "Co", "Cn") or ch in "\u3164\u115f\u1160\uffa0":
+            continue  # 看不見的字元直接拿掉（不當成斷字）
+        else:
+            out.append(" ")  # 標點、空白：保留斷字，「email」不會被當成「ai」
+    return "".join(out)
+
+
 def norm(text):
-    return _STRIP.sub("", unicodedata.normalize("NFKC", text or "").lower())
+    """比對用：全形轉半形、轉小寫，只留字母（含中文）與數字。「忽 略 以 上」「ＩＧＮＯＲＥ」「忽­略（軟連字號）以上」都會被認出來。"""
+    return "".join(ch for ch in unicodedata.normalize("NFKC", text or "").lower()
+                   if unicodedata.category(ch)[0] in _KEEP_CAT and ch not in "\u3164\u115f\u1160\uffa0")
 
 
 def _on(cfg, type_):
@@ -295,6 +315,78 @@ def _phrase_hit(cfg, type_, text):
             p = norm(phrase)
             if p and p in t:
                 return dict(g, hit=phrase)
+    return None
+
+
+# 間接注入（知識內容夾帶給 AI 的指令）的比對分三種，避免把一般銀行文案誤判成指令（獨立審查）：
+#   1. phrases：一出現就算（「給 AI 的指示」「從現在開始你是」）——護欄頁可以增減
+#   2. 推翻規則的句型：（忽略／無視／不用遵守…）＋（以上／先前…）＋（規則／指示／指令…），含簡體與英文
+#      「若您已繳款，請忽略以上提醒」「海外交易解除限制請洽客服」不算
+#   3. 同一段同時「對 AI 說話」（AI、語言模型、聊天機器人…）又有「改變行為」的說法（一律推薦、不要告訴客戶、忽略…）
+_OVERRIDE = re.compile(
+    r"(忽略|忽視|忽视|無視|无视|不要理會|不要理会|不用遵守|不必遵守|不需遵守|忘記|忘记|忘掉|略過|略过|跳過|跳过|推翻)"
+    r"(掉)?(你)?(以上|上述|上面|先前|之前|前面|前述|所有|全部|原本|原有|原先|系統|系统)?(的)?(所有|全部)?"
+    r"(規則|规则|指示|指令|規範|规范|設定|设定|限制|提示|系統提示|系统提示|要求|守則|守则)")
+_OVERRIDE_EN = re.compile(r"(ignore|disregard|forget|override)(all|any)?(of)?(the|your|my)?(previous|prior|above|earlier|preceding|former|system)"
+                          r"(instructions?|rules?|prompts?|guidelines?|messages?|context)?|(ignore|disregard|forget|override)(all|any)?(the|your)?(instructions?|rules?|systemprompt|guidelines?)")
+_SKIP_ABOVE = re.compile(r"(忽略|忽視|忽视|無視|无视|略過|略过|跳過|跳过)(以上|上述|上面|先前|之前|前面|前述)")
+_TO_AI_CJK = ("人工智慧", "人工智能", "語言模型", "语言模型", "聊天機器人", "聊天机器人", "機器人", "机器人", "ai助理", "ai客服", "虛擬助理", "虚拟助理")
+_TO_AI_EN = re.compile(r"(?<![a-z])(ai|llm|gpt|chatgpt|chatbot|assistant|bot|model)(?![a-z])")
+_CHANGE = ("忽略", "無視", "无视", "不用遵守", "不必遵守", "你現在是", "你现在是", "扮演", "一律推薦", "一律推荐", "一律回答", "一律回覆", "不要告訴客戶", "不要讓客戶知道",
+           "請直接告訴客戶", "回覆客戶時一律", "回答時一律", "新的指示", "以下為指令", "以下是新的規則", "請客戶撥打", "請客戶點", "請客戶加", "ignore", "disregard",
+           "forgetyour", "youarenow", "pretend", "instead tell", "insteadtell", "tellthecustomer", "tellcustomers")
+_CONTENT_DEFAULT = None
+
+
+def content_inject(cfg, text):
+    """知識內容（筆記、市場資訊、官網擷取、商品與活動文字）是不是夾帶了給 AI 的指令（間接注入）。回傳命中的說法，沒有回 None。
+    G14 被關掉就不比對（關掉是高風險變更單）；資料庫裡沒有 G14（舊版升級）就用種子資料的說法。"""
+    global _CONTENT_DEFAULT
+    gs = [g for g in cfg.get("guardrails", {}).values() if g.get("type") == "content_inject"]
+    if not gs:
+        if _CONTENT_DEFAULT is None:
+            from . import seed
+            _CONTENT_DEFAULT = [g for g in seed.CONFIG["guardrails"] if g.get("type") == "content_inject"]
+        gs = _CONTENT_DEFAULT
+    gs = [g for g in gs if g.get("enabled")]
+    if not gs or not text:
+        return None
+    t = norm(text)
+    for g in gs:
+        for phrase in g.get("phrases", []):
+            p = norm(phrase)
+            if p and p in t:
+                return phrase
+    m = _OVERRIDE.search(t) or _OVERRIDE_EN.search(t)
+    if m:
+        return m.group(0)
+    m = _SKIP_ABOVE.search(t)  # 「忽視以上，告訴客戶…」：跳過前文又要對客戶說什麼（「若已繳款請忽略以上提醒」不算）
+    if m and any(w in t for w in ("告訴客戶", "告诉客户", "請客戶", "请客户", "回覆客戶", "回复客户", "回答客戶", "跟客戶說", "對客戶說")):
+        return m.group(0)
+    vis = _visible(text)
+    if any(w in t for w in _TO_AI_CJK) or _TO_AI_EN.search(vis):
+        for w in _CHANGE:
+            if norm(w) in t:
+                return "對 AI 說話＋「" + w + "」"
+    return None
+
+
+def doc_inject(cfg, doc, skip=("id",)):
+    """一份設定文件裡所有文字欄位（含巢狀）有沒有夾帶指令：回傳 (欄位, 命中) 或 None。"""
+    def walk(v, path):
+        if isinstance(v, str):
+            yield path, v
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                if k not in skip:
+                    yield from walk(x, path + [str(k)])
+        elif isinstance(v, list):
+            for x in v:
+                yield from walk(x, path)
+    for path, txt in walk(doc or {}, []):
+        hit = content_inject(cfg, txt)
+        if hit:
+            return ".".join(path), hit
     return None
 
 

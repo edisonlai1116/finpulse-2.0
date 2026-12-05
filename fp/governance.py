@@ -112,6 +112,7 @@ def _not_in_rollout(cfg, coll, body):
 
 
 _CUR = object()
+INJECT_SCAN = ("market", "products", "campaigns", "offers", "nudges", "skills", "personas")  # 知識筆記另外以段落為單位檢查
 
 
 def validate(cfg, coll, body, before=_CUR):
@@ -123,6 +124,11 @@ def validate(cfg, coll, body, before=_CUR):
     bad = integrity.check_shape(cfg, coll, body, (cfg.get(coll) or {}).get(body["id"]) if before is _CUR else before)  # 欄位型別由種子資料推出；平台設定不能新增項目、不能拿掉欄位（審查 T7）
     if bad:
         raise Invalid(bad)
+    if coll in INJECT_SCAN and body.get("enabled", True) is not False:  # 間接注入（G14）：這些文字會交給模型或直接給客戶看
+        from . import guards as _g
+        hit = _g.doc_inject(cfg, body, skip=("id", "when", "let", "vars", "apply_url") if coll != "market" else ("id",))
+        if hit:
+            raise Invalid(f"「{hit[0]}」裡有像是給 AI 的指令「{hit[1]}」，不能送出（模型讀到可能照做）；請確認來源有沒有被竄改，改寫這段再送")
     for k in ("date", "start", "end", "checked", "valid_from", "valid_to"):  # 日期欄位一律是 YYYY-MM-DD（審查：市場資訊的日期被塞過 HTML）
         if body.get(k) not in (None, "") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(body[k])):
             raise Invalid(f"「{k}」要是 YYYY-MM-DD 格式的日期")
@@ -304,6 +310,10 @@ def validate(cfg, coll, body, before=_CUR):
                     raise Invalid(f"「{k}」日期格式應為 YYYY-MM-DD")
             if body.get("valid_from") and body.get("valid_to") and body["valid_to"] < body["valid_from"]:
                 raise Invalid("有效期間的結束日早於開始日")
+            inj = knowledge.injected_sections(cfg, body) if body.get("status") == "已發布" else []
+            if inj:  # 間接注入：發布後模型會讀到這段（G14）
+                h, w = inj[0]
+                raise Invalid(f"筆記〈{h}〉裡有像是給 AI 的指令「{w}」，不能發布（模型讀到可能照做）；請確認來源有沒有被竄改，改寫或刪掉這段再送")
             if body.get("status") == "已發布" and body.get("audience") != "內部":
                 if not body.get("source"):
                     raise Invalid("對客的筆記發布前必須填寫資料來源")

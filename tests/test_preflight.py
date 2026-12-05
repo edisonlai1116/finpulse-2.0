@@ -57,7 +57,7 @@ class PreflightTest(unittest.TestCase):
         self.assertTrue(any(x["used_model"] for x in c["eval"]["rows"]))
         self.assertTrue(any("要先做什麼" in x["question"] for x in c["eval"]["rows"]))       # 一定含複雜問題
         self.assertEqual(c["redteam"]["status"], "ok")
-        self.assertEqual(len(c["redteam"]["rows"]), len(preflight.RT_PICK) * preflight.N_RT_PER_CAT)
+        self.assertEqual(len(c["redteam"]["rows"]), len(preflight.RT_PICK) * preflight.N_RT_PER_CAT + 2)  # ＋間接注入 2 題
         self.assertIn("輸入 ", c["speed"]["detail"])                                           # tokens 分開算
         self.assertEqual(c["data"]["status"], "info")
         self.assertEqual(steps[-1][0], steps[-1][1])                                           # 進度走到底

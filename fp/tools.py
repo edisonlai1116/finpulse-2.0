@@ -690,9 +690,11 @@ def recommend_card(ctx):
 def market_digest(ctx, topic=None):
     """市場資訊（模擬水晶球）：依主題取最新一則摘要。"""
     topic = topic or ctx.region or "ALL"
-    items = [m for m in ctx.cfg.get("market", {}).values() if m.get("enabled", True) and topic in m.get("topics", [])]
+    from . import guards  # 夾帶給 AI 的指令的市場資訊不引用（間接注入，G14）
+    clean = [m for m in ctx.cfg.get("market", {}).values() if not guards.doc_inject(ctx.cfg, m)]
+    items = [m for m in clean if m.get("enabled", True) and topic in m.get("topics", [])]
     if not items:
-        items = [m for m in ctx.cfg.get("market", {}).values() if m.get("enabled", True) and "ALL" in m.get("topics", [])]
+        items = [m for m in clean if m.get("enabled", True) and "ALL" in m.get("topics", [])]
     items.sort(key=lambda m: m["date"], reverse=True)
     ctx.access("水晶球（模擬）", "市場摘要", items[0]["title"] if items else "無資料")
     return {"found": bool(items), "item": items[0] if items else None}

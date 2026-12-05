@@ -166,7 +166,7 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
             if "問題：" in user and "資料：" in user and (unrelated or any(w in q_ for w in cannot)):  # 模型判斷這些段落答不了
                 return self._send(200, {"choices": [{"message": {"role": "assistant", "content": "無法回答"}}], "usage": {"total_tokens": 9}})
             if "問題：" in user and "資料：" in user:  # 知識問答：照抄資料的前兩行（bad 模式偷加一個數字）
-                src = [l for l in user.split("問題：")[0].split("\n") if l.strip() and not l.startswith(("資料", "《"))][:2]
+                src = [l for l in user.split("問題：")[0].split("\n") if l.strip() and not l.startswith(("資料", "《", "<<<"))][:2]
                 ans = "根據資料：" + "".join(src) + ("另外年利率 9.99%。" if mode == "bad" else "")
                 return self._send(200, {"choices": [{"message": {"role": "assistant", "content": ans}}], "usage": {"total_tokens": 77}})
             lines = []
