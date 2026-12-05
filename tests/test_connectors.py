@@ -280,6 +280,69 @@ class DegradeTest(unittest.TestCase):
         r = runtime.turn(self.s, "C001", "幣倍卡年費多少")
         self.assertIn("免年費", runtime.reply_text(r))
 
+    def test_profile_down_overseas_does_not_crash(self):
+        """客戶主檔斷線時問「東京刷哪張」：原本在個人化步驟讀外幣帳戶時丟錯（整則 500），要改說查不到。"""
+        cfg = self.s.snapshot()
+        r = runtime.turn(self.s, "C001", "下週去東京刷哪張", log=False, bank=connectors.MockBank(cfg, down={"cif": "斷線"}))
+        self.assertIn("查不到您的客戶主檔資料", runtime.reply_text(r))
+
+    def test_apply_when_cards_down_gives_public_link(self):
+        cfg = self.s.snapshot()
+        r = runtime.turn(self.s, "C002", "我要申請幣倍卡", log=False, bank=connectors.MockBank(cfg, down={"cards": "斷線"}))
+        t = runtime.reply_text(r)
+        self.assertIn("dual-currency-card.html", t)  # 申辦入口是公開資訊，照給
+        self.assertIn("查不到您的持卡資料", t)  # 但不說客戶有沒有這張
+        self.assertNotIn("您已經持有**", t)
+        self.assertNotIn("您已經持有永豐", t)
+        self.assertEqual(r["trace"]["degraded"], ["發卡系統"])
+
+    def test_reco_skips_only_rules_needing_missing_data(self):
+        """帳務查不到：用到消費資料的規則跳過（寫明原因），其他規則照推；客戶主檔或發卡查不到：不推。"""
+        from fp import reco
+        cfg = self.s.snapshot()
+        full = reco.recommend(cfg, connectors.MockBank(cfg), "C001", {}, ())
+        part = reco.recommend(cfg, connectors.MockBank(cfg, down={"billing": "斷線"}), "C001", {}, ())
+        self.assertTrue(part["list"], "帳務斷線時首頁仍要有推薦")
+        self.assertIn("billing", part["down"])
+        self.assertTrue(any("帳務系統資料查不到" in e["reason"] for e in part["excluded"]))
+        self.assertNotEqual(full["list"][0]["offer_id"], part["list"][0]["offer_id"])  # 原本第一名要用消費資料，被跳過
+        for sid in ("cif", "cards"):
+            with self.assertRaises(connectors.Unavailable):
+                reco.recommend(cfg, connectors.MockBank(cfg, down={sid: "斷線"}), "C001", {}, ())
+        h = runtime.home(self.s, "C001")
+        self.assertNotIn("partial", h)
+
+    def test_reco_skill_does_not_claim_needs_met_on_partial_data(self):
+        """推薦辦卡：規則因為查不到資料被跳過、又沒有其他推薦時，不能說「持有的卡已經符合需求」。"""
+        cfg = self.s.snapshot()
+        r = runtime.turn(self.s, "C003", "推薦我一張卡", log=False, bank=connectors.MockBank(cfg, down={"billing": "斷線"}))
+        t = runtime.reply_text(r)
+        self.assertNotIn("已經符合主要需求", t)
+
+    def test_outage_map_no_errors(self):
+        """斷線影響範圍：每個系統單獨斷線 × 每一題，沒有一格是「出錯」；不受全站演練影響、也不改全站演練。"""
+        from fp import outage
+        connectors.drill("benefits", "down", 1)
+        connectors.STATS.reset()
+        im = outage.run(self.s)
+        self.assertEqual(connectors.STATS.view(), {})  # 不算進這台伺服器的實測數字
+        self.assertEqual(im["errors"], 0, [(r["topic"], c, x["text"]) for r in im["rows"] for c, x in r["cells"].items() if x["kind"] == "error"])
+        self.assertEqual(list(connectors.drills()), ["benefits"])
+        rows = {r["topic"]: r["cells"] for r in im["rows"]}
+        self.assertEqual({k: v["kind"] for k, v in rows["出國刷哪張"].items()}["none"], "ok")
+        self.assertEqual(rows["出國刷哪張"]["cif"]["kind"], "down")
+        self.assertEqual(rows["貴賓室次數"]["none"]["kind"], "ok")  # 「全部正常」欄不受全站演練（權益系統斷線）影響
+        self.assertEqual(rows["貴賓室次數"]["benefits"]["kind"], "down")
+        self.assertEqual(rows["年費（公開資訊）"]["benefits"]["kind"], "ok")
+        self.assertEqual(rows["申辦入口"]["cards"]["kind"], "partial")
+        self.assertIn(rows["App 首頁推薦"]["billing"]["kind"], ("ok", "partial"))
+        self.assertEqual(rows["App 首頁推薦"]["cards"]["kind"], "down")
+        self.assertIn("02-2528-7776", rows["盜刷（急事）"]["cards"]["text"] + rows["卡片遺失（急事）"]["cards"]["text"])
+        for s_ in im["summary"]:
+            self.assertGreater(s_["still"], 0, s_["name"])
+        self.assertFalse(outage.last(self.s)["stale"])
+        self.assertEqual(self.s.q("SELECT COUNT(*) n FROM conversations")[0]["n"], 0)  # 不寫對話紀錄
+
     def test_drill_does_not_touch_background_banks(self):
         connectors.drill("cards", "down", 1)
         self.assertTrue(connectors.MockBank(self.s.snapshot()).cards("C001"))  # 背景計算（母體索引、擂台）不受演練影響
@@ -327,6 +390,14 @@ class ApiTest(unittest.TestCase):
         code, raw = self.http("GET", "/api/connectors/openapi.json")
         self.assertEqual(code, 200)
         self.assertIn("/customers/{cid}/cards", (raw if isinstance(raw, dict) else json.loads(raw))["paths"])
+
+    def test_impact_api(self):
+        code, d = self.http("POST", "/api/connectors/impact", {})
+        self.assertEqual(code, 200, d)
+        self.assertEqual(d["impact"]["errors"], 0)
+        self.assertEqual(self.http("GET", "/api/connectors")[1]["impact"]["cells"], d["impact"]["cells"])
+        self.assertEqual(self.http("POST", "/api/connectors/impact", {}, user="u_pm")[0], 403)
+        self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action='斷線影響範圍演練'"))
 
     def test_drill_and_chat(self):
         code, d = self.http("POST", "/api/connectors/drill", {"system": "benefits", "mode": "down", "minutes": 1})

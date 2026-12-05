@@ -33,7 +33,7 @@
 - 知識放在 `knowledge/`（Markdown，Obsidian 可開），是 notes 集合的初始內容；檢索在 `fp/knowledge.py`。改檢索邏輯後一定要跑題庫，確認「該答的答對、不該答的不答」。
 - Agent 只能透過 `fp/tools.py` 的閘道取得資料。新資料來源＝新工具，不要在情境裡直接讀資料。
 - App 按鈕代號（`fp/apigw.py` 的 `feature_code`）：情境回覆、代辦動作、推薦文案新增按鈕文字時，要有穩定代號（`settings/actions.links` 或 `LINK_CODES`；代辦用工具名對 `ACT_CODES`），`tests/test_embed.py` 的 FeatureCodeTest 會擋沒代號的按鈕。App 只認代號，不認按鈕文字。
-- 核心系統介接（`fp/connectors.py`）：介面規格（`SYSTEMS`、`OPS`）只有這一份，畫面、OpenAPI、合約測試都由它產生；新資料來源先加進規格（路徑、欄位、時間預算、錯誤），MockBank 與 HttpBank 都要實作，`tests/test_connectors.py` 的合約測試要全過。服務客戶的地方用 `connectors.bank(cfg)`（斷線演練只影響它），背景計算（母體索引、擂台）直接用 `MockBank`。查不到一律丟 `Unavailable`，不能回 0 或空清單讓 Agent 當成「沒有」；情境裡被接住後改說查不到（高風險給 24 小時專線）。核心系統的金鑰只放環境變數 `FP_CORE_TOKEN`。
+- 核心系統介接（`fp/connectors.py`）：介面規格（`SYSTEMS`、`OPS`）只有這一份，畫面、OpenAPI、合約測試都由它產生；新資料來源先加進規格（路徑、欄位、時間預算、錯誤），MockBank 與 HttpBank 都要實作，`tests/test_connectors.py` 的合約測試要全過。服務客戶的地方用 `connectors.bank(cfg)`（斷線演練只影響它），背景計算（母體索引、擂台）直接用 `MockBank`。查不到一律丟 `Unavailable`，不能回 0 或空清單讓 Agent 當成「沒有」；情境裡被接住後改說查不到（高風險給 24 小時專線）。核心系統的金鑰只放環境變數 `FP_CORE_TOKEN`。一個系統斷線只影響用到它的回答：工具裡非必要的輔助資料用 `ctx.soft()`（回覆要另外說明查不到的那一項），推薦規則用到查不到的特徵就跳過；新增情境或資料工具後看「斷線影響範圍」（`fp/outage.py`），不能有「出錯」格（`tests/test_connectors.py` 會擋），斷線只能加在演練自己的連接器上（`MockBank(down=...)`），不動全站 `DRILL`。
 - 條件與樣板用 `fp/expr.py` 的受限語言，不要用 `eval`。
 - 任何設定變更都走 `fp/governance.py` 的變更單（風險分級、覆核、版本、稽核）。
 - 設定相依與格式檢查（`fp/integrity.py`）：新增會指到別的設定的欄位（某集合的代號），在 `REFS` 加一行（刪除前查誰在用、送單時比對套用前後有沒有新斷掉的）；平台設定只能改既有項目、不能拿掉或清空欄位；欄位型別由種子資料推出。送單、核准、搬遷與還原前會在設定副本上試跑 `PROBES` 幾句代表性對話（新增主要情境時補一句）。對話引擎跑到一半的 KeyError／TypeError 一律包成 `runtime.EngineError`（500＋錯誤代碼），不能回 400。管不到的照實寫在 `NOT_COVERED`。

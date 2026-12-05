@@ -343,9 +343,10 @@ class MockBank:
     name = "mock"
     remote = False
 
-    def __init__(self, cfg, drill=False):
+    def __init__(self, cfg, drill=False, down=None):
         self.cfg = cfg
         self.drill = drill
+        self.force = dict(down or {})  # 只對這一個連接器假裝斷線（影響範圍演練用，不動全站的 DRILL）：system -> 原因
         expr.CARD_NAMES.update({p["id"]: p.get("short") or p["name"] for p in cfg.get("products", {}).values()})
 
     def _raw(self, cid):
@@ -359,6 +360,8 @@ class MockBank:
 
     def _down(self):
         """演練中斷線的系統 -> 原因。逾時的演練真的等一下（像真的逾時），只等一次。"""
+        if self.force:
+            return dict(self.force)
         if not self.drill or not DRILL:
             return {}
         out = {}
@@ -374,7 +377,8 @@ class MockBank:
     def _need(self, system):
         d = self._down()
         if system in d:
-            STATS.add("drill:" + system, None, d[system] + "（演練）")
+            if not self.force:  # 影響範圍演練（只加在自己身上的斷線）不算進這台伺服器的實測數字
+                STATS.add("drill:" + system, None, d[system] + "（演練）")
             raise Unavailable(f"{SYSTEMS[system]['name']}暫時查不到（{d[system]}）", system)
 
     def customer(self, cid):

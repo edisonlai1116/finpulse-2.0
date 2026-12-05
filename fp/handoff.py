@@ -15,7 +15,7 @@ import re
 import time
 import zipfile
 
-from . import capacity, compliance, connectors, observe, readiness, redteam, evals
+from . import capacity, compliance, connectors, observe, readiness, redteam, evals, outage
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -467,7 +467,29 @@ def _agents(cfg):
                       f"資料敏感度與動作分級的定義見合規對照頁（{'、'.join(f'{k}：{v}' for k, v in list(lv.items())[:4]) if isinstance(lv, dict) else ''}）。", ""])
 
 
-def _nfr(cfg, limits_view, guard):
+def _outage_md(store):
+    """行內系統斷線影響範圍：用最近一次結果；這台還沒跑過就當場跑一次（模擬資料、不寫對話紀錄）。"""
+    im = outage.last(store)
+    if not im:
+        try:
+            im = outage.run(store)
+        except Exception:  # noqa: BLE001 —— 正在跑或其他原因：交接包照樣產生，這段改寫「到畫面上跑」
+            im = None
+    L = ["## 五、行內系統斷線影響範圍", ""]
+    if not im:
+        return L + ["這台伺服器還沒跑過。到管理平台「系統架構 → 行內系統怎麼接 → 斷線影響範圍」按「跑一次」。", ""]
+    L += [f"{im['at']} 實測・{len(im['summary'])} 個系統 × {len(im['rows'])} 題（{im['note']}）。"
+          + ("**設定在那之後改過，請重跑。**" if im.get("stale") else ""), "",
+          _md_table(["系統斷線", "照常", "照常・少一項", "改說查不到", "出錯"],
+                    [(x["name"], x["counts"]["ok"], x["counts"]["partial"], x["counts"]["down"], x["counts"]["error"]) for x in im["summary"]]), "",
+          _md_table(["問題"] + [c["name"] if c["id"] != "none" else "全部正常" for c in im["columns"]],
+                    [(f"{r['topic']}（{r['question']}）",) + tuple(outage.LABEL.get(r["cells"][c["id"]]["kind"], "") for c in im["columns"]) for r in im["rows"]]), "",
+          "「改說查不到」＝用到這個系統的那一段照實說查不到、給轉專員（盜刷、遺失給 24 小時專線），不猜數字、不當成「沒有」；"
+          "「照常・少一項」＝答得出來，回覆會說明查不到的那一項。推薦只跳過要用到查不到資料的規則；客戶主檔或發卡系統斷線時不推。", ""]
+    return L
+
+
+def _nfr(cfg, limits_view, guard, store=None):
     L = ["# 非功能與容量", ""]
     last = capacity.LAST.get("curve")
     L += ["## 一、引擎實測（不含網路與模型）", ""]
@@ -484,7 +506,10 @@ def _nfr(cfg, limits_view, guard):
         L += ["## 三、每位使用者的上限（超過回 429＋Retry-After）", "", _md_table(["項目", "每分鐘", "連續最多"], [(x["name"], x["per_min"], x["burst"]) for x in limits_view["items"]]), ""]
     L += ["## 四、行內系統的時間預算", "", _md_table(["系統", "端點", "預算"], [(connectors.SYSTEMS[o["system"]]["name"], f"{o['method']} {o['path']}", f"{o['budget_ms']} ms") for o in connectors.OPS]), "",
           "讀取重試一次；連續 5 次失敗斷路 30 秒（之後只放一個試探）；寫入帶 Idempotency-Key。", "",
-          "## 五、搬到多台機器之前", "", _md_table(["項目", "現在", "正式環境", "狀態"], [(r["what"], r["now"], r["prod"], r["ready"]) for r in capacity.statefulness()]), ""]
+          ]
+    if store is not None:
+        L += _outage_md(store)
+    L += ["## 六、搬到多台機器之前", "", _md_table(["項目", "現在", "正式環境", "狀態"], [(r["what"], r["now"], r["prod"], r["ready"]) for r in capacity.statefulness()]), ""]
     return "\n".join(L)
 
 
@@ -541,7 +566,7 @@ def build(store, cfg, ctx):
         "04_介面規格/核心系統-openapi.json": json.dumps(connectors.openapi(), ensure_ascii=False, indent=2),
         "05_資料與個資盤點.md": _data(store, cfg),
         "06_Agent與工具.md": _agents(cfg),
-        "07_非功能與容量.md": _nfr(cfg, ctx.get("limits"), ctx["guard"]),
+        "07_非功能與容量.md": _nfr(cfg, ctx.get("limits"), ctx["guard"], store),
         "08_合規與測試摘要.md": _compliance(store, cfg),
         "09_程式模組.md": _modules(),
     }

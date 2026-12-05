@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -1985,7 +1985,7 @@ def connectors_get(req):
                          fields=[{"name": n, "type": f["type"], "required": f["required"], "desc": f["desc"]} for n, f in o["returns"]["fields"].items()])
                     for o in connectors.OPS],
             "errors": [{"code": c, "what": w, "then": t} for c, w, t in connectors.ERRORS],
-            "status": connectors.status(), "last": CORE_CHECK.get("last"), "demo": accounts.mode(STORE) == "demo"}
+            "status": connectors.status(), "last": CORE_CHECK.get("last"), "demo": accounts.mode(STORE) == "demo", "impact": outage.last(STORE)}
 
 
 @route("GET", "/api/connectors/openapi.json")
@@ -2012,6 +2012,20 @@ def connectors_check(req):
     STORE.audit(req.user, "執行核心系統合約測試", r["connector"], f"通過 {r['passed']}／{r['total']}" + ("" if r["ok"] else "；未通過：" + "、".join(
         dict.fromkeys(x["title"] + x["check"].split("：")[-1] for x in r["rows"] if not x["ok"]))[:200]))
     return {"last": r}
+
+
+@route("POST", "/api/connectors/impact")
+def connectors_impact(req):
+    """斷線影響範圍：每個行內系統單獨斷線時，代表性問題各會怎麼答（模擬資料、設定快照、不寫對話紀錄、不影響正在服務的客戶）。"""
+    if req.user["role"] not in ("data", "admin", "manager"):
+        raise governance.Forbidden(f"{req.user['role_name']}不能執行斷線影響範圍演練")
+    try:
+        r = outage.run(STORE)
+    except RuntimeError:
+        raise Http(409, "另一份影響範圍演練正在跑，請稍後再看結果")
+    STORE.audit(req.user, "斷線影響範圍演練", f"{len(r['summary'])} 個行內系統 × {len(r['rows'])} 題",
+                "；".join(f"{s['name']}斷線：{s['still']}／{s['total']} 照常" for s in r["summary"]) + f"；出錯 {r['errors']} 格")
+    return {"impact": outage.last(STORE)}
 
 
 @route("POST", "/api/connectors/drill")

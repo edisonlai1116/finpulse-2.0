@@ -1274,14 +1274,17 @@ const DEMOS = [
       const got = EMB.log.find(m => m.type === 'handoff');
       return {say: `App 收到「handoff」訊息${got ? '（附一次性交接代碼）' : ''}：App 帶客戶到客服對話，客服系統用代碼讀整段對話，客戶不用再講一次。App 要寫的只有兩件事：後端呼叫一次 /v1/embed/sessions 換票、用 WebView 開網址；票 60 秒內、只能用一次，網址裡的票不會送到伺服器。`,
         btn: '看 App 端要寫的程式', fn: async () => { const dd = document.querySelector('#embcard details'); if (dd) { dd.open = true; dd.scrollIntoView({block: 'center', behavior: 'smooth'}); } }}; }},
-  {t: '行內系統出事時，Agent 怎麼回', d: 'IT 一定會問：核心系統變慢或掛了，Agent 會不會亂答？先對核心系統介面跑一次合約測試，再讓「權益系統」斷線，回前台讓林先生問貴賓室與年費。', done: '權益系統斷線時，問貴賓室次數：平台照實說查不到、給轉專員，不會把「查不到」當成 0 次；問年費（不需要權益系統）照常回答並附來源。盜刷、遺失這類急事遇到發卡系統查不到，改給 24 小時客服專線。介面規格可以下載給行內核心系統團隊，接好後用同一份合約測試驗收。',
+  {t: '行內系統出事時，Agent 怎麼回', d: 'IT 一定會問：核心系統變慢或掛了，Agent 會不會亂答？先對核心系統介面跑一次合約測試，看每個系統斷線的影響範圍，再真的讓「權益系統」斷線，回前台讓林先生問貴賓室與年費。', done: '權益系統斷線時，問貴賓室次數：平台照實說查不到、給轉專員，不會把「查不到」當成 0 次；問年費（不需要權益系統）照常回答並附來源。盜刷、遺失這類急事遇到發卡系統查不到，改給 24 小時客服專線。「斷線影響範圍」一次看完每個系統斷線時哪些問題還答得出來（沒有一格出錯）。介面規格可以下載給行內核心系統團隊，接好後用同一份合約測試驗收。',
     run: async () => {
       say('數據團隊 → 系統架構 →「行內系統怎麼接」：對核心系統介面跑一次合約測試'); await toPage('arch', 'u_data'); const cc = () => $('corecard') && $('corecard').scrollIntoView({block: 'start', behavior: 'smooth'}); cc();
       const r = await api('POST', '/api/connectors/check', {}); await renderBack(); cc(); await wait(1600);
-      say(`合約測試 ${r.last.passed}／${r.last.total} 通過。接著演練：讓「權益系統」斷線 3 分鐘（只影響這台伺服器，時間到自動恢復）`);
+      say(`合約測試 ${r.last.passed}／${r.last.total} 通過。再看全貌：每個行內系統輪流單獨斷線，同一組代表性問題各會怎麼答（模擬資料、不影響正在服務的客戶）`);
+      const im = (await api('POST', '/api/connectors/impact', {})).impact; await renderBack(); const it = document.querySelector('.imptb'); if (it) it.scrollIntoView({block: 'center', behavior: 'smooth'}); await wait(2200);
+      const worst = im.summary.slice().sort((a, b) => a.still - b.still)[0];
+      say(`${im.summary.length} 個系統 × ${im.rows.length} 題，${im.errors ? `有 ${im.errors} 格出錯` : '沒有一格出錯'}。接著真的演練一次：讓「權益系統」斷線 3 分鐘（只影響這台伺服器，時間到自動恢復）`);
       await api('POST', '/api/connectors/drill', {system: 'benefits', mode: 'down', minutes: 3}); await renderBack(); cc(); await wait(1800);
       say('切換到客戶：林先生'); await toFront('C001'); await askQ('機場貴賓室還可以用幾次', 1800); await askQ('幣倍卡年費多少', 1200);
-      return {say: `權益系統斷線中：貴賓室次數照實說「查不到」並給轉專員（不猜、不當成 0 次）；年費不需要權益系統，照常回答。合約測試 ${r.last.passed}／${r.last.total} 通過——行內接好真系統後用同一份測試驗收。`,
+      return {say: `權益系統斷線中：貴賓室次數照實說「查不到」並給轉專員（不猜、不當成 0 次）；年費不需要權益系統，照常回答。全貌：${im.summary.length} 個系統 × ${im.rows.length} 題，${im.errors ? `有 ${im.errors} 格出錯` : '沒有一格出錯'}；影響最大的是${worst.name}（${worst.still}／${worst.total} 照常），其他系統斷線多數問題照常。合約測試 ${r.last.passed}／${r.last.total} 通過——行內接好真系統後用同一份測試驗收。`,
         btn: '結束演練，看介面規格', fn: async () => { await api('POST', '/api/connectors/drill', {system: 'benefits', mode: ''}); await toPage('arch', 'u_data'); const c = $('corecard'); if (c) c.scrollIntoView({block: 'start'}); }}; }},
   {t: '交給 IT：正式上線檢查與交接包', d: 'IT 最後一定問：正式環境怎麼確定沒開錯？要交接什麼？系統架構最上面即時列出每一項上線檢查；交接包一鍵下載，全部由現行設定與程式產生。行員登入接行內 AD（單一登入），權限跟著 AD 群組走。', done: '正式環境啟動時自動檢查，必要項（不是示範模式、客戶身分用行內公鑰驗證、稽核紀錄簽章、模型只連核准主機、接行內系統…）有一項沒過就不開機，佔位字或太短的金鑰也不算數；上線後也不能在畫面上把內容改送到公司外面。行員登入接行內身分系統（OIDC）：平台不存行員密碼，角色由 AD 群組決定，竄改過的權杖、重送、假冒的身分系統都會被擋。系統合格之後，還有人工確認的項目要相關單位勾選。交接包含上線檢查表、環境變數、部署範本、介面規格、個資盤點、Agent 與工具清單，重新下載就跟著系統現況更新。資料庫每天線上備份、隨時可做還原演練（量出要多久）。個資保存期限每天自動執行：到期的對話先去識別化（成效數字照算）、其他紀錄刪除，演練在資料庫副本上跑、不動營運資料。最後的竄改演練：在稽核紀錄的副本上做五種竄改，指紋鏈抓不到的「刪最後幾筆」「整條重算」，靠送到行內日誌平台的外部錨點抓得到。',
     run: async () => {
@@ -1632,6 +1635,17 @@ const P = {
       <div class="h2" style="margin-top:10px">搬到多台機器之前<small>哪些東西還綁在單一程序、正式環境換成什麼</small></div>
       <table class="kgp"><tr><th>項目</th><th>現在</th><th>正式環境</th><th>狀態</th></tr>${cp.state.map(r => `<tr><td><b>${esc(r.what)}</b></td><td class="sm">${esc(r.now)}</td><td class="sm">${esc(r.prod)}</td><td><span class="tag ${r.ready === 'PoC 專用' ? 'g' : 'ok'}">${esc(r.ready)}</span></td></tr>`).join('')}</table>
       <div class="mut sm" style="margin-top:6px">IT 可以對任一環境自己重跑 HTTP 壓測：<span class="mono">python tools/loadtest.py https://主機/ --key 對外API金鑰 --users 20 --seconds 60</span></div></div>`;
+    const impactCard = (im, can) => { const T = {ok: ['ok', '✓ 照常'], partial: ['g', '照常・少一項'], down: ['b', '改說查不到'], error: ['bad', '出錯']};
+      const head2 = `<div class="h2" style="margin-top:12px">斷線影響範圍：一個系統斷了，哪些問題還答得出來<small>每個行內系統輪流單獨「斷線」，同一組代表性問題＋App 首頁推薦實際跑一次對話引擎；只用模擬資料、不寫對話紀錄，不影響正在服務的客戶</small>${can ? `<span class="r"><button class="b${im ? ' l' : ''}" id="impbtn" data-fp="${ONK}" data-onclick="A.coreImpact()">${im ? '重跑' : '跑一次（約 1–3 秒）'}</button></span>` : ''}</div>`;
+      if (!im) return head2 + `<div class="mut sm">${can ? '按「跑一次」：逐一讓客戶主檔、發卡、帳務、權益、活動登錄、紅利點數斷線，看每一題是照常、少一項資料，還是照實說查不到。' : '由數據團隊、系統管理員或主管執行。'}</div>`;
+      const sys = im.columns.slice(1), bad = im.rows.flatMap(r => sys.filter(c => r.cells[c.id].kind !== 'ok').map(c => ({r, c, x: r.cells[c.id]})));
+      return head2 + `<div class="kv2" style="margin-bottom:6px"><span class="tag ${im.errors ? 'bad' : 'ok'}">${im.errors ? `有 ${im.errors} 格出錯` : `${im.cells} 格沒有一格出錯`}</span><span class="mut sm">${esc(im.at)}・${(+im.ms || 0).toLocaleString()} 毫秒${im.stale ? '・<b>設定改過了，結果可能過期，請重跑</b>' : ''}</span></div>
+        <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:8px">${im.summary.map(x => `<div class="impsum"><b>${esc(x.name)}斷線</b><div class="sm">${x.still}／${x.total} 照常回答</div><div class="mut sm">${x.counts.down ? `${x.counts.down} 題改說查不到` : '沒有一題受影響'}${x.counts.error ? `・<b class="bad">${x.counts.error} 題出錯</b>` : ''}</div></div>`).join('')}</div>
+        <table class="imptb"><tr><th>問題</th>${im.columns.map(c => `<th>${esc(c.id === 'none' ? '全部正常' : c.name + '斷')}</th>`).join('')}</tr>
+        ${im.rows.map(r => `<tr><td><b>${esc(r.topic)}</b><div class="mut sm">${esc(r.customer)}：${esc(r.question)}</div></td>${im.columns.map(c => { const x = r.cells[c.id], t = T[x.kind] || ['m', x.kind];
+          return `<td><span class="tag ${t[0]}" title="${esc(x.text || '')}${x.note ? '（' + esc(x.note) + '）' : ''}">${t[1]}</span></td>`; }).join('')}</tr>`).join('')}</table>
+        <div class="mut sm" style="margin-top:4px">「改說查不到」＝用到這個系統的那一段照實說查不到、給轉專員（盜刷、遺失給 24 小時專線），不猜數字、不當成「沒有」；「照常・少一項」＝答得出來，但回覆會說明查不到的那一項（例如申辦時查不到持卡）。推薦只跳過要用到查不到資料的規則，其他照推；客戶主檔或發卡系統斷線時不推（不知道行銷同意與已持有哪些卡）。</div>
+        ${bad.length ? `<details class="sgd"><summary>受影響的 ${bad.length} 格，客戶實際看到的回答</summary><table class="kgp">${bad.map(b => `<tr><td>${esc(b.c.name)}斷・${esc(b.r.topic)}</td><td class="sm"><span class="tag ${(T[b.x.kind] || ['m'])[0]}">${(T[b.x.kind] || ['', b.x.kind])[1]}</span> ${esc(b.x.text || '')}</td></tr>`).join('')}</table></details>` : ''}`; };
     const cx = await api('GET', '/api/connectors'), cst = cx.status, cl2 = cx.last, isHttp = cst.mode === 'http', canRunCx = ['data', 'admin', 'manager'].includes((me() || {}).role);
     const sysState = id => { const d = cst.drills[id], br = cst.breaker[id];
       return d ? `<span class="tag bad">演練：${d.mode === 'timeout' ? '逾時' : '斷線'}（剩 ${Math.ceil(d.left_s / 60)} 分）</span>` : br ? `<span class="tag bad">斷路中（${br} 秒後再試）</span>` : '<span class="tag ok">正常</span>'; };
@@ -1644,6 +1658,7 @@ const P = {
           <td class="sm">${m ? `${m.n.toLocaleString()} 次${m.p95_ms != null ? `・P95 ${m.p95_ms} ms` : ''}${m.err ? `<div><span class="tag bad">失敗 ${m.err}</span> <span class="mut">${esc(m.last_err)}</span></div>` : ''}` : `<span class="mut">${isHttp ? '還沒呼叫' : '模擬資料不經網路'}</span>`}</td>
           <td>${sysState(sy.id)}</td>${cx.demo ? `<td><button class="b l s" data-k="${esc(sy.id)}" data-fp="${ONK}" data-onclick="A.coreDrill(this.dataset.k,'${dr ? '' : 'down'}')">${dr ? '結束演練' : '演練斷線'}</button></td>` : ''}</tr>`; }).join('')}</table>
       <div class="note b" style="margin-top:8px"><b>出事怎麼辦：</b>某個系統查不到（逾時、斷線、回應不合規格），用到它的那一段改說「查不到、請稍後再試或轉專員」——盜刷、遺失改給 24 小時客服專線——<b>不猜數字、不把查不到當成「沒有」</b>；不需要那個系統的問題照常回答。讀取重試一次；連續 5 次失敗就暫停呼叫 30 秒（斷路），不拖垮行內系統；寫入帶 Idempotency-Key，重送只辦一次。${cx.demo ? '按「演練斷線」再到前台問問看（3 分鐘後自動恢復，只影響這台伺服器）。' : ''}</div>
+      ${impactCard(cx.impact, canRunCx)}
       ${cl2 ? `<div class="h2" style="margin-top:12px">合約測試結果<small>${esc(cl2.at)}・${esc(cl2.connector)}${cl2.self_check ? '（模擬資料自我檢查、不經網路；接上行內系統後的數字才算驗收）' : ''}・測試客戶 ${cl2.cids.map(esc).join('、')}</small></div>
         <div class="kv2"><span class="tag ${cl2.ok ? 'ok' : 'bad'}">${cl2.ok ? '全部通過' : '有未通過'}</span><b>${cl2.passed}／${cl2.total}</b><span class="mut sm">欄位與型別・前後一致（帳單與交易的卡是客戶持有的卡、依月份篩選正確…）・查無此人回 404・每個查詢的 P95 在時間預算內</span></div>
         ${cl2.rows.some(r => !r.ok) ? `<table class="kgp" style="margin-top:6px">${cl2.rows.filter(r => !r.ok).map(r => `<tr><td>${esc(r.system)}・${esc(r.title)}</td><td class="sm">${esc(r.check)}</td><td class="sm"><span class="tag bad">未通過</span> ${esc(r.detail)}</td></tr>`).join('')}</table>` : ''}
@@ -2381,6 +2396,8 @@ const A = {
   async gbRun() { await guard(async () => { toast('比較中…', 'w'); const r = await api('POST', '/api/graph-bench/run', {}); toast('✓ ' + r.last.verdict.split('。')[0]); await renderBack(); $('gbcard') && $('gbcard').scrollIntoView({block: 'start'}); }); },
   async coreCheck() { await guard(async () => { toast('合約測試中…', 'w'); const r = await api('POST', '/api/connectors/check', {}); toast(r.last.ok ? `✓ 合約測試全部通過（${r.last.passed} 項）` : `合約測試 ${r.last.passed}／${r.last.total} 通過`, r.last.ok ? '' : 'w'); await renderBack(); $('corecard') && $('corecard').scrollIntoView({block: 'start'}); }); },
   async handoffDl() { await guard(async () => { await dl('/api/handoff', 'finpulse-handoff.zip'); toast('✓ 已下載交接包'); }); },
+  async coreImpact() { await guard(async () => { const bt = $('impbtn'); if (bt) { bt.disabled = true; bt.textContent = '跑一次中…'; } const r = await api('POST', '/api/connectors/impact', {}); const im = r.impact;
+    toast(im.errors ? `有 ${im.errors} 格出錯，請看表格` : `✓ ${im.summary.length} 個系統 × ${im.rows.length} 題，沒有一格出錯`, im.errors ? 'w' : ''); await renderBack(); const t = document.querySelector('.imptb'); t && t.scrollIntoView({block: 'center'}); }); },
   async coreDl() { await guard(async () => { await dl('/api/connectors/openapi.json', 'finpulse-core-api.json'); toast('✓ 已下載核心系統介面規格'); }); },
   async coreDrill(sys, mode) { await guard(async () => { await api('POST', '/api/connectors/drill', {system: sys, mode: mode, minutes: 3}); toast(mode ? '已開始演練：這個系統 3 分鐘內查不到；到前台問問看' : '已結束演練'); await renderBack(); $('corecard') && $('corecard').scrollIntoView({block: 'start'}); }); },
   async capHttp() { await guard(async () => { toast('HTTP 實測中，大約 30 秒…', 'w'); await api('POST', '/api/capacity/http', {}); toast('✓ HTTP 實測完成'); await renderBack(); $('capcard') && $('capcard').scrollIntoView({block: 'start'}); }); },

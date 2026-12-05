@@ -567,8 +567,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         x = {"skills": skills_run, "region": U["region"], "travel_date": ctx.travel_date, "fx_intent": "FX" in U["ids"] or ctx.fx_intent}
         cross = any(a.get("cross_sell") for a, _ in plan["plan"])
         rec = soft(None, reco.recommend, cfg, bank, cid, x, session["shown"])
-        if rec is None:  # 推薦要用的客戶資料查不到：這一則不推薦（不用半套資料推）
-            rec = {"list": [], "excluded": [{"offer": "全部推薦", "reason": "行內系統查不到，這一則不推薦"}], "features": None}
+        if rec is None:  # 客戶主檔或發卡系統查不到（不知道行銷同意、已持有哪些卡）：這一則不推薦（不用半套資料推）
+            rec = {"list": [], "excluded": [{"offer": "全部推薦", "reason": "客戶主檔或發卡系統查不到，這一則不推薦"}], "features": None, "down": []}
+        if rec.get("down"):  # 帳務、權益、活動查不到：只跳過要用到它的規則，其他照推（一個系統斷線不該讓推薦全停）；回答本身不受影響，不算進 core_down
+            trace["reco"]["down"] = [connectors.SYSTEMS.get(k, {}).get("name", k) for k in rec["down"]]
         trace["reco"]["excluded"] = [e for e in rec["excluded"] if not e.get("silent")]
         # 高風險（盜刷、遺失、客訴）或情境標「不推薦」（繳款困難、停卡）：這一則與這段對話之後都不推薦，首頁的「為您推薦」也收起來（審查 T11）
         was_quiet = session.get("quiet")
@@ -598,13 +600,13 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 proactive = None
             if proactive:
                 session["shown"].append(proactive["offer_id"])
-        if g.get("no_fx_push") and U["region"] and not x["fx_intent"] and not customer.get("fx_account") and "overseas" in skills_run:
+        if g.get("no_fx_push") and U["region"] and not x["fx_intent"] and not soft(False, customer.get, "fx_account") and "overseas" in skills_run:
             out["guards"].append("只提到出國 → 不主動推換匯")
         ch = cfg["channels"].get(channel, {})
         if ch.get("show_insight") and rec["features"]:
             f = rec["features"]
             all_rec = soft({"list": []}, reco.recommend, cfg, bank, cid, x, ())
-            topic = U["region"] or ("JP" if f["travel_soon"] else "ALL")
+            topic = U["region"] or ("JP" if soft(False, f.get, "travel_soon") else "ALL")
             mk = [m for m in cfg.get("market", {}).values() if m.get("enabled", True) and (topic in m["topics"] or "ALL" in m["topics"])
                   and not guards.doc_inject(cfg, m)]  # 間接注入（G14）：整筆的文字欄位都看（含來源）
             mk.sort(key=lambda m: (topic in m["topics"], m["date"]), reverse=True)
@@ -804,6 +806,14 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         reasons.append("知識庫沒有答案")
     if risk == "高":
         reasons.append("高風險")
+    if ctx.degraded:
+        trace["degraded"] = [connectors.SYSTEMS.get(k, {}).get("name", k) for k in ctx.degraded]
+    for sid in ctx.degraded:  # 情境照常回答、只是少了一項輔助資料（例如申辦時查不到持卡）：回覆另有說明，軌跡要看得到
+        if sid not in core_down:
+            core_down.append(sid)
+        gt = f"{connectors.SYSTEMS.get(sid, {}).get('name', '行內系統')}查不到 → 用不到它的部分照常回答，回覆說明查不到的那一項"
+        if gt not in out["guards"]:
+            out["guards"].append(gt)
     if core_down:  # 系統可用性的問題，不是回覆品質：不送人工審核（一次故障會塞滿待審清單），看板與執行軌跡看得到
         trace["core_down"] = [{"system": k, "name": connectors.SYSTEMS.get(k, {}).get("name", k)} for k in core_down]
 
@@ -900,7 +910,7 @@ def home(store, cid, channel="cust", cfg=None, log=False):
     bank = connectors.bank(cfg)
     try:
         rec = reco.recommend(cfg, bank, cid, {}, ())
-    except connectors.Unavailable:  # 行內系統查不到：首頁先不放推薦
+    except connectors.Unavailable:  # 客戶主檔或發卡系統查不到：首頁先不放推薦
         return {"top": None, "features": None, "core_down": True}
     top = rec["list"][0] if rec["list"] else None
     if top and arms:
@@ -910,7 +920,10 @@ def home(store, cid, channel="cust", cfg=None, log=False):
             top = dict(top, rollout={"name": rs[mine[0]]["name"], "arm": ab_rollout.ARMS[arms[mine[0]]], "percent": rs[mine[0]]["percent"]})
             if log:
                 ab_rollout.log(store, cfg, cid, "offers", top["offer_id"], "shown")
-    return {"top": top, "features": rec["features"]}
+    out = {"top": top, "features": rec["features"]}
+    if rec.get("down"):  # 帳務、權益或活動查不到：要用到它的推薦先不推，其他照常（畫面可標「部分資料」）
+        out["partial"] = [connectors.SYSTEMS[s]["name"] for s in rec["down"] if s in connectors.SYSTEMS]
+    return out
 
 
 def reply_text(res):

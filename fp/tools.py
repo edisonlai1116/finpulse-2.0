@@ -79,6 +79,17 @@ class Ctx:
         self.skills = []
         self.fx_intent = False
         self.action_card = None  # 暫停／恢復卡片的對象（card_status 決定，代辦時照它辦）
+        self.degraded = []  # 這一回合有查不到、但改用不需要它的說法照常回答的系統（例如申辦時查不到持卡）：執行期記進軌跡
+
+    def soft(self, system_default, fn, *a, **k):
+        """輔助資料查不到時用預設值照常回答，並記下來（不能拿預設值當成事實講給客戶，回覆要另外說明查不到）。"""
+        from .connectors import Unavailable
+        try:
+            return fn(*a, **k), False
+        except Unavailable as e:
+            if e.system not in self.degraded:
+                self.degraded.append(e.system)
+            return system_default, True
 
     def access(self, source, what, result):
         self.accesses.append({"source": source, "what": what, "result": result})
@@ -336,11 +347,14 @@ def _named_product(ctx):
 def apply_info(ctx):
     """申辦：點名哪張卡就給那張的官網申辦入口（商品欄位 apply_url；商品資料庫沒有的卡，用知識庫卡片筆記的官網來源）。
     沒點名時列出客戶還沒有的卡，請客戶選。"""
-    held = {k["id"] for k in ctx.bank.cards(ctx.cid)}
+    cards, unknown = ctx.soft([], ctx.bank.cards, ctx.cid)  # 發卡系統查不到：申辦入口是公開資訊照給，只是不知道客戶有沒有這張
+    held = {k["id"] for k in cards}
     others = [{"short": p["short"], "reward": p.get("reward", ""), "domestic": p.get("domestic", 0), "overseas": p.get("overseas", 0)}
               for p in ctx.cfg["products"].values() if p["id"] not in held and p.get("status", "已發布") == "已發布"]
     out = {"found": False, "held": False, "others": others, "first": others[0]["short"] if others else "幣倍卡",
-           "name": "", "short": "", "url": "", "reward": "", "domestic": 0, "overseas": 0, "fee_note": ""}
+           "name": "", "short": "", "url": "", "reward": "", "domestic": 0, "overseas": 0, "fee_note": "", "held_unknown": unknown}
+    if unknown:
+        ctx.access("發卡系統", "客戶持卡", "查不到（只給公開的申辦入口，不說客戶有沒有這張）")
     p = _named_product(ctx)
     if p:
         out.update(found=bool(p.get("apply_url")), held=p["id"] in held, name=p["name"], short=p["short"], url=p.get("apply_url", ""),
@@ -651,7 +665,8 @@ def check_limit(ctx):
             out["alt"] = next(({"id": k["id"], "avail": k["avail"]} for k in cards if k["id"] != card["id"] and k["avail"] >= out["gap"]), None)
         out["calc"] = f"預計 {expr.fmt_nt(amount)} vs {_nm(ctx, card['id'])} 可用 {expr.fmt_nt(card['avail'])} → " + ("足夠" if out["enough"] else f"不足 {expr.fmt_nt(out['gap'])}")
     elif "overseas" in ctx.skills:
-        last = sum(t["amount"] for t in ctx.bank.transactions(ctx.cid) if t.get("region") == (ctx.region or "JP"))
+        tx, _ = ctx.soft([], ctx.bank.transactions, ctx.cid)  # 帳務查不到：只是不提「上次同地區刷多少」（0 不會被講出來），刷哪張與額度照常
+        last = sum(t["amount"] for t in tx if t.get("region") == (ctx.region or "JP"))
         if last:
             ctx.access("帳務 T24", "上次同地區消費", f"約 {expr.fmt_nt(last)}")
         out["last_trip"] = last
@@ -673,12 +688,22 @@ def installment_quote(ctx):
 
 @tool("recommend_card")
 def recommend_card(ctx):
+    from .connectors import SYSTEMS, Unavailable
     r = reco.recommend(ctx.cfg, ctx.bank, ctx.cid, {"skills": ["reco"], "region": ctx.region})
     f = r["features"]
     ctx.access("客戶 360", "客群與資產級距", f["segment"])
-    top = sorted(f["by"].items(), key=lambda e: -e[1])[:3]
-    ctx.access("帳務 T24", "近兩個月消費結構", "、".join(f"{k} {round(v / f['total'] * 100)}%" for k, v in top))
+    by, miss = ctx.soft({}, f.get, "by")
+    if miss:
+        ctx.access("帳務系統", "近兩個月消費結構", "查不到")
+    else:
+        top = sorted(by.items(), key=lambda e: -e[1])[:3]
+        ctx.access("帳務 T24", "近兩個月消費結構", "、".join(f"{k} {round(v / f['total'] * 100)}%" for k, v in top))
     pick = next((i for i in r["list"] if i["type"] == "卡片"), None)
+    if not pick and r["down"]:  # 有規則因為查不到資料被跳過：不能說「持有的卡已經符合需求」（那是半套資料的結論），改說查不到
+        raise Unavailable(f"{SYSTEMS[r['down'][0]]['name']}暫時查不到（推薦要用到）", r["down"][0])
+    for sid in r["down"]:  # 找得到推薦、但有規則因為查不到資料被跳過：記進軌跡（推的是其他規則命中的）
+        if sid not in ctx.degraded:
+            ctx.degraded.append(sid)
     if not pick:
         return {"found": False}
     ctx.session.setdefault("shown", []).append(pick["offer_id"])

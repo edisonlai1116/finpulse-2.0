@@ -341,6 +341,7 @@ SKILLS = [
          {"when": "ap.found and ap.held", "action": "轉接專員", "kind": "note", "text": "也可以問我這張卡的回饋、權益或年費。"},
          {"when": "ap.found and not ap.held", "action": "申辦{ap.short}", "text": "**{ap.name}**可以從官網的卡片介紹頁線上申辦：{ap.url}"},
          {"when": "ap.found and not ap.held and ap.reward", "text": "回饋方式：{ap.reward}；國內一般回饋 {ap.domestic}%、國外 {ap.overseas}%。年費：{ap.fee_note}。"},
+         {"when": "ap.found and not ap.held and ap.held_unknown", "kind": "note", "text": "目前查不到您的持卡資料，如果您已經持有這張卡，就不用再申辦。"},
          {"when": "ap.found and not ap.held", "kind": "note", "text": "申辦資格與核卡以銀行審核結果為準，權益與活動以官網公告為準。"},
          {"when": "not ap.found", "text": "請問想申辦哪一張卡？您還沒有的卡有："},
          {"each": "c in ap.others", "when": "not ap.found", "text": "**{c.short}**：{c.reward}，國內 {c.domestic}%、國外 {c.overseas}%。"},
