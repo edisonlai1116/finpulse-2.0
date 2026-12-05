@@ -95,9 +95,13 @@ class DripApiTest(unittest.TestCase):
     def test_drip_adds_one_at_a_time_and_stops(self):
         n0 = self.call("GET", "/api/live")["kpi"]["n"]
         self.assertEqual(self.call("POST", "/api/simulate", {"n": 50, "drip": 1, "every": 0.5})["drip"], 50)
+        t0 = time.time()
         time.sleep(1.4)
         d = self.call("GET", "/api/live?since=0")
-        self.assertTrue(1 <= d["kpi"]["n"] - n0 <= 4, d["kpi"]["n"] - n0)
+        while d["kpi"]["n"] - n0 < 1 and time.time() - t0 < 8:  # 慢的機器（CI 的 Python 3.8）第一則可能還沒寫完：多等一下，但仍要「一則一則來」
+            time.sleep(0.3)
+            d = self.call("GET", "/api/live?since=0")
+        self.assertTrue(1 <= d["kpi"]["n"] - n0 <= max(4, int((time.time() - t0) / 0.5) + 1), d["kpi"]["n"] - n0)
         self.assertGreater(d["drip"], 0)
         self.call("POST", "/api/simulate", {"drip": 1, "stop": 1})
         time.sleep(0.8)
