@@ -10,12 +10,17 @@
   值班人員照稽核序號到平台的稽核紀錄看細節（那裡有權限控管與查看紀錄）。
 - 去處由環境變數決定（預設都沒有）：FP_ALERT_WEBHOOK（https，逗號分隔可多個；送 JSON，含 `text` 欄位，
   Teams／Slack 的 incoming webhook 也吃）、FP_ALERT_WEBHOOK_TOKEN（Bearer）、FP_ALERT_SMTP（主機:埠）＋FP_ALERT_MAIL_TO／FP_ALERT_MAIL_FROM。
-- 都沒設、而且是示範模式：送進「模擬收件匣」（只在這台伺服器記憶體、不送出去），示範時看得到值班人員會收到什麼。
+- 示範模式一律送進「模擬收件匣」（只在這台伺服器記憶體、不送出去；示範模式任何人都能冒充別人，不能讓人拿真的去處發訊息）。
+- 防灌爆：同一種告警＋同一個人 10 分鐘內只推一則、全平台每小時最多推 PER_HOUR 則；其餘照樣寫稽核，推送標「已合併」，
+  下一則推送附「另有 N 則同類告警已合併」。
+- 憑證：Webhook 與郵件（STARTTLS）都驗對方憑證；行內 CA 用 FP_ALERT_CA_FILE。
 """
+import hashlib
 import json
 import os
 import smtplib
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -25,11 +30,14 @@ from collections import deque
 from email.message import EmailMessage
 
 DDL = """CREATE TABLE IF NOT EXISTS alert_out(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, title TEXT, audit_id INTEGER, channel TEXT,
-  status TEXT, tries INTEGER DEFAULT 0, next_at REAL DEFAULT 0, claimed_at REAL DEFAULT 0, last_error TEXT DEFAULT '', sent_at TEXT DEFAULT '', body TEXT);
+  status TEXT, tries INTEGER DEFAULT 0, next_at REAL DEFAULT 0, claimed_at REAL DEFAULT 0, last_error TEXT DEFAULT '', sent_at TEXT DEFAULT '', body TEXT,
+  who_key TEXT DEFAULT '', test INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS alert_out_status ON alert_out(status, next_at);"""
 
-PENDING, SENDING, SENT, GAVE_UP, MOCK = "待送", "送出中", "已送", "送不出去", "模擬收件匣"
-MAX_TRIES = 5
+PENDING, SENDING, SENT, GAVE_UP, MOCK, MERGED = "待送", "送出中", "已送", "送不出去", "模擬收件匣", "已合併"
+MAX_TRIES = 5  # 總共試幾次（第一次＋重試 4 次）
+SAME_WINDOW_S = 600  # 同一種告警＋同一個人：這段時間內只推一則
+PER_HOUR = 30  # 全平台每小時最多推幾則（不含測試）
 EVERY_S = 5
 KEEP_DAYS = 180  # 送出紀錄保留天數（稽核紀錄另有自己的保存期限）
 INBOX = deque(maxlen=20)  # 模擬收件匣（示範模式、沒設任何去處時）
@@ -88,7 +96,7 @@ def message(title, audit_id, summary, at, test=False):
     text = (f"【FinPulse 資安告警{'（測試）' if test else ''}】{title}\n環境：{env}・時間：{at}・稽核序號：{audit_id}\n{summary}\n"
             f"請到 FinPulse 管理平台「稽核紀錄」查第 {audit_id} 筆的細節（推送內容不含客戶與員工資料）。")
     return {"source": "FinPulse", "severity": "info" if test else "critical", "title": title, "env": env, "at": at,
-            "audit_seq": audit_id, "summary": summary, "test": bool(test), "host": socket.gethostname()[:40], "text": text}
+            "audit_seq": audit_id, "summary": summary, "test": bool(test), "text": text}
 
 
 def raise_alert(store, user, title, target="", detail="", summary="", test=False):
@@ -96,33 +104,55 @@ def raise_alert(store, user, title, target="", detail="", summary="", test=False
     test=True 是「送測試告警」：稽核動作改成「資安告警推送測試」，不算進資安告警次數。回傳稽核序號。"""
     action = ("資安告警推送測試：" if test else "告警：") + title
     aid = store.audit(user, action, target, detail)
-    enqueue(store, title, aid, summary or title, test=test)
+    who = user.get("id") or user.get("name", "") if isinstance(user, dict) else str(user)
+    enqueue(store, title, aid, summary or title, test=test, who=who)
     return aid
 
 
-def enqueue(store, title, audit_id, summary, test=False):
+def _ts(sec_ago):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - sec_ago))
+
+
+def enqueue(store, title, audit_id, summary, test=False, who=""):
     if store is not _store["s"]:  # 演練用的資料庫副本（交易驗證演練、權限實測…）：稽核照寫在副本裡，但不推送、不進模擬收件匣
         return 0
+    _ensure(store)
     at = time.strftime("%Y-%m-%d %H:%M:%S")
-    body = json.dumps(message(title, audit_id, summary, at, test), ensure_ascii=False)
-    chans = channels()
+    wk = hashlib.sha256(str(who).encode("utf-8")).hexdigest()[:12]  # 只用來判斷「同一個人」，不是可回推的代號
     from . import accounts
-    rows = []
-    if chans:
-        rows = [(at, title, audit_id, c, PENDING, body) for c, _ in chans]
-    elif accounts.mode(store) == "demo":  # 示範：沒設去處 → 模擬收件匣（不送出去）
-        rows = [(at, title, audit_id, "mock", MOCK, body)]
-        INBOX.appendleft(json.loads(body))
-    if not rows:
+    demo = accounts.mode(store) == "demo"
+    chans = [("mock", "")] if demo else channels()  # 示範模式一律進模擬收件匣（任何人都能冒充別人，不能拿真的去處發訊息）
+    if not chans:
         return 0
+    why = ""
+    if not test:
+        with store.lock:
+            same = store.db.execute(f"SELECT 1 FROM alert_out WHERE title=? AND who_key=? AND test=0 AND status!='{MERGED}' AND at>=? LIMIT 1",
+                                    (title, wk, _ts(SAME_WINDOW_S))).fetchone()
+            hour = store.db.execute(f"SELECT COUNT(DISTINCT audit_id) FROM alert_out WHERE test=0 AND status!='{MERGED}' AND at>=?", (_ts(3600),)).fetchone()[0]
+            merged = store.db.execute(f"SELECT COUNT(DISTINCT audit_id) FROM alert_out WHERE title=? AND status='{MERGED}' AND at>=?", (title, _ts(3600))).fetchone()[0]
+        why = "同一個人 10 分鐘內已推過同一種告警" if same else (f"全平台這一小時已推 {PER_HOUR} 則" if hour >= PER_HOUR else "")
+        if not why and merged:
+            summary += f"（這一小時另有 {merged} 則同類告警已合併、未逐則推送，見稽核紀錄）"
+    body = json.dumps(message(title, audit_id, summary, at, test), ensure_ascii=False)
+    status = MERGED if why else (MOCK if demo else PENDING)
+    rows = [(at, title, audit_id, c, status, body, wk, int(bool(test)), why) for c, _ in chans]
     with store.lock:
-        store.db.executemany("INSERT INTO alert_out(at,title,audit_id,channel,status,body) VALUES(?,?,?,?,?,?)", rows)
+        store.db.executemany("INSERT INTO alert_out(at,title,audit_id,channel,status,body,who_key,test,last_error) VALUES(?,?,?,?,?,?,?,?,?)", rows)
         store.db.commit()
-    _kick.set()
-    return len(rows)
+    if status == MOCK:
+        INBOX.appendleft(json.loads(body))
+    if status == PENDING:
+        _kick.set()
+    return 0 if why else len(rows)
 
 
 # ---------------------------------------------------------------- 送出
+
+def _tls():
+    """驗對方憑證的 TLS 設定；行內 CA 用 FP_ALERT_CA_FILE。"""
+    return ssl.create_default_context(cafile=os.environ.get("FP_ALERT_CA_FILE") or None)
+
 
 def _send_webhook(url, body, aid):
     if not _url_ok(url):
@@ -137,7 +167,7 @@ def _send_webhook(url, body, aid):
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *a, **k):
             return None  # 不跟轉址（權杖不會被帶到別的地方）
-    op = urllib.request.build_opener(_NoRedirect)
+    op = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_tls()))
     with op.open(req, timeout=5) as r:
         if r.status >= 300:
             raise RuntimeError(f"HTTP {r.status}")
@@ -153,7 +183,7 @@ def _send_mail(body):
     msg.set_content(m["text"])
     with smtplib.SMTP(host, int(port or 25), timeout=5) as s:
         if os.environ.get("FP_ALERT_SMTP_TLS", "1") != "0":
-            s.starttls()
+            s.starttls(context=_tls())  # 不只加密，也驗郵件主機的憑證（沒帶 context 時 Python 不驗）
         s.send_message(msg)
 
 
@@ -174,6 +204,10 @@ def _deliver(row):
 
 
 def _err_text(e):
+    if isinstance(e, smtplib.SMTPException):  # 要放在 OSError 前面（它是 OSError 的子類別）：連得上、但郵件主機拒絕或不支援 STARTTLS
+        return "郵件主機拒絕（" + type(e).__name__ + "）"
+    if isinstance(e, ssl.SSLError):
+        return "憑證驗證不過（行內 CA 請設 FP_ALERT_CA_FILE）"
     if isinstance(e, urllib.error.HTTPError):
         return f"對方回 HTTP {e.code}"
     if isinstance(e, (urllib.error.URLError, socket.timeout, ConnectionError, OSError)):
@@ -181,18 +215,21 @@ def _err_text(e):
     return str(e)[:80] or type(e).__name__
 
 
-def send_due(store, now=None):
-    """送一輪：撿到期的待送（和卡在「送出中」超過 2 分鐘的），先搶單再送。回傳 (送出, 失敗) 筆數。"""
+def send_due(store, now=None, audit_id=None):
+    """送一輪：撿到期的待送（和卡在「送出中」超過 2 分鐘的），先搶單再送。回傳 (送出, 失敗) 筆數。
+    audit_id：只送這一則（畫面上的「送測試告警」，不順手送別人排著的）。now 只給單元測試模擬時間用。"""
     _ensure(store)
-    now = now or time.time()
+    clock = (lambda: now) if now else time.time
+    t0 = clock()
+    extra, args = ("AND audit_id=?", (int(audit_id),)) if audit_id else ("", ())
     with store.lock:
-        rows = store.db.execute(f"SELECT * FROM alert_out WHERE (status='{PENDING}' AND next_at<=?) OR (status='{SENDING}' AND claimed_at<?) ORDER BY id LIMIT 20",
-                                (now, now - 120)).fetchall()
+        rows = store.db.execute(f"SELECT * FROM alert_out WHERE ((status='{PENDING}' AND next_at<=?) OR (status='{SENDING}' AND claimed_at<?)) {extra} ORDER BY id LIMIT 20",
+                                (t0, t0 - 120) + args).fetchall()
     ok = bad = 0
     for r in rows:
         with store.lock:  # 搶單：多台共用資料庫時只有一台送
             cur = store.db.execute(f"UPDATE alert_out SET status='{SENDING}', claimed_at=? WHERE id=? AND status=? AND claimed_at=?",
-                                   (now, r["id"], r["status"], r["claimed_at"]))
+                                   (clock(), r["id"], r["status"], r["claimed_at"]))  # 搶到的當下才記時間（前面幾筆可能各等了 5 秒）
             store.db.commit()
         if cur.rowcount != 1:
             continue
@@ -203,7 +240,7 @@ def send_due(store, now=None):
             st = GAVE_UP if tries >= MAX_TRIES else PENDING
             with store.lock:
                 store.db.execute("UPDATE alert_out SET status=?, tries=?, next_at=?, last_error=? WHERE id=?",
-                                 (st, tries, now + 10 * 2 ** (tries - 1), _err_text(e), r["id"]))
+                                 (st, tries, clock() + 10 * 2 ** (tries - 1), _err_text(e), r["id"]))
                 store.db.commit()
             bad += 1
             continue
@@ -219,7 +256,7 @@ def _prune(store):
     _ensure(store)
     cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - KEEP_DAYS * 86400))
     with store.lock:
-        store.db.execute(f"DELETE FROM alert_out WHERE at < ? AND status IN ('{SENT}','{MOCK}','{GAVE_UP}')", (cut,))
+        store.db.execute(f"DELETE FROM alert_out WHERE at < ? AND status IN ('{SENT}','{MOCK}','{GAVE_UP}','{MERGED}')", (cut,))
         store.db.commit()
 
 
@@ -254,7 +291,7 @@ def status(store, limit=15):
     names = dict(channels())
     from . import accounts
     return {"demo": accounts.mode(store) == "demo", "channels": [{"id": c, "what": w} for c, w in channels()], "configured": configured(),
-            "counts": {k: cnt.get(k, 0) for k in (PENDING, SENDING, SENT, GAVE_UP, MOCK)},
+            "counts": {k: cnt.get(k, 0) for k in (PENDING, SENDING, SENT, GAVE_UP, MOCK, MERGED)}, "same_window_min": SAME_WINDOW_S // 60, "per_hour": PER_HOUR,
             "recent": [dict(dict(r), channel_name=names.get(r["channel"], "模擬收件匣（不送出去）" if r["channel"] == "mock" else r["channel"])) for r in rows],
             "inbox": list(INBOX)[:5], "max_tries": MAX_TRIES}
 

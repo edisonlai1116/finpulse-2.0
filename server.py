@@ -1409,9 +1409,11 @@ def conversations(req):
     conds = (["review_status!=''"] if req.query.get("review") else []) + (["simulated=0"] if req.query.get("real") else [])
     where = ("WHERE " + " AND ".join(conds)) if conds else ""
     n = max(1, min(int(req.query.get("limit", 100)), LIST_MAX))
+    if n > LIST_AUDIT:  # 一次列很多（畫面用不到）：和查看客戶資料同一個每人每分鐘上限，腳本不能一直換條件撈
+        limit(req, "customer_view")
     rows = STORE.q(f"SELECT id,session_id,at,channel,customer_id,text,agents,skills,ok,risk,handoff,latency_ms,tokens,review_reason,review_status,review_by,review_note,simulated FROM conversations {where} ORDER BY id DESC LIMIT ?",
                    (n,))
-    if n > LIST_AUDIT and _once(("convlist", req.user.get("id"), n, where)):  # 一次列出比畫面需要的還多：留稽核並發告警（同一人同樣條件十分鐘一筆）
+    if n > LIST_AUDIT and _once(("convlist", req.user.get("id"))):  # 一次列出比畫面需要的還多：留稽核並發告警（同一人十分鐘一筆，換 limit 或條件也一樣；審查：換參數可灌爆值班）
         STORE.audit(req.user, "大量查看對話紀錄", f"{len(rows)} 則", ("只看實際對話" if req.query.get("real") else "全部對話") + f"，一次最多 {n} 則")
         if len({r["customer_id"] for r in rows}) > 1:
             nc = len({r["customer_id"] for r in rows})
@@ -1742,7 +1744,17 @@ def arch(req):
             "tables": {t: count(t) for t in ("versions", "changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "kb_gaps", "kb_vectors", "suggestions", "learn_runs", "evalruns")},
             "readiness": readiness.report(STORE, cfg, START_ARGS), "handoff": [{"file": f, "what": w} for f, w in handoff.INDEX],
             "manual": [{"group": g, "what": w, "owner": o} for g, w, o in handoff.MANUAL], "can_handoff": req.user.get("role") in HANDOFF_ROLES,
-            "observe": observe.view(STORE, cfg, ready=_ready()[0])}
+            "observe": _obs_view(req, cfg)}
+
+
+PUSH_VIEW_ROLES = ("admin", "risk", "auditor")  # 資安告警的送出紀錄（告警種類、稽核序號）：和稽核紀錄差不多敏感，只給這三個角色
+
+
+def _obs_view(req, cfg):
+    v = observe.view(STORE, cfg, ready=_ready()[0])
+    if req.user.get("role") not in PUSH_VIEW_ROLES:
+        v["push"] = None
+    return v
 
 
 HANDOFF_ROLES = ("admin", "data", "risk", "auditor")
@@ -2031,7 +2043,7 @@ def secalert_test(req):
         raise Http(429, "10 秒內只能送一則測試告警")
     aid = secalert.raise_alert(STORE, req.user, "推送測試", "測試", "確認推送接得通", test=True,
                                summary="這是一則測試告警，用來確認 FinPulse 的資安告警送得到值班人員；不需要處理。")
-    secalert.send_due(STORE)  # 立刻送一輪，畫面馬上看得到結果
+    secalert.send_due(STORE, audit_id=aid)  # 只送這一則（不順手送別人排著的），每個去處最多等 5 秒
     return {"audit_id": aid, "push": secalert.status(STORE)}
 
 

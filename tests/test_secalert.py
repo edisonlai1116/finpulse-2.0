@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("FP_POP_N", "30000")
 import server  # noqa: E402
-from fp import observe, ratelimit, secalert, stepup  # noqa: E402
+from fp import accounts, observe, ratelimit, secalert, stepup  # noqa: E402
 from fp.store import Store  # noqa: E402
 from fp import seed  # noqa: E402
 
@@ -70,6 +70,7 @@ class SecAlertTest(unittest.TestCase):
         self.assertEqual(secalert.send_due(self.s), (0, 0))  # 模擬收件匣不送出去
 
     def test_webhook_delivery_without_pii(self):
+        accounts.set_mode(self.s, "accounts")  # 示範模式一律只進模擬收件匣
         os.environ["FP_ALERT_WEBHOOK"] = self.hook
         os.environ["FP_ALERT_WEBHOOK_TOKEN"] = "tok-123"
         aid = secalert.raise_alert(self.s, {"name": "王小明", "role_name": "業務 PM"}, "短時間查看多位客戶", "C001、C002", "客戶 C001 王先生",
@@ -88,6 +89,7 @@ class SecAlertTest(unittest.TestCase):
         self.assertEqual(secalert.send_due(self.s), (0, 0))  # 已送的不會再送
 
     def test_retry_then_give_up_and_metrics_alert(self):
+        accounts.set_mode(self.s, "accounts")  # 示範模式一律只進模擬收件匣
         os.environ["FP_ALERT_WEBHOOK"] = "http://127.0.0.1:9/nowhere"  # 連不上
         secalert.raise_alert(self.s, "system", "稽核紀錄驗證失敗", "第 3 筆", "x", summary="稽核紀錄第 3 筆驗證失敗")
         t = time.time()
@@ -105,10 +107,60 @@ class SecAlertTest(unittest.TestCase):
         self.assertIn("finpulse_security_alert_push_failed_total 1", observe.render(self.s))
 
     def test_https_only(self):
+        accounts.set_mode(self.s, "accounts")  # 示範模式一律只進模擬收件匣
         os.environ["FP_ALERT_WEBHOOK"] = "http://soc.example.com/hook"
         self.assertIn("不是 https", secalert.channels()[0][1])
         secalert.raise_alert(self.s, "system", "x", summary="x")
         self.assertEqual(secalert.send_due(self.s), (0, 1))
+
+    def test_demo_mode_never_uses_real_channel(self):
+        os.environ["FP_ALERT_WEBHOOK"] = self.hook
+        secalert.raise_alert(self.s, "system", "x", summary="x")
+        self.assertEqual([r["status"] for r in self.rows()], [secalert.MOCK])
+        secalert.send_due(self.s)
+        self.assertEqual(GOT, [])
+
+    def test_flood_is_merged(self):
+        """同一種告警同一個人 10 分鐘只推一則、全平台每小時有上限；其餘照寫稽核、推送標已合併，下一則附合併數。"""
+        accounts.set_mode(self.s, "accounts")
+        os.environ["FP_ALERT_WEBHOOK"] = self.hook
+        u = {"id": "u_pm", "name": "陳專員", "role_name": "業務 PM"}
+        for i in range(20):
+            secalert.raise_alert(self.s, u, "一次列出大量對話紀錄", f"{500 + i} 則", summary="有一位業務 PM 一次列出大量對話")
+        secalert.send_due(self.s)
+        self.assertEqual(len(GOT), 1)
+        self.assertEqual(self.s.q("SELECT COUNT(*) n FROM audit WHERE action='告警：一次列出大量對話紀錄'")[0]["n"], 20)  # 稽核每一筆都在
+        self.assertEqual(self.s.q("SELECT COUNT(*) n FROM alert_out WHERE status=?", (secalert.MERGED,))[0]["n"], 19)
+        for i in range(secalert.PER_HOUR + 5):  # 很多不同的人：每小時上限
+            secalert.raise_alert(self.s, {"id": f"u{i}"}, "短時間查看多位客戶", summary="x")
+        while secalert.send_due(self.s) != (0, 0):  # 一輪最多 20 筆
+            pass
+        self.assertEqual(len(GOT), secalert.PER_HOUR)
+        old = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 7200))
+        with self.s.lock:
+            self.s.db.execute("UPDATE alert_out SET at=? WHERE status!=?", (old, secalert.MERGED))  # 一小時前的推送：上限重新算
+            self.s.db.commit()
+        secalert.raise_alert(self.s, {"id": "u_x"}, "短時間查看多位客戶", summary="又一則")
+        secalert.send_due(self.s)
+        self.assertIn("另有", GOT[-1]["body"]["text"])
+
+    def test_test_send_only_sends_itself(self):
+        accounts.set_mode(self.s, "accounts")
+        os.environ["FP_ALERT_WEBHOOK"] = "http://127.0.0.1:9/nowhere"
+        secalert.raise_alert(self.s, "system", "積壓中的告警", summary="x")
+        os.environ["FP_ALERT_WEBHOOK"] = self.hook
+        aid = secalert.raise_alert(self.s, {"id": "u_admin"}, "推送測試", test=True, summary="測試")
+        self.assertEqual(secalert.send_due(self.s, audit_id=aid), (1, 0))
+        self.assertEqual([g["body"]["audit_seq"] for g in GOT], [aid])
+
+    def test_failures_spread_over_consents_alert(self):
+        u = {"name": "客戶"}
+        for i in range(stepup.FAIL_ALERT_AT - 1):
+            self.s.audit(u, stepup.FAIL_ACTION, "C001：unfreeze_card", "x")
+            self.assertFalse(stepup.fail_alert(self.s, u, "C001"))
+        self.s.audit(u, stepup.FAIL_ACTION, "C001：unfreeze_card", "x")
+        self.assertTrue(stepup.fail_alert(self.s, u, "C001"))
+        self.assertFalse(stepup.fail_alert(self.s, u, "C001"))
 
     def test_copy_store_does_not_push(self):
         other = Store(":memory:")
@@ -170,7 +222,8 @@ class SecAlertApiTest(unittest.TestCase):
         self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action LIKE '資安告警推送測試：%'"))
         code, a = self.http("GET", "/api/arch", user="u_risk")
         self.assertEqual(code, 200)
-        self.assertIn("push", a["observe"])
+        self.assertTrue(a["observe"]["push"])
+        self.assertIsNone(self.http("GET", "/api/arch", user="u_pm")[1]["observe"]["push"])  # 送出紀錄只給資安相關角色
 
 
 if __name__ == "__main__":

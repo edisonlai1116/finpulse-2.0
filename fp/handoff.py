@@ -69,7 +69,8 @@ ENV = [
     ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "只推軌跡時的完整位址（優先於上一項）", "選用", False),
     ("OTEL_EXPORTER_OTLP_HEADERS", "推送時帶的標頭（例如認證）", "選用", True),
     ("FP_METRICS_TOKEN", "行內監控平台（Prometheus）抓 /metrics 用的金鑰（至少 24 字）；沒設 /metrics 就不開", "建議", True),
-    ("FP_ALERT_WEBHOOK", "資安告警直接推送的 Webhook（https，逗號分隔可多個；送 JSON，含 text 欄位，Teams／Slack incoming webhook 可直接收）", "建議", False),
+    ("FP_ALERT_WEBHOOK", "資安告警直接推送的 Webhook（https，逗號分隔可多個；送 JSON，含 text 欄位，Teams／Slack incoming webhook 可直接收）；網址本身就是憑證（拿到就能發），請放金鑰管理系統", "建議", True),
+    ("FP_ALERT_CA_FILE", "推送資安告警時驗對方憑證用的行內 CA 檔路徑（Webhook 與郵件 STARTTLS 都會驗）", "選用", False),
     ("FP_ALERT_WEBHOOK_TOKEN", "推送資安告警時帶的 Bearer 權杖（Webhook 要驗身分時）", "選用", True),
     ("FP_ALERT_SMTP", "資安告警用郵件送時的 SMTP 主機:埠（行內郵件轉送主機）", "選用", False),
     ("FP_ALERT_SMTP_TLS", "設 0：連 SMTP 不用 STARTTLS（預設要用）", "選用", False),
@@ -319,6 +320,7 @@ stringData:            # 正式請改用行內金鑰管理系統（External Secr
   FP_CORE_TOKEN: "<請填入>"
   FP_LLM_API_KEY: "<請填入>"
   FP_METRICS_TOKEN: "<請填入>"   # Prometheus 抓 /metrics 用（prometheus-scrape.yml 讀同一把）
+  FP_ALERT_WEBHOOK: "<建議>"        # 資安告警推送網址（Teams／Slack 的 webhook 網址本身就是憑證）
   FP_ALERT_WEBHOOK_TOKEN: "<選填>"  # 資安告警推送到 SOC Webhook 時帶的權杖
 ---
 apiVersion: v1

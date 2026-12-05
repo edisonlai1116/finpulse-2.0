@@ -48,6 +48,24 @@ VOID_ACTION = "交易驗證連續失敗，同意作廢"
 VOID_ALERT = "同一位客戶一天內多次交易驗證作廢"
 
 
+FAIL_ACTION = "交易驗證失敗"
+FAIL_ALERT_AT = 6  # 同一位客戶 24 小時內「帶了但不對」累計幾次就告警（每次同意只錯兩次、再重要一次同意，就不會作廢——這條補上）
+FAIL_ALERT = "同一位客戶一天內交易驗證多次不對"
+
+
+def fail_alert(store, user, cid):
+    """記完一次交易驗證失敗之後呼叫：同一位客戶 24 小時內累計達 FAIL_ALERT_AT 次就發資安告警（同一位客戶 24 小時只發一次）。"""
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 86400))
+    like = cid.replace("%", "").replace("_", "") + "：%"
+    n = store.q("SELECT COUNT(*) n FROM audit WHERE action=? AND target LIKE ? AND at>=?", (FAIL_ACTION, like, since))[0]["n"]
+    if n < FAIL_ALERT_AT or store.q("SELECT 1 FROM audit WHERE action=? AND target=? AND at>=? LIMIT 1", ("告警：" + FAIL_ALERT, cid, since)):
+        return False
+    from . import secalert
+    secalert.raise_alert(store, user, FAIL_ALERT, cid, f"24 小時內 {n} 次交易驗證不對（分散在不同次同意，沒有觸發作廢）",
+                         summary=f"同一位客戶 24 小時內累計 {n} 次代辦的交易驗證不對（分散在不同次同意），可能有人在試；客戶代號見稽核紀錄。建議聯繫客戶確認並檢查裝置綁定。")
+    return True
+
+
 def void_alert(store, user, cid):
     """記完一次作廢之後呼叫：同一位客戶 24 小時內作廢達 VOID_ALERT_AT 次就發資安告警（24 小時內同一位客戶只發一次）。回傳是否發出。"""
     since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 86400))
