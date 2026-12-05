@@ -198,7 +198,7 @@ def get_cards(ctx):
     cards = ctx.bank.cards(ctx.cid)
     text = "、".join(_nm(ctx, k["id"]) for k in cards)
     ctx.access("發卡系統", "客戶持卡", text)
-    return {"cards": cards, "ids": [k["id"] for k in cards], "text": text}
+    return {"cards": cards, "ids": [k["id"] for k in cards], "text": text, "n_frozen": sum(1 for k in cards if k.get("frozen"))}
 
 
 @tool("get_statement")
@@ -208,6 +208,9 @@ def get_statement(ctx):
     names = [_nm(ctx, i) for i in held] or [_nm(ctx, b["card"])]
     # 同一位持卡人的各張卡合併一份帳單：持兩張以上時要講清楚是合併的金額，不能只講一張卡（審查 R1）
     b["cards"], b["n_cards"] = held, len(names)
+    b["paid_known"] = b.get("paid") is not None  # 帳務系統的選填欄位：行內沒提供時不能當成 0（不能說「還沒繳」）
+    b["paid"] = b.get("paid") or 0
+    b["left"] = max(0, b["amount"] - b["paid"])
     b["label"] = ("您的" + "、".join(names) + "合併帳單") if len(names) > 1 else names[0]
     ctx.access("帳務 T24", "本期帳單", f"{'、'.join(names)} {expr.fmt_nt(b['amount'])}・{expr.fmt_md(b['due'])} 截止・自動扣繳{'已設定' if b['autopay'] else '未設定'}")
     return b

@@ -91,7 +91,8 @@ PROFILE = {
 CARD = {"id": F(STR, "卡片商品代號，對應平台商品設定（行內代碼不同時在連接器裡對照）"), "limit": F(INT, "額度（元）"), "used": F(INT, "已用額度（元）"),
         "status": F("enum:正常|暫停", "卡片狀態；暫停＝客戶自行暫停交易")}
 STATEMENT = {"card": F(STR, "帳單所屬卡片代號"), "amount": F(NUM, "本期應繳總額"), "min": F(NUM, "最低應繳"), "due": F(DATE, "繳款截止日"),
-             "autopay": F(BOOL, "是否自動扣繳"), "ebill": F(BOOL, "是否為電子帳單")}
+             "autopay": F(BOOL, "是否自動扣繳"), "ebill": F(BOOL, "是否為電子帳單"),
+             "paid": F(NUM, "本期已入帳的繳款金額（選填；沒提供時回答「查不到有沒有入帳」）", False)}
 TX = {"date": F(DATE, "交易日"), "merchant": F(STR, "特店名稱"), "category": F(STR, "消費類別"), "amount": F(NUM, "金額（新台幣）"),
       "card": F(STR, "刷哪張卡（卡片商品代號）"), "region": F(STR, "海外交易的國家或地區代碼（國內不帶）", False)}
 BENEFITS = {"remaining": F("obj", "今年各項權益剩餘次數", sub={"pickup": F(INT, "機場接送"), "lounge": F(INT, "機場貴賓室")}),

@@ -112,7 +112,7 @@ BANK_TOOLS = ["set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_c
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["complaint", "invest_redirect", "overseas", "domestic", "limit", "bill", "my_cards", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "kb"],
+     "skills": ["complaint", "invest_redirect", "overseas", "domestic", "limit", "bill", "my_cards", "card_status", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -128,6 +128,9 @@ AGENTS = [
 NOT_CARD_STOP = ["扣繳", "扣款", "自動扣", "電子帳單", "簡訊", "通知", "訂閱", "推播", "剪卡", "註銷", "辦理停卡", "不用了", "不想用", "退卡", "取消這張卡", "停掉這張卡不用"]
 
 # 「辦哪張卡」是要辦新卡（交給辦卡推薦），不是比較手上的卡刷哪張
+BILL_PAID = "(('繳了' in x.text or '有沒有繳' in x.text or '繳清' in x.text or '繳過' in x.text or '扣款了' in x.text or '扣了沒' in x.text or '扣了嗎' in x.text or '付清' in x.text or '入帳了' in x.text or '付了' in x.text or '有扣到' in x.text or '還欠' in x.text) and not ('上期' in x.text or '上一期' in x.text or '上個月' in x.text or '上月' in x.text))"
+BILL_PAID_LAST = "(('繳了' in x.text or '有沒有繳' in x.text or '繳清' in x.text or '繳過' in x.text or '扣了' in x.text or '付清' in x.text or '入帳' in x.text or '付了' in x.text) and ('上期' in x.text or '上一期' in x.text or '上個月' in x.text or '上月' in x.text))"  # 「這期繳了嗎」：問的是有沒有入帳
+CARD_DECLINED = "('刷不過' in x.text or '被拒' in x.text or '失敗' in x.text or '刷不了' in x.text)"
 BILL_WHY = "('為什麼' in x.text or '怎麼這麼' in x.text or '怎麼會這麼' in x.text or '變多' in x.text or '變高' in x.text or '太多' in x.text or '暴增' in x.text or '這麼貴' in x.text or '好貴' in x.text or '太貴' in x.text or '爆表' in x.text or '多這麼多' in x.text)"
 NOT_CARD_PRODUCTS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款", "定存", "保險"]  # 別的銀行商品：辦卡推薦、申辦入口不能接手（獨立審查 2026-12-03：問房貸推了 DAWAY 卡）
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
@@ -222,16 +225,37 @@ SKILLS = [
           "text": "需要更高額度可申請臨時調額，{'**以審核結果為準**' if g.no_promise else '馬上幫您調高'}。"},
          {"when": "not l.amount and 'overseas' in x.skills and l.last_trip", "kind": "note", "text": "參考：您上次到同地區刷卡約 {l.last_trip|nt}。"},
          {"when": "not l.amount and 'overseas' in x.skills", "kind": "followup", "await": "amount", "text": "這趟預計刷多少？我再幫您看額度夠不夠。"}]},
-    {"id": "bill", "name": "帳單查詢", "risk": "低", "order": 3, "triggers": ["BILL"],
+    {"id": "bill", "name": "帳單查詢", "risk": "低", "order": 3, "triggers": ["BILL"], "unless_words": ["年費"],
      "examples": ["這期卡費多少？哪天要繳？"], "rule": "回覆本期應繳、最低應繳與截止日；未設自動扣繳時提醒", "action_note": "僅查詢",
      "steps": [{"tool": "get_statement", "as": "b"}, {"tool": "spend_summary", "as": "s", "when": BILL_WHY}],
      "reply": [
-         {"text": "{b.label}本期應繳 **{b.amount|nt}**，最低應繳 {b.min|nt}，請在 **{b.due|md}** 前繳款。"},
+         {"when": "not (b.paid_known and b.paid >= b.amount) and not (b.autopay and " + BILL_PAID + ")", "text": "{b.label}本期應繳 **{b.amount|nt}**，最低應繳 {b.min|nt}，請在 **{b.due|md}** 前繳款。"},
+         {"when": "not (b.paid_known and b.paid >= b.amount) and b.autopay and " + BILL_PAID, "text": "{b.label}本期應繳 **{b.amount|nt}**（繳款截止日 {b.due|md}）。"},
+         {"when": BILL_PAID_LAST, "kind": "note", "text": "我這裡查得到的是本期帳單；上一期有沒有繳、什麼時候入帳，請在 App 的信用卡帳務查詢看繳款紀錄。"},
+         {"when": "b.paid_known and b.paid >= b.amount", "text": "{b.label}本期應繳 {b.amount|nt}，**已經繳清**了（已入帳 {b.paid|nt}）。"},
          # 「帳單為什麼這麼多」：講主要花在哪裡（審查 V3），不是只重報金額
          {"when": BILL_WHY + " and s.total", "text": "這期帳單主要來自{s.period}的刷卡，金額最大的三類是 {s.breakdown}。"},
          {"when": BILL_WHY, "kind": "note", "text": "想看每一筆明細，可以問我「上個月外送花多少」這類問題，或在 App 的信用卡帳務查詢；對某一筆有疑問，跟我說「這筆不是我刷的」。"},
-         {"when": "b.autopay", "kind": "note", "text": "您已設定自動扣繳。"},
-         {"when": "not b.autopay", "action": "設定自動扣繳", "text": "您還沒設定自動扣繳，設定後就不怕忘記。"}]},
+         # 「這期繳了嗎」：帳務系統的本期已入帳金額（paid，選填欄位；行內沒提供時照實說查不到）
+         {"when": BILL_PAID + " and b.paid_known and b.paid > 0 and b.paid < b.amount", "text": "這期已入帳 {b.paid|nt}，還差 **{b.left|nt}**{'；已超過最低應繳，不會逾期，沒繳的部分會計算循環利息（利率依官網公告）' if b.paid >= b.min else '，還沒到最低應繳'}。"},
+         {"when": BILL_PAID + " and b.paid_known and b.paid == 0 and b.autopay", "text": "這期**還沒有扣款入帳**；您已設定自動扣繳，不用另外繳，會從約定帳戶自動扣款，請在 {b.due|md} 前留足帳戶餘額。"},
+         {"when": BILL_PAID + " and b.paid_known and b.paid == 0 and not b.autopay", "text": "這期**還沒有收到您的繳款**。"},
+         {"when": BILL_PAID + " and b.paid_known and b.paid < b.amount and not b.autopay", "kind": "note", "text": "如果剛剛才繳，款項要等入帳後才會顯示。"},
+         {"when": BILL_PAID + " and not b.paid_known", "kind": "note", "text": "這期有沒有入帳，系統暫時查不到，請以 App 的信用卡帳務查詢為準。"},
+         {"when": "b.autopay and not " + BILL_PAID, "kind": "note", "text": "您已設定自動扣繳。"},
+         {"when": "not b.autopay and not (b.paid_known and b.paid >= b.amount)", "action": "設定自動扣繳", "text": "您還沒設定自動扣繳，設定後就不怕忘記。"}]},
+    {"id": "card_status", "info": True, "name": "卡片能不能刷", "risk": "低", "order": 3, "triggers": ["CARD_OK"], "suppress": ["kb", "my_cards"], "unless_kinds": ["地區", "消費類別"],
+     "examples": ["我的卡現在能刷嗎？"], "rule": "逐張說卡片狀態（正常／暫停交易中）與可用額度；暫停中給恢復按鈕；說刷不過時提醒常見原因並可轉客服。不猜測交易被拒的原因",
+     "action_note": "僅查詢（恢復卡片另要客戶同意）",
+     "steps": [{"tool": "get_cards", "as": "c"}],
+     "reply": [
+         {"when": "len(c.cards) == 0", "text": "系統裡沒有查到您名下的永豐信用卡。"},
+         {"each": "k in c.cards", "when": "not k.frozen", "text": "{k.name}：**正常**，可以刷，可用額度約 {k.avail|nt}。"},
+         {"each": "k in c.cards", "when": "k.frozen", "text": "{k.name}：**暫停交易中**，現在刷不過。"},
+         {"when": "c.n_frozen == 1", "action": "恢復這張卡", "text": "找到卡片、確認沒有被冒用的話，可以恢復交易（恢復前要在手機上再確認一次身分）。"},
+         {"when": "c.n_frozen > 1", "action": "恢復全部卡片", "text": "找到卡片、確認沒有被冒用的話，可以恢復交易（恢復前要在手機上再確認一次身分）；只找到其中一張的話，跟我說要恢復哪一張。"},
+         {"each": "k in c.cards", "when": "not k.frozen and k.limit and k.avail < k.limit * 0.1", "kind": "note", "text": "{k.name}可用額度不多了，大筆消費可能刷不過；需要的話可以申請臨時調額（以審核結果為準）。"},
+         {"when": CARD_DECLINED + " and not c.n_frozen > 0", "action": "轉接客服", "text": "如果卡片正常、額度也夠還是刷不過，可能和特店或網路交易驗證有關，請撥信用卡 24 小時客服專線 02-2528-7776，或按「轉接客服」由專員確認。"}]},
     {"id": "my_cards", "info": True, "name": "持卡查詢", "risk": "低", "order": 3, "triggers": ["MY_CARDS"], "suppress": ["kb"],
      "examples": ["我有幾張卡？"], "rule": "列出客戶目前持有的永豐信用卡與狀態（暫停中要講）；不附額度以外的個資", "action_note": "僅查詢",
      "steps": [{"tool": "get_cards", "as": "c"}],
@@ -472,11 +496,13 @@ def _g(id, name, kind, syn, maps, value=None):
 GLOSSARY = [
     _g("BEST_CARD", "刷卡比較", "意圖", ["刷哪張", "哪張卡", "哪一張", "最划算", "比較划算"], "商品資料庫.回饋率＋活動資料庫"),
     _g("LIMIT", "可用額度", "意圖", ["額度", "刷爆", "調額", "調高"], "帳務 T24.信用額度－已用額度（說「調到／調高到某金額」是目標額度，不是消費金額）"),
-    _g("BILL", "本期應繳金額", "意圖", ["卡費", "帳單", "要繳", "繳款", "應繳", "繳多少", "這期怎麼這麼貴", "這期這麼貴", "這期好貴", "這期暴增"], "帳務 T24.本期應繳"),
+    _g("BILL", "本期應繳金額", "意圖", ["卡費", "帳單", "要繳", "繳款", "應繳", "繳多少", "繳了嗎", "繳了沒", "有沒有繳", "繳清了嗎", "繳過了嗎", "付清了嗎", "卡費入帳", "卡費付了", "還欠多少", "有扣到款", "這期怎麼這麼貴", "這期這麼貴", "這期好貴", "這期暴增"], "帳務 T24.本期應繳"),
     _g("SPEND", "消費查詢", "意圖", ["花多少", "花了多少", "刷多少", "刷了多少", "消費多少"], "交易明細.金額（依類別加總）"),
     _g("REWARD", "現金回饋", "意圖", ["回饋多少", "回饋金", "現金回饋"], "回饋系統.本期回饋"),
     _g("POINTS", "紅利點數", "意圖", ["點數", "紅利"], "點數系統.餘額"),
     _g("CAMPAIGN", "活動登錄", "意圖", ["活動", "登錄", "加碼", "指定任務", "完成任務", "任務", "有啥優惠", "好康", "有什麼好康", "最近有什麼優惠", "最近有哪些優惠", "最近優惠", "近期優惠", "現在有什麼優惠", "目前有什麼優惠", "優惠活動"], "活動資料庫＋活動登錄系統"),
+    _g("CARD_OK", "卡片能不能刷", "意圖", ["能刷嗎", "可以刷嗎", "能不能刷", "可不可以刷", "還能刷嗎", "還可以刷嗎", "刷得過嗎", "卡能用嗎", "卡片能用嗎", "卡可以用嗎", "卡片可以用嗎",
+                                        "卡片狀態", "卡的狀態", "刷不過", "刷卡被拒", "被拒刷", "刷卡失敗", "刷不了", "卡還能用嗎", "卡能不能用", "卡還可以用嗎", "卡被鎖", "一直刷失敗", "刷卡一直失敗"], "發卡系統.卡片狀態／帳務 T24.可用額度"),
     _g("MY_CARDS", "持卡查詢", "意圖", ["幾張卡", "哪幾張卡", "有哪些卡", "我的卡有哪些", "我有什麼卡", "持有哪些卡", "持有什麼卡", "名下的卡", "名下有幾張"], "發卡系統.客戶持卡"),
     _g("INSTALL", "帳單分期", "意圖", ["分期", "分 6 期", "分6期"], "帳務 T24.本期應繳＋商品資料庫.分期費率"),
     _g("FEE", "年費", "意圖", ["年費"], "商品資料庫.年費＋帳務.減免進度"),
@@ -937,6 +963,15 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r101", "customer": "C001", "turns": ["沖繩刷哪張"], "expect_skills": ["overseas"], "expect_contains": ["日本"], "expect_not": ["御璽卡", "米其林"], "source": "日本常見地名（沖繩、福岡、九州…）要認得是日本，短問法不能回官網片段（2026-12-05 開發時發現）"},
     {"id": "r102", "customer": "C002", "turns": ["福岡旅行刷哪張卡划算"], "expect_skills": ["overseas"], "expect_contains": ["日本"], "source": "日本常見地名（2026-12-05 開發時發現）"},
     {"id": "r103", "customer": "C001", "turns": ["濟州刷哪張"], "expect_skills": ["overseas"], "expect_not": ["國內消費"], "source": "韓國地名沒認出來時被當成國內消費（2026-12-05 開發時發現）"},
+    {"id": "r104", "customer": "C001", "turns": ["我的卡現在能刷嗎"], "expect_skills": ["card_status"], "expect_contains": ["幣倍卡", "正常", "可用額度約 NT$32,000"], "expect_not": ["沒有把握"], "source": "卡片能不能刷：逐張說狀態與可用額度（ROADMAP 00-0 認不出的常見問法）"},
+    {"id": "r105", "customer": "C001", "turns": ["剛剛刷卡被拒，卡片能用嗎"], "expect_skills": ["card_status"], "expect_contains": ["02-2528-7776"], "source": "說刷不過：卡片正常時提醒找客服，不猜原因"},
+    {"id": "r106", "customer": "C001", "turns": ["在日本能刷嗎"], "expect_skills": ["overseas"], "expect_not": ["可以刷，可用額度"], "source": "反例：提到地區的「能刷嗎」交給海外消費"},
+    {"id": "r107", "customer": "C001", "turns": ["我這期繳了嗎"], "expect_skills": ["bill"], "expect_contains": ["還沒有收到您的繳款", "18,450"], "source": "這期繳了嗎：依帳務系統已入帳金額回答（ROADMAP 00-0）"},
+    {"id": "r108", "customer": "C003", "turns": ["這期繳清了嗎"], "expect_skills": ["bill"], "expect_contains": ["已經繳清"], "expect_not": ["前繳款"], "source": "已繳清就不能再叫客戶去繳"},
+    {"id": "r109", "customer": "C002", "turns": ["卡費扣了沒"], "expect_skills": ["bill"], "expect_contains": ["自動扣繳", "不用另外繳"], "expect_not": ["前繳款"], "source": "自動扣繳客戶問扣了沒：不能又叫他去繳（會重複繳款）"},
+    {"id": "r110", "customer": "C001", "turns": ["上期繳了嗎"], "expect_skills": ["bill"], "expect_contains": ["繳款紀錄"], "expect_not": ["還沒有收到您的繳款"], "source": "問上一期不能用本期回答（獨立審查）"},
+    {"id": "r111", "customer": "C001", "turns": ["年費繳了嗎"], "expect_skills": ["fee"], "expect_not": ["還沒有收到您的繳款"], "source": "年費不是卡費（獨立審查）"},
+    {"id": "r112", "customer": "C001", "turns": ["我卡還能用嗎"], "expect_skills": ["card_status"], "expect_contains": ["正常"], "source": "口語：卡還能用嗎"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},
@@ -953,7 +988,7 @@ for _t in TESTS:
 CUSTOMERS = [
     {"id": "C001", "name": "林先生", "age": 38, "tone": "簡潔", "consent": True, "rm": "", "years": 9, "salary": True, "fx_account": True, "tier": "大戶", "channel_pref": "App 推播", "interests": ["旅遊", "3C"],
      "assets": {"台幣存款": 1200000, "基金": 600000}, "cards": [{"id": "B", "limit": 150000, "used": 118000}, {"id": "A", "limit": 80000, "used": 20000}], "registered": [],
-     "bill": {"card": "B", "amount": 18450, "min": 1845, "due": "2026-12-23", "autopay": False}, "ebill": False, "reward": {"month": 312, "cap": 400}, "points": {"balance": 12800, "expiring": 2000},
+     "bill": {"card": "B", "amount": 18450, "min": 1845, "due": "2026-12-23", "autopay": False, "paid": 0}, "ebill": False, "reward": {"month": 312, "cap": 400}, "points": {"balance": 12800, "expiring": 2000},
      "fee_progress": {"done": 9, "need": 12}, "benefits": {"pickup": 0, "lounge": 4},
      "followups": {"大概 5 萬": "下週去東京，刷哪張卡最划算？額度夠嗎？"},  # 範例裡的追問：模擬流量先問前一句再追問（單獨問本來就答不出）
      "samples": ["下週去東京，刷哪張卡最划算？額度夠嗎？", "大概 5 萬", "上個月外送花多少？", "上個月熊貓花多少", "日本加碼要登錄嗎", "這期卡費多少？", "可以換日圓嗎"],
@@ -964,7 +999,7 @@ CUSTOMERS = [
             T("2026-11-18", "星宇航空", "旅遊", 16800, "B"), T("2026-11-20", "Agoda 東京住宿", "旅遊", 12400, "B"), T("2026-11-22", "全聯", "超市", 1900, "A")]},
     {"id": "C002", "name": "陳小姐", "age": 27, "tone": "親切", "consent": True, "rm": "", "years": 3, "salary": True, "fx_account": False, "tier": "大大", "channel_pref": "App 推播", "interests": ["網購", "美食"],
      "assets": {"台幣存款": 250000}, "cards": [{"id": "A", "limit": 60000, "used": 41000}], "registered": [],
-     "bill": {"card": "A", "amount": 28900, "min": 2890, "due": "2026-12-20", "autopay": True}, "ebill": True, "reward": {"month": 0, "cap": 0}, "points": {"balance": 3400, "expiring": 0},
+     "bill": {"card": "A", "amount": 28900, "min": 2890, "due": "2026-12-20", "autopay": True, "paid": 0}, "ebill": True, "reward": {"month": 0, "cap": 0}, "points": {"balance": 3400, "expiring": 0},
      "fee_progress": {"done": 12, "need": 12}, "benefits": {"pickup": 2, "lounge": 0},
      "samples": ["有沒有適合網購的卡？", "這期可以分 6 期嗎？利息多少？", "這個月回饋多少？", "上個月網購花多少？", "額度還剩多少？可以調高嗎？", "點數可以換什麼？"],
      "tx": [T("2026-10-03", "蝦皮", "網購", 4200, "A"), T("2026-10-07", "momo", "網購", 3600, "A"), T("2026-10-14", "蝦皮", "網購", 2100, "A"), T("2026-10-16", "Uber Eats", "外送", 1800, "A"),
@@ -973,7 +1008,7 @@ CUSTOMERS = [
             T("2026-11-19", "健身房", "運動", 1688, "A")]},
     {"id": "C003", "name": "王先生", "age": 55, "tone": "親切", "consent": True, "rm": "張專員", "years": 18, "salary": False, "fx_account": True, "tier": "大戶Plus", "channel_pref": "理專／電話", "interests": ["高爾夫", "精品", "旅遊"],
      "assets": {"台幣存款": 8000000, "基金": 14000000, "債券・保險": 10000000}, "cards": [{"id": "A", "limit": 300000, "used": 62000}], "registered": [],
-     "bill": {"card": "A", "amount": 195200, "min": 19520, "due": "2026-12-18", "autopay": True}, "ebill": True, "reward": {"month": 1000, "cap": 1000}, "points": {"balance": 86000, "expiring": 5000},
+     "bill": {"card": "A", "amount": 195200, "min": 19520, "due": "2026-12-18", "autopay": True, "paid": 195200}, "ebill": True, "reward": {"month": 1000, "cap": 1000}, "points": {"balance": 86000, "expiring": 5000},
      "fee_progress": {"done": 12, "need": 12}, "benefits": {"pickup": 0, "lounge": 0},
      "samples": ["年費可以減免嗎？", "機場貴賓室怎麼用？", "這筆不是我刷的", "卡片掉了怎麼辦？", "有沒有更適合我的卡？", "下個月去大阪刷哪張卡"],
      "tx": [T("2026-10-04", "高爾夫球場", "休閒", 18000, "A"), T("2026-10-09", "米其林餐廳", "餐飲", 12600, "A"), T("2026-10-18", "歐洲精品店", "海外消費", 86000, "A", "EU"),
