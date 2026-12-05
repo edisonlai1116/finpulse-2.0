@@ -163,6 +163,9 @@ LABELS = {
     "POST /api/nudge-reset": ("示範工具", "清空主動提醒紀錄"),
     "GET /api/rollouts": ("設定與變更單", "檢視分批上線"),
     "POST /api/rollouts/{x}/simulate": ("示範工具", "模擬分批上線流量"),
+    "GET /api/funnel": ("其他畫面資料", "檢視推薦成效"),
+    "POST /api/funnel/convert": ("客戶資料與對話", "示範 App 頁面：客戶完成申辦或登錄"),
+    "POST /api/funnel/simulate": ("示範工具", "模擬推薦成效流量"),
     "GET /api/nudge-stats": ("其他畫面資料", "檢視主動提醒統計"),
     "GET /api/live": ("其他畫面資料", "即時看板"),
     "POST /api/simulate": ("示範工具", "產生模擬流量"),
@@ -175,7 +178,7 @@ LABELS = {
 }
 # 所有後台角色都能用的動作：為什麼可以（畫面列給 IT 看；新出現的沒寫原因會標「請確認」）
 WHY_OPEN = {"POST /api/package/preview": "只比對差異，不寫入", "POST /api/integrity/drill": "在設定副本上試，不寫入設定與對話", "POST /api/embed/demo": "只限示範客戶、對話標成模擬", "POST /api/apiclients/{x}/try": "不產生金鑰、對話標成模擬",
-            "POST /api/auth/logout": "自己的登入", "POST /api/auth/password": "自己的密碼", "POST /api/chat": "對話體驗（以示範客戶身分）", "POST /api/events": "對話體驗的曝光與回饋",
+            "POST /api/auth/logout": "自己的登入", "POST /api/auth/password": "自己的密碼", "POST /api/chat": "對話體驗（以示範客戶身分）", "POST /api/events": "對話體驗的曝光與回饋", "POST /api/funnel/convert": "對話體驗：示範 App 頁面上客戶完成申辦（只能用示範客戶、只記成效）",
             "POST /api/kb/search": "只讀", "POST /api/kb/import": "只轉換格式，不儲存", "POST /api/graph-bench/run": "只讀模擬母體，不改設定", "POST /api/evals/run": "只跑題庫，不改設定",
             "POST /api/voice/stt": "對話體驗的語音", "POST /api/voice/tts": "對話體驗的語音", "POST /api/llm/test": "只測連線，不改設定", "POST /api/nudges/{n}/open": "對話體驗的通知",
             "POST /api/act": "對話體驗；每次都要客戶按同意", "POST /api/act/stepup-demo": "示範用；設了正式驗章一律不能用"}

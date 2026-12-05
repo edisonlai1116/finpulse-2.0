@@ -57,7 +57,7 @@ SETTINGS = [
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
     # 個資保存期限（fp/retention.py）：對話內容到期先去識別化、統計列再過更久才刪；天數是示意值，正式上線前由法遵核定。改這份屬高風險（縮短＝提早刪資料，不可復原）
     {"id": "retention", "name": "資料保存期限", "enabled": True, "run_hour": 3,
-     "days": {"conv_content": 180, "conv_row": 1825, "sessions": 1, "events": 365, "nudges": 365, "gaps": 180, "ab": 365, "consents": 1825, "consent_asks": 7},
+     "days": {"conv_content": 180, "conv_row": 1825, "sessions": 1, "events": 365, "nudges": 365, "gaps": 180, "ab": 365, "funnel": 365, "consents": 1825, "consent_asks": 7},
      "note": "天數為示意值，正式上線前由法遵依行內個資保存規範核定"},
     # 保全名單（legal hold）：訴訟、爭議、主管機關調閱中的客戶，保存期限到了也不動；各環境自己的（不跟著環境搬遷）
     {"id": "legal_hold", "name": "保全名單", "customers": [], "note": ""},
@@ -66,7 +66,9 @@ SETTINGS = [
      "customer_view": {"per_min": 30, "burst": 20}, "view_alert": 20},
     {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30, "fcr": 80},
      # 分批上線（灰度）：每組至少多少位客戶看過才比較效果、至少多少則對話才判斷服務；min_harm_pp 服務指標至少差幾個百分點才算變差；auto_stop 新版讓服務明顯變差時自動改回原版
-     "ab": {"min_per_arm": 100, "conv_min_per_arm": 30, "min_harm_pp": 3, "auto_stop": True}},
+     "ab": {"min_per_arm": 100, "conv_min_per_arm": 30, "min_harm_pp": 3, "auto_stop": True},
+     # 推薦成效漏斗（fp/funnel.py）：每一格至少多少人看到才下結論；點擊後幾天內完成算推薦帶來的；畫面預設看最近幾天
+     "funnel": {"min_shown": 30, "window_days": 7, "days": 30}},
     # 登入與密碼政策（帳號密碼模式才用得到）；改這份屬高風險，只有系統管理員能送、風控法遵核准
     {"id": "security", "min_len": 12, "classes": 3, "history": 5, "max_age_days": 90, "lock_after": 5, "lock_minutes": 15, "idle_minutes": 15, "session_hours": 8},
     # 行內單一登入（OIDC）時：AD 群組 → 平台角色（照順序，前面的優先；沒有對到的一律不給權限）。群組名稱是示意，上線前由資訊處換成行內實際的群組
@@ -591,29 +593,29 @@ CAMPAIGNS = [
 ]
 
 OFFERS = [
-    {"id": "O1", "name": "幣倍卡精選通路加碼任務", "type": "活動", "cta": "查看活動入口", "status": "已核准",
+    {"id": "O1", "name": "幣倍卡精選通路加碼任務", "type": "活動", "cta": "查看活動入口", "goal": "完成任務", "status": "已核准",
      "copy": {"簡潔": "{camp_name}要先完成指定任務，您還沒完成。完成後國外實體消費最高 {rate}%（到 {end}）。",
               "親切": "{name}，出發前記得完成{camp_name}的指定任務（自動扣繳＋電子帳單），完成後國外實體消費最高 {rate}%（到 {end}）。"}},
-    {"id": "O2", "name": "幣倍卡推薦", "type": "卡片", "cta": "了解幣倍卡", "status": "已核准",
+    {"id": "O2", "name": "幣倍卡推薦", "type": "卡片", "cta": "了解幣倍卡", "goal": "申辦", "status": "已核准",
      "copy": {"簡潔": "您有海外消費。幣倍卡國外消費 2% 無上限，完成指定任務後精選通路再加碼 4%（每期上限 NT$800）。",
               "親切": "{name}，您常有海外消費，幣倍卡國外消費 2% 無上限，完成指定任務後精選通路再加碼 4%（每期上限 NT$800），另有機場貴賓室禮遇（需符合條件）。"}},
-    {"id": "O3", "name": "財富管理諮詢預約", "type": "服務", "cta": "預約理專", "status": "已核准",
+    {"id": "O3", "name": "財富管理諮詢預約", "type": "服務", "cta": "預約理專", "goal": "預約", "status": "已核准",
      "copy": {"簡潔": "{rm}可協助檢視資產配置，需要預約諮詢嗎？", "親切": "{name}，您的專屬理專{rm}可協助檢視資產配置，要幫您預約方便的時段嗎？"}},
-    {"id": "O4", "name": "DAWAY 卡推薦", "type": "卡片", "cta": "了解 DAWAY 卡", "status": "已核准",
+    {"id": "O4", "name": "DAWAY 卡推薦", "type": "卡片", "cta": "了解 DAWAY 卡", "goal": "申辦", "status": "已核准",
      "copy": {"簡潔": "近兩個月網購約占消費 {share}%。DAWAY 卡綁 LINE Pay 國內最高 2%，新戶活動期間最高 8%（LINE POINTS，有上限）。",
               "親切": "{name}，您近兩個月網購約占消費 {share}%，DAWAY 卡綁 LINE Pay 國內最高 2%，新戶活動期間最高 8%（LINE POINTS，有上限），蠻適合您的。"}},
-    {"id": "O5", "name": "DAWAY GO 加碼提醒", "type": "活動", "cta": "查看活動", "status": "已核准",
+    {"id": "O5", "name": "DAWAY GO 加碼提醒", "type": "活動", "cta": "查看活動", "goal": "升級", "status": "已核准",
      "copy": {"簡潔": "DAWAY 卡升級 DAWAY GO 後，LINE Pay 消費加碼 1.5%（每期上限 300 點），到 {end}。", "親切": "{name}，DAWAY 卡升級 DAWAY GO 後，LINE Pay 消費加碼 1.5%（每期上限 300 點），到 {end}。"}},
-    {"id": "O6", "name": "帳單分期試算", "type": "服務", "cta": "試算分期", "status": "已核准",
+    {"id": "O6", "name": "帳單分期試算", "type": "服務", "cta": "試算分期", "goal": "申請分期", "status": "已核准",
      "copy": {"簡潔": "本期帳單 {bill}，可先試算分期（年化費率依公告，需經審核）。", "親切": "{name}，本期帳單 {bill}，如果想減輕單月負擔，可以先試算分期（年化費率依公告，需經審核）。"}},
-    {"id": "O7", "name": "線上換匯優惠", "type": "服務", "cta": "了解換匯優惠", "status": "已核准",
+    {"id": "O7", "name": "線上換匯優惠", "type": "服務", "cta": "了解換匯優惠", "goal": "線上換匯", "status": "已核准",
      "copy": {"簡潔": "幣倍卡友線上換匯有減分優惠，可以分批換匯。", "親切": "{name}，幣倍卡友線上換匯有減分優惠，出國前可以分批換匯。"}},
-    {"id": "O8", "name": "小額信貸", "type": "貸款", "cta": "了解方案", "status": "已核准",
+    {"id": "O8", "name": "小額信貸", "type": "貸款", "cta": "了解方案", "goal": "申請", "status": "已核准",
      "copy": {"簡潔": "近期有較大筆消費，可了解小額信貸方案（需經審核）。", "親切": "{name}，近期有較大筆消費，可了解小額信貸方案（需經審核）。"}},
-    {"id": "O10", "name": "現金回饋 JCB 卡推薦（機場接送）", "type": "卡片", "cta": "了解現金回饋 JCB 卡", "status": "已核准",
+    {"id": "O10", "name": "現金回饋 JCB 卡推薦（機場接送）", "type": "卡片", "cta": "了解現金回饋 JCB 卡", "goal": "申辦", "status": "已核准",
      "copy": {"簡潔": "現金回饋 JCB 卡刷國際機票或國外團費單筆滿 NT$30,000，可享一次免費接機或送機（JCB 晶緻卡權益，名額與期間依公告），國外消費另有 2% 現金回饋。",
               "親切": "{name}，若常出國，可以參考現金回饋 JCB 卡：刷國際機票或國外團費單筆滿 NT$30,000，就享一次免費接機或送機（JCB 晶緻卡權益，名額與期間依公告），國外消費另有 2% 現金回饋。"}},
-    {"id": "O9", "name": "升級大戶Plus", "type": "服務", "cta": "查看升級條件", "status": "已核准",
+    {"id": "O9", "name": "升級大戶Plus", "type": "服務", "cta": "查看升級條件", "goal": "升級", "status": "已核准",
      "copy": {"簡潔": "您的資產已達大戶Plus 門檻。當月完成一筆 NT$5,000 以上換匯或台股現貨交易，次月 DAWHO 卡回饋升為國內最高 5%、國外最高 6%。",
               "親切": "{name}，您的往來資產已達大戶Plus 門檻，當月只要完成一筆 NT$5,000 以上換匯或台股現貨交易，次月 DAWHO 卡回饋就升級為國內最高 5%、國外最高 6%。"}},
 ]

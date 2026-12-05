@@ -3,7 +3,7 @@ import json
 import random
 import time
 
-from . import rollup, runtime
+from . import funnel, rollup, runtime
 from .store import now
 
 
@@ -72,6 +72,7 @@ def simulate(store, n=60, seed=7, spread_hours=0):
         pro = res["reply"]["proactive"]
         if pro and rnd.random() < 0.3:
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "cta_click", json.dumps({"offer": pro["offer"], "cta": pro["cta"]}, ensure_ascii=False)))
+            funnel.click(store, cfg, c["id"], pro["offer_id"], "chat", res["conv_id"], True)  # 成效漏斗的點擊；三位示範客戶的申辦留給示範時現場按（同一人 7 天內只算一次）
         if rnd.random() < 0.25:
             v = "up" if res["meta"]["ok"] and rnd.random() < 0.9 else "down"
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "feedback", json.dumps({"value": v})))

@@ -558,10 +558,10 @@ def _openapi(version, channels):
                                                           {"name": "customer_token", "in": "query", "required": False, "schema": {"type": "string"}, "description": "建議改放標頭 X-Customer-Token，避免被代理記進網址日誌"}, {"name": "X-Customer-Token", "in": "header", "required": False, "schema": {"type": "string"}, "description": "客戶身分權杖（也可放 body 的 customer_token）"}],
                                            "responses": {"200": {"description": "推薦", "content": {"application/json": {"schema": {"type": "object", "properties": {
                                                "recommendation": {"$ref": "#/components/schemas/Recommendation"}}}}}}, "401": err, "403": err, "404": err}}},
-            "/v1/events": {"post": {"summary": "回報推薦被看到（impression）或被點擊（click）；分批上線用來比較新舊兩版。同一位客戶重複回報只算一次",
+            "/v1/events": {"post": {"summary": "回報推薦被看到（impression）、被點擊（click），或客戶在 App 完成申辦／登錄／預約（conversion）；分批上線用來比較新舊兩版，推薦成效漏斗用來算哪條規則有效。同一位客戶重複回報只算一次（conversion 在歸因期內只算一次，點擊後 7 天內完成才算推薦帶來的）",
                                     "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["offer_id", "type"], "properties": {
-                                        "customer_id": {"type": "string"}, "customer_token": {"type": "string", "description": "identity=token 的用戶端必填"}, "offer_id": {"type": "string", "description": "推薦裡的 offer_id"}, "type": {"type": "string", "enum": ["impression", "click"]}}}}}},
-                                    "responses": {"200": {"description": "已記錄（recorded＝記進幾項比較；沒有在試用中的推薦是 0）"}, "400": err, "401": err, "403": err}}},
+                                        "customer_id": {"type": "string"}, "customer_token": {"type": "string", "description": "identity=token 的用戶端必填"}, "offer_id": {"type": "string", "description": "推薦裡的 offer_id"}, "type": {"type": "string", "enum": ["impression", "click", "conversion"]}}}}}},
+                                    "responses": {"200": {"description": "已記錄（recorded＝記進幾項比較；沒有在試用中的推薦是 0；conversion 時 1＝算進成效、0＝歸因期內已算過）"}, "400": err, "401": err, "403": err}}},
             "/v1/act": {"post": {"summary": "代客戶辦理（暫停／恢復卡片、改電子帳單…）。兩段式：先取確認內容與一次性同意代碼，客戶在 App 按同意後再帶代碼送一次才執行",
                                  "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActRequest"}}}},
                                  "description": "錯誤碼：customer_token_required／customer_token_invalid（401）、insufficient_user_authentication（401：這個動作要交易驗證，沒帶 step_up_token 或驗證方式不夠強；名稱同 RFC 9470）、"

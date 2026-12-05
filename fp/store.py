@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS redteam_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at
 CREATE TABLE IF NOT EXISTS ab_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, exp TEXT, arm TEXT, customer_id TEXT, kind TEXT, conv_id INTEGER, simulated INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ab_log_cust ON ab_log(exp, customer_id, kind);
 CREATE TABLE IF NOT EXISTS ab_conv(conv_id INTEGER, exp TEXT, arm TEXT);
+CREATE TABLE IF NOT EXISTS reco_funnel(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, offer TEXT, rule TEXT, seg TEXT, tags TEXT, tone TEXT, arm TEXT,
+  stage TEXT, via TEXT, conv_id INTEGER, simulated INTEGER DEFAULT 0);  -- 交叉銷售成效：推薦被看到 → 點擊 → 申辦／登錄（fp/funnel.py）
+CREATE INDEX IF NOT EXISTS funnel_cust ON reco_funnel(customer_id, offer, stage, at);
+CREATE INDEX IF NOT EXISTS funnel_at ON reco_funnel(at, stage);
 CREATE INDEX IF NOT EXISTS ab_conv_exp ON ab_conv(exp, conv_id);
 CREATE INDEX IF NOT EXISTS events_conv ON events(conv_id, type);
 CREATE TABLE IF NOT EXISTS evalruns(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, rows TEXT);
@@ -141,7 +145,7 @@ class Store:
             from . import anchor
             anchor.before_reset(self)  # 清空稽核之前先送一個「重置」錨點：之後拿舊錨點來對，看得出是重置、不是被換掉
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv", "conv_refs", "rollup"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv", "reco_funnel", "conv_refs", "rollup"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

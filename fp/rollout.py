@@ -237,7 +237,13 @@ def _counts(store, rid):
 def stats(store, cfg, r):
     st = ab_settings(cfg)
     cnt, mixed = _counts(store, r["id"])
-    arms = {a: dict(cnt[a], arm=a, name=ARMS[a], conv=0, ok=0, handoff=0, down=0, sessions=0, resolved=0) for a in ("B", "A")}
+    arms = {a: dict(cnt[a], arm=a, name=ARMS[a], conv=0, ok=0, handoff=0, down=0, sessions=0, resolved=0, done=0) for a in ("B", "A")}
+    if r.get("coll") == "offers":  # 看過之後完成推薦目標（申辦、登錄…，App 回報、記在 reco_funnel）：依第一次看到時的組別
+        for x in store.q("""SELECT f.a arm, COUNT(*) n FROM (SELECT customer_id, MIN(arm) a, MAX(arm) b, MIN(at) t FROM ab_log WHERE exp=? AND kind='shown' GROUP BY customer_id) f
+                            WHERE f.a = f.b AND EXISTS(SELECT 1 FROM reco_funnel x WHERE x.customer_id=f.customer_id AND x.offer=? AND x.stage='convert' AND x.at>=f.t) GROUP BY f.a""",
+                         (r["id"], r["target"])):
+            if x["arm"] in arms:
+                arms[x["arm"]]["done"] = x["n"]
     conv = store.q("SELECT x.arm, c.id, c.session_id, c.ok, c.handoff, c.simulated FROM ab_conv x JOIN conversations c ON c.id = x.conv_id WHERE x.exp=?", (r["id"],))
     down = set()
     for e in store.q("SELECT e.conv_id, e.data FROM events e JOIN ab_conv x ON x.conv_id = e.conv_id WHERE x.exp=? AND e.type='feedback'", (r["id"],)):
@@ -261,7 +267,7 @@ def stats(store, cfg, r):
     for a, d in arms.items():
         d["sessions"] = sum(1 for k in sess if k[0] == a)
         d["resolved"] = sum(1 for k, v in sess.items() if k[0] == a and v)
-        d.update(ctr=_pct(d["clicked"], d["shown"]), answer_rate=_pct(d["ok"], d["conv"]), handoff_rate=_pct(d["handoff"], d["conv"]),
+        d.update(done_rate=_pct(d["done"], d["shown"]), ctr=_pct(d["clicked"], d["shown"]), answer_rate=_pct(d["ok"], d["conv"]), handoff_rate=_pct(d["handoff"], d["conv"]),
                  down_rate=_pct(d["down"], d["conv"]), fcr=_pct(d["resolved"], d["sessions"]))
     b, a = arms["B"], arms["A"]
     # 效果：點擊率（雙邊 95%），附信賴區間與「以目前人數測得出的最小差距」
@@ -395,7 +401,7 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chat_rat
 
     from . import population, runtime
     rnd = random.Random(f"{seed}|{r['id']}|{store.q('SELECT COUNT(*) n FROM ab_log WHERE exp=?', (r['id'],))[0]['n']}")
-    picked = []
+    picked, rule_of = [], {}
     if r["coll"] == "offers":
         name = cfg["offers"][r["target"]]["name"]
         pool = [x["id"] for x in population._q("SELECT id FROM population WHERE offer=?", (name,))]  # 名單試算的索引：先找可能的人，再逐一確認
@@ -410,17 +416,26 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chat_rat
             top = runtime.home(store, cid, cfg=cfg)["top"]
             if top and top["offer_id"] == r["target"]:
                 picked.append(cid)
+                rule_of[cid] = top["rule_id"]
     else:
         picked = list(dict.fromkeys(population.cid_of(rnd.randint(1, population.N)) for _ in range(n)))  # 主動提醒：模擬「事件已發生、提醒已送出」
-    rows, by_arm = [], {"A": [], "B": []}
+    rows, by_arm, done = [], {"A": [], "B": []}, []
     for cid in picked:
         a = arm(r, cid)  # 和實際記錄一樣用現在的比例分組；比例調過而換組的客戶，統計時會被排除
         by_arm[a].append(cid)
         rows.append((now(), r["id"], a, cid, "shown", None, 1))
+        fn = (now(), cid, r["target"], rule_of.get(cid, ""), "", "", "", ARMS[a])  # 推薦成效漏斗也記一份（看到 → 點擊 → 完成，標模擬）
+        if r["coll"] == "offers":
+            done.append(fn + ("shown", "home", None, 1))
         if rnd.random() < click_rate + (lift / 100 if a == "B" else 0):
             rows.append((now(), r["id"], a, cid, "click", None, 1))
+            if r["coll"] == "offers":
+                done.append(fn + ("click", "home", None, 1))
+                if rnd.random() < 0.25:  # 點了之後有些人完成申辦（兩組機率相同，沒有另外假設新版比較會辦）
+                    done.append(fn + ("convert", "app", None, 1))
     with store.lock:
         store.db.executemany("INSERT INTO ab_log(at,exp,arm,customer_id,kind,conv_id,simulated) VALUES(?,?,?,?,?,?,?)", rows)
+        store.db.executemany("INSERT INTO reco_funnel(at,customer_id,offer,rule,seg,tags,tone,arm,stage,via,conv_id,simulated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", done)
         store.db.commit()
     chats = 0
     need = int(ab_settings(cfg)["conv_min_per_arm"]) + 5

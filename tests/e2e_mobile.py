@@ -94,6 +94,12 @@ async def main():
                 await shot(name)
             if name == "audit":
                 await pg.evaluate("asUser('u_pm')")
+        # 推薦成效（推薦與文案 → 成效）：模擬一批示範流量後看漏斗、該看哪裡、規則表，手機不能橫向捲動
+        await pg.evaluate("(async () => { await asUser('u_pm'); await api('POST', '/api/funnel/simulate', {n: 1500}); S.tab.reco = 'f'; S.page = 'reco'; await renderBack(); })()")
+        await pg.wait_for_function("document.querySelector('#main').innerText.includes('推薦漏斗')", timeout=60000)
+        await no_sideways("推薦成效")
+        await shot("funnel")
+        await pg.evaluate("(async () => { S.tab.reco = 'r'; await renderBack(); })()")
         # 單一登入與 AD 群組（主線 6 身分）：系統管理員看群組對應表＋演練結果，手機不能橫向捲動
         await pg.evaluate("(async () => { await asUser('u_admin'); S.tab.acc = 'sso'; S.page = 'roles'; await renderBack(); })()")
         await pg.wait_for_selector("#ssomap")

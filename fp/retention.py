@@ -32,6 +32,7 @@ RULES = [
     ("nudges", "主動提醒紀錄", "送出或擋下的提醒、對象與原因", "nudges_sent", "at", "delete", 365, 30, 3650),
     ("gaps", "答不出來的問題、沒聽懂的說法", "給知識庫與詞庫補缺口用的原句（從同一句最後一次被問到起算；記的是最後一位問的客戶）", "kb_gaps,unmatched", "at", "delete", 180, 30, 3650),
     ("ab", "分批上線的分組與曝光", "哪位客戶看到哪一版、點了沒", "ab_log", "at", "delete", 365, 30, 3650),
+    ("funnel", "推薦成效紀錄", "哪位客戶看到、點了、完成申辦或登錄哪則推薦", "reco_funnel", "at", "delete", 365, 30, 3650),
     ("consents", "客戶同意代辦紀錄", "同意的文字、時間、通路（代辦的證據）", "consents", "at", "delete", 1825, 365, 7300),
     ("consent_asks", "代辦確認畫面", "一次性同意代碼（只存雜湊）與顯示的文字", "consent_asks", "at", "delete", 7, 1, 90),
 ]
@@ -39,7 +40,7 @@ KEYS = [r[0] for r in RULES]
 NOT_HERE = [("稽核紀錄", "依行內稽核保存年限；只增不改，鏈尾定期送外部（日誌平台／WORM），平台不刪。注意：裡面記著誰查看過哪位客戶的哪一則對話、處理知識缺口時的問題原句，這部分隨稽核年限保存"),
             ("設定、版本、變更單", "永久保存（可回到任一版、查得到誰核准）"),
             ("登入、嵌入頁、交接代碼等一次性憑證", "各自到期即清（只存雜湊）")]
-HOLD_CUSTOMER_TABLES = ("conversations", "consents", "nudges_sent", "ab_log")  # 有客戶代號、保全名單要跳過的表
+HOLD_CUSTOMER_TABLES = ("conversations", "consents", "nudges_sent", "ab_log", "reco_funnel")  # 有客戶代號、保全名單要跳過的表
 
 DEFAULT = {"id": "retention", "name": "資料保存期限", "enabled": True, "run_hour": 3, "days": {r[0]: r[6] for r in RULES},
            "note": "天數為示意值，正式上線前由法遵依行內個資保存規範核定"}
@@ -160,6 +161,7 @@ def _apply(store, key, table, ids):
         # 留著的紀錄不能再用對話編號對回客戶：同意紀錄、分組紀錄拿掉對話連結；事件只留不是客戶原話的欄位（例如範圍外問題的原句要清掉）
         db.execute(f"UPDATE consents SET conv_id=NULL WHERE conv_id IN ({marks})", ids)
         db.execute(f"UPDATE ab_log SET conv_id=NULL WHERE conv_id IN ({marks})", ids)
+        db.execute(f"UPDATE reco_funnel SET conv_id=NULL WHERE conv_id IN ({marks})", ids)
         for e in db.execute(f"SELECT id, data FROM events WHERE conv_id IN ({marks})", ids).fetchall():
             try:
                 d = json.loads(e[1] or "{}")

@@ -3,7 +3,7 @@
 規則、Persona、文案都是設定。這裡只負責：算出客戶特徵 → 逐條規則判斷 →
 套用排除型護欄 → 依優先序排序。每個推薦都帶著「為什麼推」，被排除的也說明原因。
 """
-from . import expr
+from . import expr, funnel
 
 
 class Features(dict):
@@ -207,7 +207,7 @@ def _one(cfg, r, offer, f, x, funcs, guards, shown):
         vars_[k] = expr.evaluate(src, env, funcs)
     tpl = offer["copy"].get(f["tone"]) or next(iter(offer["copy"].values()))
     return {
-        "rule_id": r["id"], "rule": r["name"], "offer_id": offer["id"], "offer": offer["name"], "type": offer["type"],
+        "rule_id": r["id"], "rule": r["name"], "offer_id": offer["id"], "offer": offer["name"], "type": offer["type"], "goal": funnel.goal(offer),
         "cta": offer["cta"], "text": expr.render(tpl, vars_), "why": expr.render(r.get("why", ""), dict(env, **vars_), funcs),
         "contexts": r.get("contexts", []),
         "score": r.get("priority", 0) + (100 if set(x["skills"]) & set(r.get("contexts", [])) else 0),

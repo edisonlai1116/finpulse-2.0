@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import vectors, voice, expr, guards, knowledge, llm, otel, planner, reco, rollout as ab_rollout, semantic, tools
-from . import connectors
+from . import connectors, funnel
 from .store import now
 
 RISK_ORDER = {"低": 0, "中": 1, "高": 2}
@@ -569,6 +569,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         rec = soft(None, reco.recommend, cfg, bank, cid, x, session["shown"])
         if rec is None:  # 客戶主檔或發卡系統查不到（不知道行銷同意、已持有哪些卡）：這一則不推薦（不用半套資料推）
             rec = {"list": [], "excluded": [{"offer": "全部推薦", "reason": "客戶主檔或發卡系統查不到，這一則不推薦"}], "features": None, "down": []}
+        rfeat = rec["features"] or {}
+        seg_tone = (rfeat.get("segment", ""), rfeat.get("tone", ""), rfeat.get("personas", [])) if rfeat else ("", "", [])  # 成效漏斗依客群、行為標籤、語氣拆開看（fp/funnel.py）
         if rec.get("down"):  # 帳務、權益、活動查不到：只跳過要用到它的規則，其他照推（一個系統斷線不該讓推薦全停）；回答本身不受影響，不算進 core_down
             trace["reco"]["down"] = [connectors.SYSTEMS.get(k, {}).get("name", k) for k in rec["down"]]
         trace["reco"]["excluded"] = [e for e in rec["excluded"] if not e.get("silent")]
@@ -895,6 +897,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                  "why": (P.get("why_not") or ("模型無法使用" if P.get("error") else ""))[:40]}, ensure_ascii=False)))
         if proactive:
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "reco_shown", json.dumps({"offer": proactive["offer"], "rule": proactive["rule"]}, ensure_ascii=False)))
+            arm = next((ab_rollout.ARMS[v] for k, v in arms.items() if cfg["rollouts"][k]["coll"] == "offers" and cfg["rollouts"][k]["target"] == proactive["offer_id"]), "")
+            funnel.shown(store, cid, proactive["offer_id"], proactive["rule_id"], seg_tone[0], seg_tone[1], "staff" if channel == "staff" else "chat", conv_id, simulated, arm, seg_tone[2])
             if arms:
                 ab_rollout.log(store, cfg, cid, "offers", proactive["offer_id"], "shown", conv_id, simulated)
         if arms:  # 看過試用中那則內容的客戶，這則對話算進比較（服務有沒有變差）
@@ -914,8 +918,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                      "tokens": usage["tokens"], "latency_ms": usage["latency_ms"], "cost": usage["cost"]}}
 
 
-def home(store, cid, channel="cust", cfg=None, log=False):
-    """首頁的個人化推薦（還沒開口問之前）。log=True 是客戶真的打開首頁：有灰度在跑的推薦要記一次曝光。"""
+def home(store, cid, channel="cust", cfg=None, log=False, funnel_via="", funnel_sim=False):
+    """首頁的個人化推薦（還沒開口問之前）。log=True 是客戶真的打開首頁：有灰度在跑的推薦要記一次曝光。
+    funnel_via：要記進成效漏斗時填來源（home）；funnel_sim：後台同仁預覽、模擬流量標模擬。"""
     cfg, arms = ab_rollout.apply(cfg or store.snapshot(), cid)
     bank = connectors.bank(cfg)
     try:
@@ -930,6 +935,10 @@ def home(store, cid, channel="cust", cfg=None, log=False):
             top = dict(top, rollout={"name": rs[mine[0]]["name"], "arm": ab_rollout.ARMS[arms[mine[0]]], "percent": rs[mine[0]]["percent"]})
             if log:
                 ab_rollout.log(store, cfg, cid, "offers", top["offer_id"], "shown")
+    if top and funnel_via:  # 成效漏斗：首頁推薦被看到（同一天只記一次）；後台同仁預覽標模擬
+        f = rec["features"]
+        arm = next((ab_rollout.ARMS[arms[k]] for k in arms if cfg["rollouts"][k]["coll"] == "offers" and cfg["rollouts"][k]["target"] == top["offer_id"]), "")
+        funnel.shown(store, cid, top["offer_id"], top["rule_id"], f.get("segment", ""), f.get("tone", ""), funnel_via, None, funnel_sim, arm, f.get("personas", []))
     out = {"top": top, "features": rec["features"]}
     if rec.get("down"):  # 帳務、權益或活動查不到：要用到它的推薦先不推，其他照常（畫面可標「部分資料」）
         out["partial"] = [connectors.SYSTEMS[s]["name"] for s in rec["down"] if s in connectors.SYSTEMS]

@@ -376,7 +376,24 @@ async def main():
         await settle()
         assert "已改回原版" in await pg.inner_text("#main")
         await shot("rollout")
+        # 推薦成效閉環（ROADMAP 00-0）：模擬一批客戶看到首頁推薦 → 漏斗、該看哪裡、各規則成效 → 「試新文案」帶到分批上線
+        await pg.evaluate("A.tabs('reco','f')")
+        await settle()
+        await pg.evaluate("A.funnelSim()")
+        await pg.wait_for_function("document.querySelector('#main').innerText.includes('各推薦規則的成效') && document.querySelector('#main').innerText.includes('示範資料')", timeout=60000)
+        await settle()
+        main = await pg.inner_text("#main")
+        assert "推薦漏斗" in main and "該看哪裡" in main and "推薦帶來的業務" in main, main[:800]
+        await shot("funnel")
+        btns = await pg.locator("#main button:has-text('試新文案')").count()
+        if btns:
+            await pg.locator("#main button:has-text('試新文案')").first.click()
+            await settle()
+            assert "開一則新的試用" in await pg.inner_text("#main")
+            assert "新文案" in await pg.input_value("#ro_name")
         await pg.evaluate("A.tabs('reco','r')")
+        await settle()
+        assert "人看到" in await pg.inner_text("#main")  # 規則表多一欄「成效」
         await user("u_data")
         await open_("arch")
         assert "每一種資料放在哪裡" in await pg.inner_text("#main")
@@ -703,8 +720,9 @@ async def main():
         await pg.select_option("#user", "u_risk")
         await settle()
         await pg.evaluate("(async () => { S.tab.acc = 'perm'; S.page = 'roles'; await renderBack(); })()")
-        await pg.wait_for_selector("#permGo")
-        await pg.click("#permGo")
+        await pg.wait_for_selector("#permGo:not([disabled])", timeout=60000)  # 啟動時背景先跑一次權限實測：跑完才按
+        async with pg.expect_response(lambda r: "/api/perm/run" in r.url, timeout=90000):  # 等這次實測真的回來才換身分（否則換成稽核後才送出會被擋 403）
+            await pg.click("#permGo")
         await pg.wait_for_function("document.querySelector('#permGo') && !document.querySelector('#permGo').disabled && document.querySelector('#permres')", timeout=60000)
         assert "一致" in await pg.inner_text("#permres"), await pg.inner_text("#permres")
         assert "核准高風險變更單" in await pg.inner_text("#permmx")  # 第一組「設定與變更單」預設展開

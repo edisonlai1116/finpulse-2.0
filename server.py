@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert
+from fp import connectors, funnel, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -43,7 +43,7 @@ ROUTES = []
 BOOT = os.urandom(3).hex()
 QUIET = ("/api/population", "/api/live", "/api/evals/model-job", "/api/llm/preflight")  # 背景回覆的輪詢（/api/chat/pending/）是發問的延續，算有在操作  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 # 試用帳號（只能用對話體驗）能呼叫的 API；其餘一律拒絕，不是只靠畫面把按鈕藏起來
-FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("GET", "/api/chat/pending/"), ("POST", "/api/events"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"), ("POST", "/api/act/stepup-demo"), ("POST", "/api/voice/stt"), ("POST", "/api/voice/tts"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
+FRONT_API = (("GET", "/api/bootstrap"), ("GET", "/api/home"), ("GET", "/api/customer/"), ("POST", "/api/chat"), ("GET", "/api/chat/pending/"), ("POST", "/api/events"), ("POST", "/api/funnel/convert"), ("GET", "/api/nudges"), ("POST", "/api/nudges/"), ("POST", "/api/act"), ("POST", "/api/act/stepup-demo"), ("POST", "/api/voice/stt"), ("POST", "/api/voice/tts"))  # 畫面自己定時來問的，不算「使用者有在操作」，不延長閒置時間
 
 
 def route(method, pattern):
@@ -449,12 +449,11 @@ def _v1(h, method, path):
                 raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
             return 200, {"recommendation": apigw.public_reco(top)}, apigw.key_headers(cfg, client)
         if method == "POST" and path == "/v1/events":  # App 回報推薦被看到或被點擊（分批上線比較兩組用）
-            kind = {"impression": "shown", "click": "click"}.get(b.get("type"))
+            kind = {"impression": "shown", "click": "click", "conversion": "convert"}.get(b.get("type"))
             cid, oid = apigw.customer_of(client, b, h.headers), str(b.get("offer_id") or "")
             if not kind or not cid or oid not in cfg.get("offers", {}):
-                raise apigw.ApiError(400, "bad_request", "需要 customer_id、offer_id，type 為 impression 或 click")
-            n = rollout.log(STORE, cfg, cid, "offers", oid, kind)
-            return 200, {"ok": True, "recorded": n}, apigw.key_headers(cfg, client)
+                raise apigw.ApiError(400, "bad_request", "需要 customer_id、offer_id，type 為 impression、click 或 conversion")
+            return 200, dict({"ok": True}, **_app_event(cfg, cid, oid, kind, False)), apigw.key_headers(cfg, client)
         if method == "POST" and path == "/v1/feedback":
             if b.get("value") not in ("up", "down"):
                 raise apigw.ApiError(400, "bad_request", "value 必須是 up 或 down")
@@ -543,6 +542,26 @@ def _v1_limit(cfg, client, cid):
     if not ok:  # 一位客戶狂送不能把整個 App 用戶端的額度吃光：被擋的這則不算進用戶端次數
         apigw.refund(STORE, client)
         raise apigw.ApiError(429, "rate_limited", f"這位客戶的對話太頻繁，請 {wait} 秒後再試", wait)
+
+
+def _app_event(cfg, cid, oid, kind, simulated):
+    """App 回報推薦被看到、被點、客戶完成申辦／登錄（/v1/events、嵌入頁）：分批上線比較兩組＋成效漏斗。只回 recorded（對外格式只加不改）。"""
+    if kind == "convert":
+        r = funnel.convert(STORE, cfg, cid, oid, "app", simulated=simulated)
+        return {"recorded": int(r.get("counted", False))}
+    n = rollout.log(STORE, cfg, cid, "offers", oid, kind, simulated=simulated)
+    if kind == "click":
+        funnel.click(STORE, cfg, cid, oid, "app", None, simulated)
+    else:  # 看到：App 只送推薦代號，規則與客群照這位客戶現在的首頁推薦算（不是這則就只記代號）
+        try:
+            h = runtime.home(STORE, cid, "cust", cfg=cfg)
+        except KeyError:
+            h = {}
+        top, f = h.get("top"), h.get("features") or {}
+        same = bool(top and top["offer_id"] == oid)
+        funnel.shown(STORE, cid, oid, top["rule_id"] if same else "", f.get("segment", "") if same else "", f.get("tone", "") if same else "", "app", None, simulated, "",
+                     f.get("personas", []) if same else [])
+    return {"recorded": n}
 
 
 def _api_chat_progressive(h, cfg, client, cid, chan, text, sid, simulated=False):
@@ -744,10 +763,10 @@ def _embed_api(h, method, path):
             events(type("R", (), {"body": {"conv_id": ctx["conversation_id"], "type": "feedback", "data": {"value": b["value"], "client": client["id"], "via": "embed"}}})())
             return 200, {"ok": True}, []
         if method == "POST" and path == "/embed/api/event":  # 推薦被看到／被點（分批上線比較兩組用，同 /v1/events）
-            kind, oid = {"impression": "shown", "click": "click"}.get(b.get("type")), str(b.get("offer_id") or "")
+            kind, oid = {"impression": "shown", "click": "click", "conversion": "convert"}.get(b.get("type")), str(b.get("offer_id") or "")
             if not kind or oid not in cfg.get("offers", {}):
-                raise apigw.ApiError(400, "bad_request", "type 為 impression 或 click，offer_id 要是存在的推薦")
-            return 200, {"ok": True, "recorded": rollout.log(STORE, cfg, s["customer_id"], "offers", oid, kind, simulated=bool(s["demo"]))}, []
+                raise apigw.ApiError(400, "bad_request", "type 為 impression、click 或 conversion，offer_id 要是存在的推薦")
+            return 200, dict({"ok": True}, **_app_event(cfg, s["customer_id"], oid, kind, bool(s["demo"]))), []
         if method == "POST" and path == "/embed/api/end":
             embed.end(STORE, s)
             return 200, {"ok": True}, []
@@ -1350,10 +1369,10 @@ def home(req):
     _front_customer(req, req.query.get("customer"))
     fo = bool(req.user.get("front_only"))
     # 分批上線的曝光：只算試用同仁在客戶 App 看到的；後台同仁預覽不算（正式環境由 App 經 /v1/events 回報）
-    res = runtime.home(STORE, req.query["customer"], chan, log=fo and chan == "cust")
+    res = runtime.home(STORE, req.query["customer"], chan, log=fo and chan == "cust", funnel_via="home" if chan == "cust" else "", funnel_sim=not fo)  # 成效漏斗：後台同仁預覽首頁標模擬
     if fo:  # 試用同仁只拿要顯示的內容，不給推薦原因、分數、分組與客戶特徵
         top = res.get("top")
-        res = {"top": {k: top[k] for k in ("offer", "offer_id", "text", "cta", "rule", "type") if k in top} if top else None}
+        res = {"top": {k: top[k] for k in ("offer", "offer_id", "text", "cta", "rule", "type", "goal") if k in top} if top else None}
     return res
 
 
@@ -1373,9 +1392,39 @@ def events(req):
         cid = conv[0]["customer_id"] if conv else str(d.get("customer") or "")
         if oid and cid:
             rollout.log(STORE, cfg, cid, "offers", oid, "click", b.get("conv_id"), conv[0]["simulated"] if conv else False)
+            if cid in cfg.get("mock_customers", {}) or population.valid(cid):  # 成效漏斗：沿用這位客戶最近一次看到這則推薦時的規則與客群
+                funnel.click(STORE, cfg, cid, oid, "chat" if b.get("conv_id") else "home", b.get("conv_id"), conv[0]["simulated"] if conv else True)
     if b["type"] == "feedback" and (b.get("data") or {}).get("value") == "down" and b.get("conv_id"):
         STORE.x("UPDATE conversations SET review_status='待審', review_reason=CASE WHEN review_reason='' THEN '客戶按不滿意' ELSE review_reason||'、客戶按不滿意' END WHERE id=? AND review_status IN ('','待審')", (b["conv_id"],))
     return {"ok": True}
+
+
+@route("GET", "/api/funnel")
+def funnel_board(req):
+    """推薦成效：看到 → 點擊 → 申辦／登錄，依規則、客群、語氣拆開看（ROADMAP 00-0）。"""
+    days = req.query.get("days")
+    return funnel.board(STORE, STORE.snapshot(), max(1, min(365, int(days))) if days and str(days).isdigit() else None)
+
+
+@route("POST", "/api/funnel/convert")
+def funnel_convert(req):
+    """示範用的「App 申辦頁」：客戶送出申辦／完成登錄。正式環境由 App 經 /v1/events（type=conversion）回報。"""
+    b = req.body
+    cfg = STORE.snapshot()
+    cid = _front_customer(req, str(b.get("customer") or ""))
+    oid = rollout.offer_id(cfg, str(b.get("offer") or ""))
+    if not oid or not (cid in cfg.get("mock_customers", {}) or population.valid(cid)):
+        raise Http(400, "需要存在的客戶與推薦")
+    return funnel.convert(STORE, cfg, cid, oid, "app", simulated=bool(b.get("demo")) or not req.user.get("front_only"))
+
+
+@route("POST", "/api/funnel/simulate")
+def funnel_simulate(req):
+    """示範：模擬一批客戶打開 App 首頁看到推薦，有些人點、有些人接著申辦或登錄。資料標模擬，不能當成果。"""
+    demo_only("模擬推薦成效")
+    out = funnel.simulate(STORE, STORE.snapshot(), n=max(100, min(5000, int(req.body.get("n", 2000)))))
+    STORE.audit(req.user, "模擬推薦成效", "", f"{out['visitors']} 位客戶看到首頁推薦、{out['clicks']} 位點擊、{out['converts']} 位完成")
+    return out
 
 
 LIST_MAX, LIST_AUDIT = 5000, 500  # 對話清單一次最多 5,000 則；畫面最多只要 500 則，超過就是腳本或批次擷取：留稽核＋告警（審查 V8）

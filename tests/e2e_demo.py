@@ -76,6 +76,16 @@ async def main():
         await pg.click("#demobar button:has-text('看為什麼推、為什麼不推')")
         await pg.wait_for_function("!S.demoing", timeout=90000)
         assert "推薦" in await pg.inner_text("body")
+        for btn, exp in (("王先生點推薦、送出申辦", ["算進推薦規則", "示範資料", "推薦帶來的業務", "該看哪裡"]), ("試新文案", ["開一則新的試用", "新文案"])):  # 推薦成效閉環（ROADMAP 00-0）
+            await pg.click(f"#demobar button:has-text('{btn}')")
+            await pg.wait_for_function("!S.demoing", timeout=90000)
+            await pg.wait_for_timeout(600)
+            body = await pg.inner_text("body")
+            assert "沒有完成" not in await pg.inner_text("#demobar"), await pg.inner_text("#demobar")
+            for e in exp:
+                assert e in body, (6, btn, e, body[-900:])
+            if SHOTS:
+                await pg.screenshot(path=os.path.join(SHOTS, f"demo{'_m' if MOBILE else ''}_6{'cd'[btn == '試新文案']}.png"))
         await run(7, ["可以換日圓嗎", "外匯 Agent"])
         await run(8, ["模型連線"])
         await run(9, ["這筆不是我刷的", "暫停", "已代您辦理", "已暫停交易", "轉接專員"] + ([] if MOBILE else ["這段對話不推薦商品"]), "恢復要再驗一次身分", ["已完成手機交易驗證", "止血", "這一筆"],

@@ -529,3 +529,10 @@ table.imptb .tag{white-space:nowrap;font-size:11px}
 .pushmsg{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;line-height:1.6;background:#F7F9FC;border:1px solid var(--line);border-left:4px solid var(--bad);border-radius:6px;padding:8px 10px}
 .pushgrid>div{min-width:0}
 @media(max-width:820px){#main table.pushtb{min-width:0}#main table.pushtb td:first-child{white-space:normal}}
+/* 推薦成效（推薦與文案 → 成效）：漏斗三段、該看哪裡 */
+.fnl{display:grid;grid-template-columns:44px 1fr 78px;gap:4px 10px;align-items:center;margin:6px 0}.fnl span{font-weight:900;color:var(--navy);font-size:13px}.fnl b{font-size:13px;text-align:right}
+.fnl em{grid-column:2/-1;font-style:normal;font-size:12px;color:var(--mut);margin-top:-3px}.fnl .bar i.ok{background:#2E9A66}
+.fins{border-top:1px solid var(--line);padding:8px 0}.fins:first-of-type{border-top:0}.fins>div:first-child{font-size:13.5px;font-weight:800;line-height:1.55}.fins .syn{margin-top:4px}
+@media(max-width:820px){.fnl{grid-template-columns:40px 1fr 70px}}
+.fnb .brow{grid-template-columns:110px 1fr 150px}
+@media(max-width:820px){.fnb .brow{grid-template-columns:78px 1fr 128px}}
