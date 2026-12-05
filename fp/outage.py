@@ -4,9 +4,11 @@ IT 會問「核心系統掛了一個，Agent 會整個不能用嗎？」。這�
 用同一組代表性問題（＋App 首頁推薦）實際跑一次對話引擎，把每一格分成四種：
 
   照常        完全不需要這個系統
-  照常・少一項  答得出來，只是少了一項輔助資料（例如申辦時查不到持卡，改說「如果已持有就不用再辦」）
-  改說查不到    用到它的那一段照實說查不到、給轉專員（盜刷、遺失給 24 小時專線），不猜、不當成 0
-  出錯        對話引擎丟出錯誤（不該發生；單元測試要求每一格都不是「出錯」）
+  照常・少一項  答得出來，只是少了一項輔助資料（例如申辦時查不到持卡，改說「如果已持有就不用再申辦」）
+  部分查不到    同一則裡，用到它的那一段說查不到，其他段照常（例如個人回饋累積查不到、公開的回饋規則照講）
+  改說查不到    整則照實說查不到、給轉專員（盜刷、遺失給 24 小時專線），不猜、不當成 0
+  引擎出錯     對話引擎丟出錯誤、客戶看到系統錯誤（不該發生；單元測試要求每一格都不是）
+注意：這裡檢查的是「會不會當掉、會不會照實說查不到」，不是每一句內容都對；內容由題庫與審查把關。
 
 只用模擬資料、在設定的唯讀快照上跑、不寫對話紀錄；斷線只加在這一次演練自己的連接器上
 （`connectors.MockBank(down=...)`），不會影響正在服務客戶的對話，也不會打到行內系統。
@@ -35,8 +37,8 @@ QUESTIONS = [
 ]
 HOME = "C001"  # App 首頁「為您推薦」用這位客戶
 
-OK, PARTIAL, DOWN, ERROR = "ok", "partial", "down", "error"
-LABEL = {OK: "照常", PARTIAL: "照常・少一項", DOWN: "改說查不到", ERROR: "出錯"}
+OK, PARTIAL, MIXED, DOWN, ERROR = "ok", "partial", "mixed", "down", "error"
+LABEL = {OK: "照常", PARTIAL: "照常・少一項", MIXED: "部分查不到", DOWN: "改說查不到", ERROR: "引擎出錯"}
 
 _LOCK = threading.Lock()
 LAST = {}  # 最近一次結果（這個程序的記憶體；依設定版本判斷是否過期）
@@ -52,9 +54,13 @@ def _cell(store, cfg, cid, q, down):
     except Exception as e:  # noqa: BLE001 —— 這裡就是要抓「引擎出錯」，只回類別名稱給畫面上的工程備註，不回例外內容
         return {"kind": ERROR, "text": "對話引擎出錯（" + type(e).__name__ + "）"}
     text = runtime.reply_text(r).replace("\n", " ").strip()
-    hit = [b for b in r["reply"]["blocks"] if b.get("core_down")] if isinstance(r["reply"].get("blocks"), list) else []
+    blocks = r["reply"].get("blocks") or []
+    hit = [b for b in blocks if b.get("core_down")]
+    rest = [b for b in blocks if not b.get("core_down") and b.get("kind") != "greet" and (b.get("text") or "").strip()]
     trace_down = [x["system"] for x in (r["trace"].get("core_down") or [])]
-    if hit or (not r["meta"]["ok"] and trace_down):
+    if hit and rest:
+        kind = MIXED
+    elif hit or (not r["meta"]["ok"] and trace_down):
         kind = DOWN
     elif r["trace"].get("degraded"):  # 回答本身少了一項輔助資料（回覆有另外說明）
         kind = PARTIAL
@@ -90,6 +96,8 @@ def run(store):
         cfg = store.snapshot()
         custs = cfg.get("mock_customers") or {}
         qs = [(c, q, t) for c, q, t in QUESTIONS if c in custs]
+        if not qs:
+            raise LookupError("沒有示範客戶可以演練（這個環境的設定裡沒有模擬客戶）")
         cols = [("", "全部正常")] + [(k, v["name"]) for k, v in connectors.SYSTEMS.items()]
         rows = []
         for cid, q, topic in qs:
@@ -104,11 +112,12 @@ def run(store):
         for sid, name in cols[1:]:
             n = {k: sum(1 for r in rows if r["cells"][sid]["kind"] == k) for k in LABEL}
             summary.append({"system": sid, "name": name, "what": connectors.SYSTEMS[sid]["what"], "counts": n, "total": len(rows),
-                            "still": n[OK] + n[PARTIAL]})
+                            "still": n[OK] + n[PARTIAL], "answered": n[OK] + n[PARTIAL] + n[MIXED]})
         out = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "rev": getattr(store, "rev", None), "ms": round((time.perf_counter() - t0) * 1000),
                "columns": [{"id": sid or "none", "name": name} for sid, name in cols], "rows": rows, "summary": summary, "labels": LABEL,
                "errors": sum(s["counts"][ERROR] for s in summary), "cells": len(rows) * (len(cols) - 1),
-               "note": "只用模擬資料、在設定快照上跑，不寫對話紀錄；斷線只加在這次演練自己的連接器上，不影響正在服務的客戶，也不打行內系統"}
+               "note": "只用模擬資料、在設定快照上跑，不寫對話紀錄；斷線只加在這次演練自己的連接器上，不影響正在服務的客戶，也不打行內系統。"
+                       "檢查的是會不會當掉、會不會照實說查不到，不是每一句內容都對（內容由題庫與審查把關）"}
         LAST.clear()
         LAST.update(out)
         return out

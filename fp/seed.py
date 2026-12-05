@@ -362,7 +362,8 @@ SKILLS = [
      "steps": [{"tool": "recent_transaction", "as": "t"}, {"tool": "card_status", "as": "cs"}],
      "reply": [
          {"text": "了解，這類交易疑問會由**專員**協助您確認與處理，我不會自行判定。"},
-         {"when": "not cs.named", "kind": "cont", "text": "您最近一筆交易是 {t.date|md} {t.merchant} {t.amount|nt}（{t.card|card}）。"},
+         {"when": "not cs.named and not t.unknown", "kind": "cont", "text": "您最近一筆交易是 {t.date|md} {t.merchant} {t.amount|nt}（{t.card|card}）。"},
+         {"when": "not cs.named and t.unknown", "kind": "cont", "text": "目前查不到您的交易明細，是哪一筆交易會由專員協助您確認。"},
          {"when": "not cs.frozen and cs.can_act and cs.card", "action": "{'先暫停全部卡片' if cs.all else '先暫停這張卡'}", "text": "如果擔心還會被刷，可以先**暫停您的{cs.card}**（暫停後新的刷卡會被拒絕，之後可以恢復），再由專員處理這筆交易。"},
          {"when": "not cs.frozen and (not cs.can_act or not cs.card)", "text": "如果擔心還會被刷，請按「轉接專員」，由專員先幫您暫停卡片。"},
          {"when": "cs.frozen", "text": "您的{cs.card}目前已經暫停交易，新的刷卡會被拒絕。"},

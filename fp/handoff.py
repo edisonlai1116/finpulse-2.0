@@ -468,23 +468,18 @@ def _agents(cfg):
 
 
 def _outage_md(store):
-    """行內系統斷線影響範圍：用最近一次結果；這台還沒跑過就當場跑一次（模擬資料、不寫對話紀錄）。"""
+    """行內系統斷線影響範圍：只放最近一次結果（下載交接包不代跑演練；演練要有權限的人在畫面上跑，並寫稽核）。"""
     im = outage.last(store)
-    if not im:
-        try:
-            im = outage.run(store)
-        except Exception:  # noqa: BLE001 —— 正在跑或其他原因：交接包照樣產生，這段改寫「到畫面上跑」
-            im = None
     L = ["## 五、行內系統斷線影響範圍", ""]
     if not im:
         return L + ["這台伺服器還沒跑過。到管理平台「系統架構 → 行內系統怎麼接 → 斷線影響範圍」按「跑一次」。", ""]
     L += [f"{im['at']} 實測・{len(im['summary'])} 個系統 × {len(im['rows'])} 題（{im['note']}）。"
           + ("**設定在那之後改過，請重跑。**" if im.get("stale") else ""), "",
-          _md_table(["系統斷線", "照常", "照常・少一項", "改說查不到", "出錯"],
-                    [(x["name"], x["counts"]["ok"], x["counts"]["partial"], x["counts"]["down"], x["counts"]["error"]) for x in im["summary"]]), "",
+          _md_table(["系統斷線"] + [outage.LABEL[k] for k in outage.LABEL],
+                    [(x["name"],) + tuple(x["counts"][k] for k in outage.LABEL) for x in im["summary"]]), "",
           _md_table(["問題"] + [c["name"] if c["id"] != "none" else "全部正常" for c in im["columns"]],
                     [(f"{r['topic']}（{r['question']}）",) + tuple(outage.LABEL.get(r["cells"][c["id"]]["kind"], "") for c in im["columns"]) for r in im["rows"]]), "",
-          "「改說查不到」＝用到這個系統的那一段照實說查不到、給轉專員（盜刷、遺失給 24 小時專線），不猜數字、不當成「沒有」；"
+          "「改說查不到」＝整則照實說查不到、給轉專員（盜刷、遺失給 24 小時專線），不猜數字、不當成「沒有」；「部分查不到」＝同一則裡用到它的那段說查不到、其他段照常；"
           "「照常・少一項」＝答得出來，回覆會說明查不到的那一項。推薦只跳過要用到查不到資料的規則；客戶主檔或發卡系統斷線時不推。", ""]
     return L
 

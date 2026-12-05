@@ -588,7 +588,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             out["guards"].append(f"這段對話處理過「{was_quiet}」→ 客戶問推薦也先不推，改由專員說明")
         if session.get("quiet") and cross and rec["list"]:
             trace["reco"]["excluded"].append({"offer": "全部推薦", "reason": f"這段對話處理過「{session['quiet']}」→ 這段對話不再推銷"})
-        if cross and risk != "高" and not plan["resumed"] and not handoff and not session.get("quiet"):
+        said_down = [b for b in out["blocks"] if b.get("core_down")]
+        if said_down and cross and rec["list"]:  # 這一則才說了「查不到、先不回答」：下面不接推銷（容易接著講出剛說查不到的事）
+            trace["reco"]["excluded"].append({"offer": "全部推薦", "reason": "這一則有部分查不到 → 不接推薦"})
+        if cross and risk != "高" and not plan["resumed"] and not handoff and not session.get("quiet") and not said_down:
             proactive = next((r for r in rec["list"] if set(r["contexts"]) & set(skills_run)), None)
             said = " ".join(b["text"] for b in out["blocks"])
             named = [n for n in re.findall(r"「([^」]{2,30})」", proactive["text"])] if proactive else []
@@ -611,6 +614,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                   and not guards.doc_inject(cfg, m)]  # 間接注入（G14）：整筆的文字欄位都看（含來源）
             mk.sort(key=lambda m: (topic in m["topics"], m["date"]), reverse=True)
             insight = {"segment": f["segment"], "personas": f["personas"], "aum": expr.fmt_wan(f["aum"]),
+                       "partial": [connectors.SYSTEMS.get(k, {}).get("name", k) for k in (rec.get("missing") or [])],  # 有系統查不到：客群標籤可能少了幾個
                        "top": [] if session.get("quiet") else [{"offer": r["offer"], "why": r["why"]} for r in all_rec["list"][:3]],
                        "market": mk[0] if mk else None}
         span("personalize.nbo", "reco", ts, picked=proactive and proactive["offer_id"], excluded=len(trace["reco"]["excluded"]))
@@ -783,6 +787,12 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                               "refs": [[p_.get("id"), p_["heading"]] for p_ in kb["passages"]]}
         if kb.get("via") == "graph":  # 由關聯圖回答：記下走過的關係與用到的事實
             trace["retrieval"].update(path=kb.get("path", ""), facts=[p_["text"] for p_ in kb["passages"]])
+    seen_down = set()
+    for b_ in list(out["blocks"]):  # 同一句裡兩個情境都查不到同一個系統（例如帳單＋分期）：「查不到」只說一次
+        if b_.get("core_down"):
+            if b_["text"] in seen_down:
+                out["blocks"].remove(b_)
+            seen_down.add(b_["text"])
     kb_gap = locals().get("kb_gap")
     ok = (bool(skills_run) or bool(courtesy) or pii_only or out_scope) and not unknown and not blocked and not bad and kb_gap is None \
         and not any(b.get("core_down") for b in out["blocks"])

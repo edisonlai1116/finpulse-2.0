@@ -419,9 +419,13 @@ def benefit_status(ctx, kind="lounge"):
 
 @tool("recent_transaction")
 def recent_transaction(ctx):
-    t = ctx.bank.transactions(ctx.cid)[-1]
+    tx, miss = ctx.soft([], ctx.bank.transactions, ctx.cid)  # 帳務查不到：盜刷照樣先給暫停（發卡系統還在），只是不說最近一筆是哪筆
+    if miss or not tx:
+        ctx.access("帳務系統", "最近一筆交易", "查不到" if miss else "沒有交易")
+        return {"date": "", "merchant": "", "amount": 0, "card": "", "unknown": True}
+    t = tx[-1]
     ctx.access("帳務 T24", "最近一筆交易", f"{t['merchant']} {expr.fmt_nt(t['amount'])}")
-    return t
+    return dict(t, unknown=False)
 
 
 RESTORE_WORDS = ("恢復", "解除暫停", "找到了", "卡片找到", "卡找到", "解凍")
@@ -538,7 +542,11 @@ def card_status(ctx):
     recent = (ctx.session.get("card_ctx") or {}).get("card")  # 前一兩句剛講過哪張卡（「我的幣倍卡掉了」→「要怎麼掛失」）
     if restore and recent == "*":  # 剛暫停全部、客戶說「找到一張了」：不能當成全部恢復，要問是哪一張
         recent = None
-    card = said or (ctx.bank.target_card(ctx.cid) if any(w in t for w in DISPUTE_WORDS) else None) \
+    dispute = any(w in t for w in DISPUTE_WORDS)
+    target, tx_miss = ctx.soft(None, ctx.bank.target_card, ctx.cid) if dispute and not said else (None, False)
+    if tx_miss and len(held) > 1:  # 盜刷但查不到最近一筆是哪張（帳務斷線）：止血優先，提供暫停全部卡片
+        target = "*"
+    card = said or target \
         or (frozen_ids[0] if restore and len(frozen_ids) == 1 else None) or (recent if recent in held or (recent == "*" and len(held) > 1) else None) \
         or (held[0] if len(held) == 1 else None)
     every = card == "*"
@@ -699,11 +707,9 @@ def recommend_card(ctx):
         top = sorted(by.items(), key=lambda e: -e[1])[:3]
         ctx.access("帳務 T24", "近兩個月消費結構", "、".join(f"{k} {round(v / f['total'] * 100)}%" for k, v in top))
     pick = next((i for i in r["list"] if i["type"] == "卡片"), None)
-    if not pick and r["down"]:  # 有規則因為查不到資料被跳過：不能說「持有的卡已經符合需求」（那是半套資料的結論），改說查不到
-        raise Unavailable(f"{SYSTEMS[r['down'][0]]['name']}暫時查不到（推薦要用到）", r["down"][0])
-    for sid in r["down"]:  # 找得到推薦、但有規則因為查不到資料被跳過：記進軌跡（推的是其他規則命中的）
-        if sid not in ctx.degraded:
-            ctx.degraded.append(sid)
+    card_down = [e["system"] for e in r["excluded"] if e.get("system") and e.get("type") == "卡片"]
+    if not pick and card_down:  # 有「推卡」的規則因為查不到資料被跳過：不能說「持有的卡已經符合需求」（半套資料的結論），改說查不到
+        raise Unavailable(f"{SYSTEMS[card_down[0]]['name']}暫時查不到（推薦要用到）", card_down[0])
     if not pick:
         return {"found": False}
     ctx.session.setdefault("shown", []).append(pick["offer_id"])

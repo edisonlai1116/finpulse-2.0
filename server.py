@@ -2023,8 +2023,10 @@ def connectors_impact(req):
         r = outage.run(STORE)
     except RuntimeError:
         raise Http(409, "另一份影響範圍演練正在跑，請稍後再看結果")
+    except LookupError as e:
+        raise Http(400, str(e))
     STORE.audit(req.user, "斷線影響範圍演練", f"{len(r['summary'])} 個行內系統 × {len(r['rows'])} 題",
-                "；".join(f"{s['name']}斷線：{s['still']}／{s['total']} 照常" for s in r["summary"]) + f"；出錯 {r['errors']} 格")
+                "；".join(f"{s['name']}斷線：{s['still']}／{s['total']} 照常" for s in r["summary"]) + f"；引擎出錯 {r['errors']} 格")
     return {"impact": outage.last(STORE)}
 
 

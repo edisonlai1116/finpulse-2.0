@@ -312,6 +312,22 @@ class DegradeTest(unittest.TestCase):
         h = runtime.home(self.s, "C001")
         self.assertNotIn("partial", h)
 
+    def test_fraud_when_billing_down_still_offers_freeze(self):
+        """帳務斷線（查不到最近一筆交易）：發卡系統還在，盜刷照樣先給暫停按鈕（持多張就暫停全部），不說「沒辦法暫停」。"""
+        cfg = self.s.snapshot()
+        r = runtime.turn(self.s, "C001", "這筆不是我刷的", log=False, bank=connectors.MockBank(cfg, down={"billing": "斷線"}))
+        t = runtime.reply_text(r)
+        self.assertNotIn("沒辦法在這裡幫您暫停", t)
+        self.assertIn("查不到您的交易明細", t)
+        self.assertTrue(any("暫停" in a for a in r["reply"]["actions"]), r["reply"]["actions"])
+        self.assertTrue(r["meta"]["handoff"])
+
+    def test_apply_when_activity_down_not_refused(self):
+        """活動登錄斷線不影響「要辦卡」：被跳過的是活動類規則，不是推卡的規則，不能整段說查不到。"""
+        cfg = self.s.snapshot()
+        r = runtime.turn(self.s, "C001", "我要辦卡", log=False, bank=connectors.MockBank(cfg, down={"campaigns": "斷線"}))
+        self.assertNotIn("查不到您的活動登錄資料", runtime.reply_text(r))
+
     def test_reco_skill_does_not_claim_needs_met_on_partial_data(self):
         """推薦辦卡：規則因為查不到資料被跳過、又沒有其他推薦時，不能說「持有的卡已經符合需求」。"""
         cfg = self.s.snapshot()
@@ -338,6 +354,8 @@ class DegradeTest(unittest.TestCase):
         self.assertIn(rows["App 首頁推薦"]["billing"]["kind"], ("ok", "partial"))
         self.assertEqual(rows["App 首頁推薦"]["cards"]["kind"], "down")
         self.assertIn("02-2528-7776", rows["盜刷（急事）"]["cards"]["text"] + rows["卡片遺失（急事）"]["cards"]["text"])
+        self.assertEqual(rows["回饋規則（公開資訊）"]["campaigns"]["kind"], "mixed")  # 個人累積查不到、公開規則照講：不能整格算查不到
+        self.assertNotIn("要先完成指定任務", rows["出國刷哪張"]["billing"]["text"])  # 剛說查不到，下面不接同主題的推薦
         for s_ in im["summary"]:
             self.assertGreater(s_["still"], 0, s_["name"])
         self.assertFalse(outage.last(self.s)["stale"])

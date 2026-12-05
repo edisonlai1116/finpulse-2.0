@@ -169,7 +169,8 @@ def recommend(cfg, bank, cid, x=None, shown=()):
             from .connectors import SYSTEMS
             if e.system not in down:
                 down.append(e.system)
-            excluded.append({"rule": r["name"], "offer": offer["name"], "reason": f"需要的{SYSTEMS.get(e.system, {}).get('name', '行內系統')}資料查不到，這條先不推"})
+            excluded.append({"rule": r["name"], "offer": offer["name"], "reason": f"需要的{SYSTEMS.get(e.system, {}).get('name', '行內系統')}資料查不到，這條先不推",
+                             "system": e.system, "type": offer.get("type", "")})
             continue
         if item is None:
             continue
