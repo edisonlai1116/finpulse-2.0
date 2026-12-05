@@ -171,6 +171,8 @@ def board(store, cfg, since=0, n=40, poc=None):
     kpi["miss"] = miss
     kpi.update(nudge_sent=nb.get("已送出", 0) + nb.get("已點開", 0), nudge_open=nb.get("已點開", 0), nudge_blocked=nb.get("被擋下", 0))
     res = {"top": agg["top"], "kpi": kpi}
+    if r.get("catching_up"):  # 升級或還原後還在背景補算：數字只算到一部分，畫面標「補算中」
+        kpi["catching_up"] = r["catching_up"]
     kpi["excluded"] = rollup.get(r, "c.excl")
     if since and since >= agg["top"]:  # 沒有新對話：只回數字（最常見的輪詢），不讀對話與軌跡
         return res

@@ -14,12 +14,14 @@
 import json
 import re
 import sqlite3
+import threading
 import time
 
 from . import live
 
 VERSION = 3  # 計數器的定義改了就加一（3：多 Agent 交接次數、沿用脈絡），下次讀的時候整份重算
 BATCH = 5000
+READ_BATCHES = 2  # 有人來看（總覽、看板輪詢、/metrics）時最多當場補幾批；更多的交給背景補，畫面先顯示「補算中」
 SETTLE_S = 120
 # 回覆時間的桶子上緣（毫秒）。規則模式多在 5–100 毫秒、接模型在 1–10 秒；最後一桶是「更久」
 # 驗收門檻（5 秒）附近切細，P95 估得準；畫面一律標「約」
@@ -213,13 +215,76 @@ def refresh(store, max_batches=None):
     return done
 
 
-def read(store):
-    """先補算新的，再回傳全部計數器（dict）。另外即時數：模擬幾則、待審幾則（會變動，用索引數）。"""
+_bg = {}
+_bg_lock = threading.Lock()
+
+
+def _catch_up(store):
+    """背景補算（一次一批、批與批之間放開鎖）：升級、還原備份、改了計算方式後有幾十萬則要重算時，
+    不讓來看總覽的那個請求自己算完（舊做法要等好幾秒，期間輪詢一直疊上來）。同一個資料庫連線只跑一條。"""
+    key = id(store)
+    with _bg_lock:
+        if key in _bg:
+            return
+        _bg[key] = True
+
+    def run():
+        try:
+            while True:
+                try:
+                    refresh(store, max_batches=1)
+                except sqlite3.OperationalError:  # 別台拿著寫入鎖：等一下再補
+                    time.sleep(0.5)
+                    continue
+                if backlog(store) <= BATCH:
+                    break
+                time.sleep(0.02)  # 讓客戶的發問插隊
+        except Exception:  # noqa: BLE001 —— 資料庫被關掉（例如容量實測的副本）就停；下次有人來看會再啟動
+            pass
+        finally:
+            with _bg_lock:
+                _bg.pop(key, None)
+    threading.Thread(target=run, name="rollup-catchup", daemon=True).start()
+
+
+def backlog(store):
+    """水位線之後還有幾則還沒進計數器（主鍵範圍數，很快）。最後幾則可能只是還在寫，不算落後。"""
+    wm = int(_load(store).get("@c", 0))
+    return store.q("SELECT COUNT(*) n FROM conversations WHERE id > ?", (wm,))[0]["n"]
+
+
+def busy(store):
+    return id(store) in _bg
+
+
+def wait(store, timeout=120):
+    """等背景補算做完（容量實測、單元測試用）。"""
+    t = time.time() + timeout
+    while busy(store) and time.time() < t:
+        time.sleep(0.05)
+
+
+def warm(store):
+    """伺服器啟動時呼叫：落後很多就先在背景補，第一位來看總覽的人不用等。"""
     try:
-        refresh(store)
+        if backlog(store) > BATCH:
+            _catch_up(store)
+    except sqlite3.OperationalError:
+        pass
+
+
+def read(store):
+    """先補算新的（最多 READ_BATCHES 批），再回傳全部計數器（dict）。落後太多時其餘交給背景補，
+    回傳的 catching_up 告訴畫面「補算中」（數字會再增加）。另外即時數：模擬幾則、待審幾則（會變動，用索引數）。"""
+    try:
+        refresh(store, max_batches=READ_BATCHES)
     except sqlite3.OperationalError:  # 另一台正拿著寫入鎖（多台共用資料庫）：這次先回目前的數字，下次再補
         pass
     r = _load(store)
+    left = store.q("SELECT COUNT(*) n FROM conversations WHERE id > ?", (int(r.get("@c", 0)),))[0]["n"]
+    if left > BATCH:
+        _catch_up(store)
+        r["catching_up"] = {"left": left, "done": get(r, "c.n")}
     r["sim"] = store.q("SELECT COUNT(*) n FROM conversations WHERE simulated=1")[0]["n"]
     r["pending_reviews"] = store.q("SELECT COUNT(*) n FROM conversations WHERE review_status='待審'")[0]["n"]
     r["reviews_done"] = store.q("SELECT COUNT(*) n FROM conversations WHERE review_status NOT IN ('', '待審')")[0]["n"]

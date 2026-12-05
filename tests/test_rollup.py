@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
@@ -61,6 +62,28 @@ class RollupTest(unittest.TestCase):
         b = live.board(self.s, self.cfg)
         self.assertEqual(b["kpi"]["n"], len(QS) + 3)
         self.assertEqual(sum(b["kpi"]["miss"].values()), self.s.q("SELECT COUNT(*) n FROM conversations WHERE ok=0")[0]["n"])
+
+    def test_big_backlog_is_filled_in_background(self):
+        """升級或還原後落後很多：來看的人只當場補幾批、畫面標「補算中」，其餘背景補完，結果和整份讀一遍一樣。"""
+        self.ask()
+        self.ask()
+        old = (rollup.BATCH, rollup.READ_BATCHES)
+        rollup.BATCH, rollup.READ_BATCHES = 2, 1
+        try:
+            rollup.invalidate(self.s)
+            with mock.patch.object(rollup, "_catch_up") as cu:  # 先看「當場只補一批」：背景先不動
+                r = rollup.read(self.s)
+                self.assertTrue(cu.called)
+                self.assertEqual(rollup.get(r, "c.n"), 2)
+                self.assertGreater(r["catching_up"]["left"], 2)
+                self.assertIn("catching_up", live.board(self.s, self.cfg, since=10 ** 9)["kpi"])  # 看板標「補算中」
+                self.assertTrue(metrics.summary(self.s)["catching_up"])
+            rollup.read(self.s)  # 真的啟動背景補算
+            rollup.wait(self.s, 30)
+            r = self.check_equal()
+            self.assertNotIn("catching_up", r)
+        finally:
+            rollup.BATCH, rollup.READ_BATCHES = old
 
     def test_events_counted(self):
         self.ask(4)

@@ -3444,6 +3444,7 @@ def main():
         _later(45, _perm_boot)  # 每次啟動自動做一次角色 × 功能的權限實測（子程序、記憶體資料庫，約 5 秒），合規舉證一定是這一版程式的結果
     dbbackup.start(STORE, __version__)  # 設了 FP_DB_BACKUP_DIR 才開：每天線上備份資料庫一次（多台只有一台做）
     retention.start(STORE)  # 個資保存期限：每天到點把到期的對話內容去識別化、其他紀錄刪除（多台時只有一台在跑）
+    rollup.warm(STORE)  # 監控計數器落後很多（升級、還原備份後）：先在背景補，第一位來看總覽的人不用等
     secalert.start(STORE)  # 資安告警：待送清單在資料庫，背景送到 FP_ALERT_WEBHOOK／郵件，送不出去會重試
     anchor.start(STORE)  # 稽核鏈尾定期送到外部（FP_AUDIT_ANCHOR）＋背景驗證，被刪尾或重算會發資安告警
     threading.Thread(target=lambda: rollup.refresh(STORE), daemon=True).start()  # 舊資料庫升級後第一次：在背景把監控計數器補算好（每批放開鎖，不擋發問）

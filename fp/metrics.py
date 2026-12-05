@@ -22,7 +22,7 @@ def summary(store):
     ag_names = {a["id"]: a["name"] for a in cfg["agents"].values()}
     last_eval = store.q("SELECT passed,total,at FROM evalruns ORDER BY id DESC LIMIT 1")
     return {
-        "conversations": n, "simulated": r["sim"],
+        "conversations": n, "simulated": r["sim"], "catching_up": r.get("catching_up"),
         "answer_rate": pct(rollup.get(r, "c.ok")),
         "fallback_rate": pct(rollup.get(r, "c.fb")),
         "handoff_rate": pct(rollup.get(r, "c.ho")),
