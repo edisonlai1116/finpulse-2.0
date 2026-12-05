@@ -1741,12 +1741,35 @@ def handoff_get(req):
     return Raw(data, "application/zip", name)
 
 
+STEPUP_DRILL_ROLES = ("admin", "risk", "data")
+_STEPUP_LOCK = threading.Lock()
+
+
+@route("POST", "/api/stepup/drill")
+def stepup_drill(req):
+    """交易驗證攻擊演練：設定的記憶體副本＋模擬的行內身分系統，走一次「恢復卡片」的交易驗證，再試 10 種攻擊。不寫入任何客戶資料。"""
+    if req.user.get("role") not in STEPUP_DRILL_ROLES:
+        raise governance.Forbidden(f"交易驗證演練給系統管理員、風控法遵、數據團隊，{req.user.get('role_name', '')}沒有這個權限")
+    if prod_env() or connectors.mode() != "mock":
+        raise Http(400, "正式環境或接了行內系統時不在這裡演練；請在測試環境用合約測試與 tools/customer_token.py 驗證")
+    if not _STEPUP_LOCK.acquire(blocking=False):  # 同時只跑一份（第一次要產生演練金鑰，約 1–2 秒）
+        raise Http(409, "已經有一份演練在跑，請稍候")
+    try:
+        d = stepup.drill(STORE.snapshot())
+    except ValueError as e:
+        raise Http(400, str(e))
+    finally:
+        _STEPUP_LOCK.release()
+    STORE.audit(req.user, "交易驗證攻擊演練", d["action"], f"{d['blocked']}／{d['attacks']} 種攻擊擋下" + ("，符合預期" if d["all_ok"] else "，有不符合預期的項目"))
+    return d
+
+
 PERM_RUN_ROLES = ("admin", "risk", "data", "manager")  # 稽核是唯讀角色：看得到結果，不能啟動（入口統一擋 POST）
 
 
 @route("GET", "/api/perm")
 def perm_get(req):
-    """角色 × 功能的權限實測結果（最近一次）＋和版本庫「核定權限表」的比對。"""
+    """角色 × 功能的權限實測結果（最近一次）＋和版本庫「權限基準表」的比對。"""
     res = permmatrix.load(STORE)
     out = {"can_run": req.user.get("role") in PERM_RUN_ROLES, "running": permmatrix._LOCK.locked(), "baseline": bool(permmatrix.baseline())}
     if res:
@@ -1761,14 +1784,16 @@ def perm_run(req):
         raise governance.Forbidden(f"權限實測給系統管理員、風控法遵、數據團隊與主管執行，{req.user.get('role_name', '')}可以看結果")
     try:
         res = permmatrix.run(cfg=STORE.snapshot())
-    except RuntimeError as e:
+    except permmatrix.ProbeFailed as e:
+        raise Http(503, str(e))
+    except RuntimeError as e:  # 正在跑、剛跑過（冷卻中）
         raise Http(409, str(e))
     except subprocess.TimeoutExpired:
         raise Http(503, "權限實測逾時，請稍後再試")
     permmatrix.save(STORE, res)
     s = permmatrix.summarize(res)
     STORE.audit(req.user, "執行權限實測", f"{s['entries']} 個入口 × {len(res['roles'])} 個角色",
-                "和核定權限表一致" if s["match"] else f"和核定權限表不一致 {len(s['diff'])} 處、伺服器錯誤 {len(s['errors'])} 次")
+                "和權限基準表一致" if s["match"] else f"和權限基準表不一致 {len(s['diff'])} 處、無法判定 {len(s['errors'])} 次")
     return {"res": res, "summary": s, "can_run": True, "baseline": bool(permmatrix.baseline())}
 
 
@@ -1781,7 +1806,7 @@ def _perm_boot():
     permmatrix.save(STORE, res)
     s = permmatrix.summarize(res)
     STORE.audit("system", "權限實測（啟動時自動）", f"{s['entries']} 個入口 × {len(res['roles'])} 個角色",
-                "和核定權限表一致" if s["match"] else f"和核定權限表不一致 {len(s['diff'])} 處、伺服器錯誤 {len(s['errors'])} 次")
+                "和權限基準表一致" if s["match"] else f"和權限基準表不一致 {len(s['diff'])} 處、無法判定 {len(s['errors'])} 次")
 
 
 RETENTION_RUN_ROLES = ("admin", "risk")

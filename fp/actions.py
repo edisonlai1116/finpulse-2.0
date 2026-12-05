@@ -175,7 +175,8 @@ class StepUpNeeded(ActionError):
         self.code, self.level = e.code, e.level
 
 
-def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=None, step_up=None):
+def _authorize(store, cfg, user, cid, name, channel, conv_id, token, step_up, jwks=None):
+    """執行前的所有把關（同意代碼、工具與 Agent 授權、對象沒變、交易驗證）。不寫入任何客戶資料；交易驗證演練也只跑到這裡。"""
     a = catalog(cfg).get(name)
     if not a:
         raise ActionError(f"沒有這個動作：{name}")
@@ -197,13 +198,21 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
         store.audit(user, "代辦同意驗證失敗", f"{cid}：{name}", "確認之後卡片狀態變了（確認的對象和現在要辦的不同）")
         raise ActionError("卡片狀態剛剛有變動（例如另一個通路已經處理），為了安全請重新確認一次")
     lv, amr = level(cfg, name, channel), []
-    if lv:  # 交易驗證：綁定這次的確認文字、同意代碼與對象（動態連結）；失敗不作廢同意代碼，客戶重新驗證就好
+    if lv:  # 交易驗證：綁定這次的確認文字、同意代碼與對象（動態連結）；失敗不作廢同意代碼，客戶重新驗證就好——但連錯太多次就作廢
         try:
-            amr = stepup.verify(store, step_up, cid, stepup.digest(cid, name, asked["shown"], asked["hash"], tgt), lv)
+            amr = stepup.verify(store, step_up, cid, stepup.digest(cid, name, asked["shown"], asked["hash"], tgt), lv, jwks=jwks)
         except stepup.StepUpError as e:
             if e.code == "step_up_invalid":
                 store.audit(user, "交易驗證失敗", f"{cid}：{name}", str(e))
+                if stepup.fail(store, asked["id"]) >= stepup.MAX_FAILS and _consume(store, asked["id"]):
+                    store.audit(user, "交易驗證連續失敗，同意作廢", f"{cid}：{name}", f"同一次同意連續 {stepup.MAX_FAILS} 次驗證不對（可能有人在試）")
+                    e = stepup.StepUpError("step_up_invalid", f"連續 {stepup.MAX_FAILS} 次驗證不對，這次同意已作廢；請重新確認後再驗證", lv)
             raise StepUpNeeded(e)
+    return a, asked, tgt, lv, amr, agents, c
+
+
+def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=None, step_up=None):
+    a, asked, tgt, lv, amr, agents, c = _authorize(store, cfg, user, cid, name, channel, conv_id, token, step_up)
     asked["verified"] = (stepup.LEVELS[lv]["name"] + "（" + "、".join(amr) + "）") if lv else ("行員依作業程序核對客戶身分" if a.get("verify") else "")
     asked["targets"] = tgt
     bank = connectors.bank(cfg)

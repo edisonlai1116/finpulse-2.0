@@ -210,15 +210,15 @@ def evidence(store, cfg, active=None, facts=None):
 
 
 def _perm(store):
-    """最近一次角色 × 功能權限實測（fp/permmatrix.py）：真的用每個角色呼叫每個入口，和版本庫的核定權限表比對。"""
+    """最近一次角色 × 功能權限實測（fp/permmatrix.py）：真的用每個角色呼叫每個入口，和版本庫的權限基準表比對。"""
     from . import permmatrix
     res = permmatrix.load(store)
     if not res:
         return None
     s = permmatrix.summarize(res)
-    return {"at": res.get("at", ""), "entries": s["entries"], "writes": s["writes"], "calls": s["calls"], "roles": len(res.get("roles", [])),
-            "match": s["match"], "diff": len(s["diff"]), "errors": len(s["errors"]), "auditor_ok": s["auditor_write_blocked"],
-            "open_all": len(s["open_all"]), "open_unexplained": len([x for x in s["open_all"] if not x["why"]]), "baseline": s["baseline"]}
+    return {"at": res.get("at", ""), "entries": s["entries"], "calls": s["calls"], "roles": len(res.get("roles", [])),
+            "match": s["match"], "diff": len(s["diff"]), "errors": len(s["errors"]), "auditor_ok": s["auditor_write_blocked"], "tester_ok": s["tester_ok"],
+            "open_all": len(s["open_all"]), "open_unexplained": len([x for x in s["open_all"] if not x["why"]]), "baseline": s["baseline"], "stale": s["stale"]}
 
 
 def _keys(store, cfg):
@@ -394,11 +394,12 @@ def sec_rows(e, rt, rt_ok):
               OK if (e.get("perm") or {}).get("match") and not (e.get("perm") or {}).get("open_unexplained") else PART,
               f"角色 {e['roles']} 個（唯讀 {e['roles_ro']}、只限對話 {e['roles_front']}）；系統管理員 {e['admins']} 位；看得到稽核紀錄的角色：{'、'.join(e['audit_readers'])}；"
               + (lambda p: f"權限實測 {p['at']}：{p['entries']} 個入口 × {p['roles']} 個角色＝{p['calls']:,} 次真的呼叫，"
-                 + ("和核定權限表一致" if p["match"] else f"和核定權限表不一致 {p['diff']} 處、伺服器錯誤 {p['errors']} 次")
-                 + f"；稽核角色寫入一律被擋：{'是' if p['auditor_ok'] else '否'}；所有後台角色都能用的動作 {p['open_all']} 個（都已寫明原因）" if p
+                 + ("和權限基準表一致" if p["match"] else f"和權限基準表不一致 {p['diff']} 處、無法判定 {p['errors']} 次" + ("（" + "；".join(p["stale"]) + "）" if p["stale"] else ""))
+                 + f"；稽核角色寫入一律被擋：{'是' if p['auditor_ok'] else '否'}；試用同仁只通過白名單：{'是' if p['tester_ok'] else '否'}"
+                 + f"；所有後台角色都能用的動作 {p['open_all']} 個" + ("（都已寫明原因）" if not p["open_unexplained"] else f"（{p['open_unexplained']} 個沒寫原因）") if p
                  else "還沒有權限實測結果（帳號與權限 → 權限實測）")(e.get("perm")),
               "；".join(x for x in (("還沒有權限實測結果" if not e.get("perm") else ""),
-                                     ("實測結果和核定權限表不一致，請到「帳號與權限 → 權限實測」確認" if e.get("perm") and not e["perm"]["match"] else ""),
+                                     ("實測結果和權限基準表不一致或已過期，請到「帳號與權限 → 權限實測」重新實測並確認" if e.get("perm") and not e["perm"]["match"] else ""),
                                      (f"有 {e['perm']['open_unexplained']} 個所有後台角色都能用的動作沒寫原因" if e.get("perm") and e["perm"]["open_unexplained"] else ""),
                                      "實測是在記憶體副本用這個環境的角色設定跑；正式環境的服務帳號與資料庫帳號權限由行內 DBA 與 IAM 管") if x), "roles"),
         _item(S, "防線二｜API 金鑰與服務帳號", "API 金鑰要嚴管：最小範圍、定期輪替、監控異常使用",

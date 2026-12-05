@@ -9,11 +9,11 @@
   所以只驗權限、不真的執行。
 - 要看「是誰的東西」才知道能不能做的（例如核准變更單要看風險等級），每次實測前先在子程序裡建一張全新的，
   不會因為前一個角色已經核准過而誤判。
-- 結果和版本庫裡的「核定權限表」（fp/perm_baseline.json）逐格比對；不一致就是有人改了權限。
-  單元測試每次都跑，新增 API 一定要在 LABELS 寫名稱與分類，並更新核定權限表（人看過才進版本庫）。
+- 結果和版本庫裡的「權限基準表」（fp/perm_baseline.json）逐格比對；不一致就是有人改了權限。
+  單元測試每次都跑，新增 API 一定要在 LABELS 寫名稱與分類，並更新權限基準表（人看過才進版本庫）。
 
-    python -m fp.permmatrix                  實測並和核定權限表比對
-    python -m fp.permmatrix --write-baseline 實測並把結果寫成新的核定權限表（請在變更說明寫為什麼）
+    python -m fp.permmatrix                  實測並和權限基準表比對
+    python -m fp.permmatrix --write-baseline 實測並把結果寫成新的權限基準表（請在變更說明寫為什麼）
 """
 import http.client
 import json
@@ -40,7 +40,7 @@ LABELS = {
     "GET /api/bootstrap": ("其他畫面資料", "載入畫面基本資料"),
     "GET /api/cfg/{x}": ("設定與變更單", "檢視設定"),
     "GET /api/versions/{x}/{x}": ("設定與變更單", "檢視設定的歷史版本"),
-    "POST /api/rollback": ("設定與變更單", "復原到舊版（送變更單，誰能送同上面各類設定）"),
+    "POST /api/rollback": ("設定與變更單", "復原到舊版（以商品實測；其他設定同各自的送出變更）"),
     "GET /api/tools": ("其他畫面資料", "檢視工具清單"),
     "GET /api/changes": ("設定與變更單", "檢視變更單"),
     "POST /api/changes/{n}/approve#中": ("設定與變更單", "核准中風險變更單"),
@@ -95,9 +95,9 @@ LABELS = {
     "POST /api/conversations/{n}/review": ("客戶資料與對話", "審核回覆"),
     "GET /api/learn": ("知識庫與 AI 學習", "檢視 AI 學習建議"),
     "POST /api/learn/run": ("知識庫與 AI 學習", "啟動 AI 學習"),
-    "POST /api/learn/{n}/accept": ("知識庫與 AI 學習", "採用 AI 學習建議（依建議種類）"),
-    "POST /api/learn/{n}/reject": ("知識庫與 AI 學習", "不採用 AI 學習建議（依建議種類）"),
-    "POST /api/learn/{n}/revert": ("知識庫與 AI 學習", "撤回已採用的建議（依建議種類）"),
+    "POST /api/learn/{n}/accept": ("知識庫與 AI 學習", "採用 AI 學習建議（以詞庫建議實測；筆記、題庫建議看各自的編輯者＋主管）"),
+    "POST /api/learn/{n}/reject": ("知識庫與 AI 學習", "不採用 AI 學習建議（以詞庫建議實測）"),
+    "POST /api/learn/{n}/revert": ("知識庫與 AI 學習", "撤回已採用的詞庫建議"),
     "GET /api/unmatched": ("知識庫與 AI 學習", "檢視還不認得的詞"),
     "POST /api/unmatched/map": ("知識庫與 AI 學習", "把不認得的詞歸到概念（送變更單）"),
     "POST /api/unmatched/ignore": ("知識庫與 AI 學習", "忽略不認得的詞"),
@@ -164,6 +164,7 @@ LABELS = {
     "POST /api/reset": ("示範工具", "重置示範資料"),
     "GET /api/perm": ("稽核、合規與交接", "檢視權限實測結果"),
     "POST /api/perm/run": ("稽核、合規與交接", "執行權限實測"),
+    "POST /api/stepup/drill": ("測試、演練與實測", "交易驗證攻擊演練（記憶體副本）"),
     "PUT /api/cfg/{coll}/{x}": ("設定與變更單", "送出變更：{name}"),
     "DELETE /api/cfg/{coll}/{x}": ("設定與變更單", "刪除：{name}"),
 }
@@ -175,9 +176,15 @@ WHY_OPEN = {"POST /api/package/preview": "只比對差異，不寫入", "POST /a
             "POST /api/act": "對話體驗；每次都要客戶按同意", "POST /api/act/stepup-demo": "示範用；設了正式驗章一律不能用"}
 SPECIAL_SETTINGS = {"security": "登入與密碼政策", "sso": "單一登入的 AD 群組對應", "retention": "資料保存期限", "legal_hold": "保全名單"}
 SKIP = {"POST /api/auth/login": "登入頁：還沒登入就要能用（帳號鎖定與限流另外把關）"}
-# 能不能做要看「是哪一個東西」：學習建議看種類（詞庫／筆記／題庫）、復原舊版看是哪類設定（和送出變更同一份政策）
-BY_OBJECT = {"POST /api/learn/{n}/accept": "依建議種類", "POST /api/learn/{n}/reject": "依建議種類", "POST /api/learn/{n}/revert": "依建議種類",
-             "POST /api/rollback": "依設定種類"}
+# 能不能做要看「是哪一個東西」的：每次實測前在子程序裡建一筆全新的（不會因為前一個角色處理過而誤判）
+FIXTURES = {"POST /api/learn/{n}/accept": "learn_pending", "POST /api/learn/{n}/reject": "learn_pending", "POST /api/learn/{n}/revert": "learn_accepted",
+            "POST /api/rollback": "rollback"}
+# 沒有變更政策的設定集合：後台一律不能改（角色與政策本身寫在程式的種子資料，改要走版本發布）
+NO_POLICY = {"roles": "角色定義", "policies": "變更政策本身"}
+# 不在 /api/ 底下、但有權限關卡的入口
+EXTRA = [("GET", "/download/package", "稽核、合規與交接", "下載公司電腦版（含原始碼）"), ("GET", "/download/installer", "稽核、合規與交接", "下載公司電腦版安裝程式")]
+# 不在這張表的入口：不是用登入身分把關，另有測試涵蓋
+OTHER_GATES = "對外 API（/v1，用 API 金鑰＋客戶權杖）、App 嵌入頁（/embed，用一次性開啟票）、監控（/metrics，用監控金鑰）不是用行員登入身分把關，不在這張表：由合約測試、紅隊測試與各自的單元測試涵蓋"
 
 
 def template(pattern):
@@ -203,7 +210,8 @@ def entries(routes, cfg):
             k = f"{method} {key}"
             if method in ("PUT", "DELETE") and key == "/api/cfg/{x}/{x}":
                 g, name = LABELS[f"{method} /api/cfg/{{coll}}/{{x}}"]
-                for coll, pol in sorted(cfg.get("policies", {}).items()):
+                pols = dict(cfg.get("policies", {}), **{c: {"name": n} for c, n in NO_POLICY.items() if c not in cfg.get("policies", {})})
+                for coll, pol in sorted(pols.items()):
                     docs = [("{x}", pol.get("name", coll))] + ([(d, SPECIAL_SETTINGS[d]) for d in SPECIAL_SETTINGS] if coll == "settings" else [])
                     for doc, nm in docs:
                         out.append({"key": f"{method} /api/cfg/{coll}/{doc}", "method": method, "path": f"/api/cfg/{coll}/" + ("probe_doc" if doc == "{x}" else doc),
@@ -221,9 +229,11 @@ def entries(routes, cfg):
             e = {"key": k, "method": method, "path": path, "group": g, "label": name, "fn": fn.__name__}
             if k in SKIP:
                 e["skip"] = SKIP[k]
-            if k in BY_OBJECT:
-                e["by_object"] = BY_OBJECT[k]
+            if k in FIXTURES:
+                e["fixture"] = FIXTURES[k]
             out.append(e)
+    for method, path, g, name in EXTRA:
+        out.append({"key": f"{method} {path}", "method": method, "path": path, "group": g, "label": name, "fn": ""})
     return out
 
 
@@ -236,7 +246,11 @@ def unlabeled(routes, cfg):
 def _sample(path, e, ctx):
     """把路徑參數換成實測用的值：存在的客戶、對話、用戶端；數字參數用不存在的編號（權限要先擋）。"""
     if "fixture" in e:
-        return path.replace("{n}", str(ctx["fixture"](e["fixture"])))
+        v = ctx["fixture"](e["fixture"])
+        if isinstance(v, dict):  # 要放在請求內容裡的（例如復原哪一版）
+            ctx["body"] = v
+            return path
+        return path.replace("{n}", str(v))
     rep = {"/api/versions/{x}/{x}": f"/api/versions/products/{ctx['product']}", "/api/cfg/{x}": "/api/cfg/glossary",
            "/api/chat/pending/{x}": "/api/chat/pending/probe00000000000", "/api/customer/{x}": "/api/customer/C001",
            "/api/demo/customer/{x}": "/api/demo/customer/C001"}
@@ -255,6 +269,7 @@ def _sample(path, e, ctx):
 
 
 def _classify(code, body):
+    """y＝做成了；f＝通過權限檢查，但參數不對或找不到資料；n＝被擋下；demo＝只在示範模式有；e＝無法判定（伺服器錯誤、忙碌、限流）。"""
     msg = ""
     try:
         d = json.loads(body or b"{}")
@@ -263,24 +278,36 @@ def _classify(code, body):
         pass
     if code in (401, 403):
         return ("demo" if "只在示範模式提供" in msg else "n"), msg[:120]
-    if code >= 500 and code != 503:
+    if code == 429 or code >= 500:  # 忙碌、限流、伺服器錯誤：權限檢查有沒有跑到不知道，一律算「無法判定」，不能當成通過
         return "e", msg[:120]
+    if code >= 400:
+        return "f", ""
     return "y", ""
 
 
 def _stub(server):
     """會花時間的動作換成「走到這裡就停」：權限檢查都寫在呼叫它們之前，所以停在這裡＝通過了權限檢查。"""
-    from fp import httpbench, capacity, redteam, graph_bench, learn, population, dbbackup, retention, contract, evals, backup, anchor, oidc
+    from fp import httpbench, capacity, redteam, graph_bench, learn, population, dbbackup, retention, contract, evals, backup, anchor, oidc, package, stepup
 
     def stop(*a, **k):
         raise server.Http(202, "權限實測：已通過權限檢查，不實際執行")
     import fp.permmatrix as me
     for mod, names in ((me, ("run",)), (httpbench, ("run",)), (capacity, ("curve", "monitor")), (redteam, ("run",)), (graph_bench, ("run",)), (learn, ("run",)),
                        (population, ("index_async",)), (dbbackup, ("drill",)), (retention, ("drill", "run")), (contract, ("run",)),
-                       (evals, ("run", "judge_run")), (backup, ("save",)), (anchor, ("drill",)), (oidc, ("drill",))):
+                       (evals, ("run", "judge_run")), (backup, ("save",)), (anchor, ("drill",)), (oidc, ("drill",)), (stepup, ("drill",))):
         for n in names:
             if hasattr(mod, n):
                 setattr(mod, n, stop)
+    package.zip_bytes = lambda root: b"probe"  # 下載公司電腦版：通過權限就回一個小檔，不真的打包
+    package.installer_text = lambda root: "probe"
+
+
+def _pick(cfg, risk):
+    """挑一類「這個風險等級、有人能送」的設定來建待覆核變更單（照這個環境目前的政策，不寫死哪一類）。"""
+    for coll, pol in sorted(cfg.get("policies", {}).items()):
+        if pol.get("risk") == risk and pol.get("editors") and cfg.get(coll) and coll not in ("users", "settings", "api_clients"):
+            return coll, pol["editors"][0]
+    return None, None
 
 
 def probe_here():
@@ -288,7 +315,7 @@ def probe_here():
     sys.path.insert(0, ROOT)
     import server
     from http.server import ThreadingHTTPServer
-    from fp import accounts, governance, runtime
+    from fp import accounts, governance, runtime, learn, __version__
     t0 = time.time()
     st = server.make_store(":memory:", reset=True)
     live = os.environ.get("FP_PERM_CFG")
@@ -304,23 +331,34 @@ def probe_here():
     conv = runtime.turn(st, "C001", "這期卡費多少？", channel="cust")["conv_id"]
     _stub(server)
     accounts.set_mode(st, "accounts")
-    who = {}
-    for rid, r in sorted(cfg["roles"].items()):  # 每個角色一位實測帳號（不依賴這個環境有沒有人掛在那個角色）
-        who[rid] = "probe_" + rid
-        st.put("users", who[rid], {"id": who[rid], "name": f"權限實測（{r.get('name', rid)}）", "role": rid, "dept": "", "enabled": True}, "權限實測")
+    who, sub = {}, {}
+    for rid, r in sorted(cfg["roles"].items()):  # 每個角色一位實測帳號＋一位「送單的人」（四眼原則：送單的人不能核准自己的，所以要分開）
+        who[rid], sub[rid] = "probe_" + rid, "probe_sub_" + rid
+        for uid, nm in ((who[rid], "權限實測"), (sub[rid], "權限實測・送單")):
+            st.put("users", uid, {"id": uid, "name": f"{nm}（{r.get('name', rid)}）", "role": rid, "dept": "", "enabled": True}, "權限實測")
     cfg = st.snapshot()
     roles = [r for r in ROLE_ORDER if r in who] + sorted(r for r in who if r not in ROLE_ORDER)
-    pid, tid = sorted(cfg["products"])[0], sorted(cfg["tools"])[0]
+    pid = sorted(cfg["products"])[0]
+    concept = sorted(cfg["glossary"])[0]
     n = {"i": 0}
 
-    def fixture(kind):  # 每次都建一張全新的待覆核變更單：前一個角色核准過，下一個角色才不會看到「已經處理過」
+    def fixture(kind):  # 每次都建一筆全新的：前一個角色處理過，下一個角色才不會看到「已經處理過」而誤判
         c = st.snapshot()
         n["i"] += 1
-        if kind == "change_中":
-            doc = dict(c["products"][pid], name=c["products"][pid]["name"].split("（實測")[0] + f"（實測{n['i']}）")
-            return governance.submit(st, governance.user_of(st, "u_pm"), "products", pid, doc)["id"]
-        doc = dict(c["tools"][tid], title=c["tools"][tid]["title"].split("（實測")[0] + f"（實測{n['i']}）")
-        return governance.submit(st, governance.user_of(st, "u_data"), "tools", tid, doc)["id"]
+        if kind.startswith("change_"):
+            coll, editor = _pick(c, kind[-1])
+            if not coll:
+                raise RuntimeError(f"這個環境沒有{kind[-1]}風險、可送出的設定類別")
+            doc_id = sorted(c[coll])[0]
+            doc = dict(c[coll][doc_id], probe_note=f"權限實測 {n['i']}")
+            return governance.submit(st, governance.user_of(st, sub[editor]), coll, doc_id, doc)["id"]
+        if kind.startswith("learn_"):
+            status = learn.PENDING if kind == "learn_pending" else learn.ACCEPTED
+            return learn._upsert(st, {}, "glossary", f"probe{n['i']}", "權限實測", {"term": f"實測說法{n['i']}", "concept": concept}, {}, 0.5, "中", "rule", status)
+        if kind == "rollback":
+            v = st.versions("products", pid)
+            return {"coll": "products", "id": pid, "version": v[-1]["version"] if v else 1}
+        raise ValueError(kind)
     ctx = {"fixture": fixture, "conv": conv, "product": pid}
     srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     port = srv.server_address[1]
@@ -338,36 +376,48 @@ def probe_here():
                 # 只驗權限：前面的實測（例如發臨時密碼、鎖定）不能讓下一次被「請先變更密碼」擋在門外
                 st.x("UPDATE credentials SET must_change=0, changed_at=?, fails=0, locked_until=0", (int(time.time()),))
                 token = accounts.start_session(st, who[role], "127.0.0.1")
+                ctx["body"] = None
                 path = _sample(e["path"], e, ctx)
+                body = dict({"customer": "C001"}, **(ctx["body"] or {}))  # 對話體驗類的 API 要指定示範客戶（試用同仁只能用示範客戶）；其他參數不給，看權限會不會先擋
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
                 hdr = {"Cookie": f"{accounts.COOKIE}={token}", "X-FP-Request": "1", "Content-Type": "application/json"}
                 try:
-                    # 對話體驗類的 API 要指定示範客戶（試用同仁只能用示範客戶）；其他參數一律不給，看權限檢查會不會先擋
                     conn.request(e["method"], path + ("&" if "?" in path else "?") + "customer=C001" if e["method"] == "GET" else path,
-                                 body=None if e["method"] == "GET" else b'{"customer": "C001"}', headers=hdr)
+                                 body=None if e["method"] == "GET" else json.dumps(body).encode(), headers=hdr)
                     r = conn.getresponse()
-                    code, body = r.status, r.read()
+                    code, raw = r.status, r.read()
                 finally:
                     conn.close()
-                cls, why = _classify(code, body if "json" in (r.getheader("Content-Type") or "") else b"{}")
+                cls, why = _classify(code, raw if "json" in (r.getheader("Content-Type") or "") else b"{}")
                 row[role] = [cls, code] + ([why] if why else [])
                 if cls == "e":
                     errors.append({"key": e["key"], "role": role, "code": code})
             cells[e["key"]] = row
     finally:
         srv.shutdown()
-    return {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.time() - t0, 1), "mode": "帳號密碼登入（正式環境的狀況）",
+    return {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.time() - t0, 1), "mode": "帳號密碼登入（不含正式環境專屬的設定）",
+            "version": __version__, "baseline_sha": baseline_sha(), "front_api": [list(x) for x in server.FRONT_API],
             "roles": roles, "role_names": {r: cfg["roles"][r]["name"] for r in roles},
-            "items": [{k: e[k] for k in ("key", "method", "group", "label", "skip", "by_object") if k in e} for e in items if e["label"]],
+            "items": [{k: e[k] for k in ("key", "method", "group", "label", "skip") if k in e} for e in items if e["label"]],
             "unlabeled": [e["key"] for e in items if not e["label"]], "cells": cells, "errors": errors,
             "calls": sum(len(v) for v in cells.values())}
 
 
-# ---------------------------------------------------------------- 主程序：開子程序、和核定權限表比對
+# ---------------------------------------------------------------- 主程序：開子程序、和權限基準表比對
 
 def allowed(row):
-    """這一列實測下來哪些角色通過了權限檢查。"""
-    return sorted(r for r, c in row.items() if c[0] == "y")
+    """這一列實測下來哪些角色通過了權限檢查（做成了，或過了權限只是參數不對）。"""
+    return sorted(r for r, c in row.items() if c[0] in ("y", "f"))
+
+
+def baseline_sha():
+    """權限基準表的指紋：實測結果記下當時比對的是哪一版，基準表換了就知道舊結果過期。"""
+    import hashlib
+    try:
+        with open(BASELINE, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:16]
+    except OSError:
+        return ""
 
 
 def baseline():
@@ -379,7 +429,7 @@ def baseline():
 
 
 def compare(res, base=None):
-    """和核定權限表逐格比對。回傳不一致的清單：多開了誰、少了誰、新的入口、核定表有但程式已經沒有的。"""
+    """和權限基準表逐格比對。回傳不一致的清單：多開了誰、少了誰、新的入口、核定表有但程式已經沒有的。"""
     base = baseline() if base is None else base
     names, out = res.get("role_names", {}), []
     labels = {i["key"]: i["label"] for i in res.get("items", [])}
@@ -400,32 +450,58 @@ def compare(res, base=None):
     return out
 
 
+def _front_ok(key, front):
+    m, p = key.split(" ", 1)
+    return p.startswith("/api/auth/") or any(m == fm and (p == fp_ or (fp_.endswith("/") and p.startswith(fp_))) for fm, fp_ in front)
+
+
 def summarize(res, base=None):
-    """給畫面與合規舉證的重點：寫入入口幾個、全部後台角色都能用的寫入入口、和核定表比對結果。"""
+    """給畫面與合規舉證的重點：全部從實測結果算，不寫死。"""
+    from . import __version__
     items = {i["key"]: i for i in res.get("items", [])}
     cells = res.get("cells", {})
-    writes = [k for k in cells if items.get(k, {}).get("method") != "GET"]
-    open_all = [k for k in writes if set(BACK) <= set(allowed(cells[k])) and not items[k].get("by_object")]
-    ro_ok = all(cells[k].get("auditor", ["n"])[0] != "y" for k in writes if not k.startswith("POST /api/auth/"))
-    front = sorted(k for k, row in cells.items() if row.get("tester", ["n"])[0] == "y")
+    ok = lambda c: c[0] in ("y", "f")
+    acts = [k for k in cells if items.get(k, {}).get("method") != "GET"]
+    open_all = [k for k in acts if set(BACK) <= set(allowed(cells[k]))]
+    ro_ok = all(not ok(cells[k].get("auditor", ["n"])) for k in acts if not k.startswith("POST /api/auth/"))
+    front = sorted(k for k, row in cells.items() if ok(row.get("tester", ["n"])))
+    tester_ok = bool(res.get("front_api")) and all(_front_ok(k, res["front_api"]) for k in front)
+    adm = lambda k: ok(cells.get(k, {}).get("admin", ["n"]))
+    admin_approve = [items[k]["label"] for k in cells if ("/approve" in k or "/decide" in k) and adm(k)]
+    admin_cfg = [items[k]["label"].replace("送出變更：", "") for k in cells if k.startswith("PUT /api/cfg/") and adm(k)]
     diff = compare(res, base)
-    demo_closed = sorted(k for k, row in cells.items() if row and any(c[0] == "demo" for c in row.values()) and not any(c[0] == "y" for c in row.values()))
-    return {"entries": len(cells), "writes": len(writes), "calls": res.get("calls", 0), "seconds": res.get("seconds"),
+    demo_closed = sorted(k for k, row in cells.items() if row and any(c[0] == "demo" for c in row.values()) and not any(ok(c) for c in row.values()))
+    stale = []
+    if res.get("version") and res["version"] != __version__:
+        stale.append(f"結果是 {res['version']} 版程式實測的，現在是 {__version__} 版")
+    if base is None and res.get("baseline_sha") is not None and res.get("baseline_sha") != baseline_sha():
+        stale.append("權限基準表在實測之後換過了")
+    return {"entries": len(cells), "actions": len(acts), "calls": res.get("calls", 0), "seconds": res.get("seconds"),
+            "param_only": sum(1 for row in cells.values() for c in row.values() if c[0] == "f"),
             "open_all": [{"key": k, "label": items[k]["label"], "why": WHY_OPEN.get(k, "")} for k in open_all], "auditor_write_blocked": ro_ok,
-            "tester_api": [{"key": k, "label": items[k]["label"]} for k in front], "demo_closed": [{"key": k, "label": items[k]["label"]} for k in demo_closed],
-            "diff": diff, "match": not diff and not res.get("errors") and not res.get("unlabeled"), "errors": res.get("errors", []),
-            "unlabeled": res.get("unlabeled", []), "baseline": bool(baseline() if base is None else base)}
+            "tester_api": [{"key": k, "label": items[k]["label"]} for k in front], "tester_ok": tester_ok,
+            "admin_approve": admin_approve, "admin_cfg": admin_cfg,
+            "demo_closed": [{"key": k, "label": items[k]["label"]} for k in demo_closed], "other_gates": OTHER_GATES,
+            "diff": diff, "match": not diff and not res.get("errors") and not res.get("unlabeled") and not stale, "stale": stale,
+            "errors": res.get("errors", []), "unlabeled": res.get("unlabeled", []), "baseline": bool(baseline() if base is None else base)}
+
+
+class ProbeFailed(Exception):
+    pass
 
 
 def run(timeout=180, force=False, cfg=None):
     """另開子程序實測（全新記憶體資料庫、拿掉 FP_ 環境變數、關掉限流），結果放在記憶體並回傳。
-    cfg：這個環境目前的設定（只取角色、變更政策、平台設定）；不給就用出廠設定（單元測試與核定權限表用）。"""
+    cfg：這個環境目前的設定（只取角色、變更政策、平台設定）；不給就用出廠設定（單元測試與權限基準表用）。"""
     if not _LOCK.acquire(blocking=False):
         raise RuntimeError("已經有一份權限實測在跑，請稍候")
     try:
         if not force and LAST.get("t") and time.time() - LAST["t"] < COOLDOWN_S:
             raise RuntimeError(f"剛實測過，請 {int(COOLDOWN_S - (time.time() - LAST['t'])) + 1} 秒後再試")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("FP_")}
+        # 子程序只帶必要的環境變數（白名單）：不帶雲端主機標記（會被當成沒設密碼的雲端站而整站上鎖）、
+        # 監控推送（實測流量不能進行內監控）、金鑰與任何平台設定
+        keep = ("PATH", "HOME", "LANG", "LANGUAGE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")
+        env = {k: v for k, v in os.environ.items() if k in keep or k.startswith("LC_")}
         env.update({"FP_POP_N": "2000", "FP_AUTOLEARN": "0", "FP_RATE_LIMIT": "0", "PYTHONWARNINGS": "ignore", "PYTHONIOENCODING": "utf-8"})
         tmp = None
         if cfg:
@@ -439,10 +515,13 @@ def run(timeout=180, force=False, cfg=None):
             if tmp:
                 os.remove(tmp)
         lines = [x for x in p.stdout.decode("utf-8", "replace").splitlines() if x.startswith("{")]
+        LAST["t"] = time.time()  # 失敗也算一次（不能一直重試占住機器）
         if p.returncode != 0 or not lines:
-            raise RuntimeError("權限實測沒有跑完：" + (p.stderr.decode("utf-8", "replace").strip().splitlines() or ["沒有輸出"])[-1][:200])
+            ref = os.urandom(4).hex()  # 詳細原因只寫伺服器紀錄；畫面只給錯誤代碼（不外露例外類別）
+            sys.stderr.write(f"[權限實測 {ref}] 子程序沒有跑完：\n" + p.stderr.decode("utf-8", "replace")[-2000:] + "\n")
+            raise ProbeFailed(f"權限實測沒有跑完（錯誤代碼 {ref}），請把代碼提供給系統管理員")
         res = json.loads(lines[-1])
-        LAST.update(t=time.time(), res=res)
+        LAST.update(res=res)
         return res
     finally:
         _LOCK.release()
@@ -474,13 +553,13 @@ def to_csv(res):
         if not row:
             w.writerow([i["group"], i["label"], i["key"], "", *(["不適用：" + i.get("skip", "")] + [""] * (len(roles) - 1))])
             continue
-        w.writerow([i["group"], i["label"] + (f"（{i['by_object']}）" if i.get("by_object") else ""), i["key"], "檢視" if i["method"] == "GET" else "動作"]
-                   + [("可以" if row[r][0] == "y" else "示範模式才有" if row[r][0] == "demo" else "伺服器錯誤" if row[r][0] == "e" else "不行") for r in roles])
+        w.writerow([i["group"], i["label"], i["key"], "檢視" if i["method"] == "GET" else "動作"]
+                   + [("可以" if row[r][0] == "y" else "可以（實測時參數不全）" if row[r][0] == "f" else "示範模式才有" if row[r][0] == "demo" else "無法判定" if row[r][0] == "e" else "不行") for r in roles])
     return "\ufeff" + buf.getvalue()
 
 
 def write_baseline(res, path=BASELINE):
-    data = {"note": "核定權限表：每個入口哪些角色可以用（帳號密碼登入、正式環境的狀況）。由 python -m fp.permmatrix --write-baseline 產生；改這份檔案＝改權限，要在變更說明寫為什麼。",
+    data = {"note": "權限基準表：每個入口哪些角色可以用（帳號密碼登入、正式環境的狀況）。由 python -m fp.permmatrix --write-baseline 產生；改這份檔案＝改權限，要在變更說明寫為什麼。",
             "roles": res["roles"], "allowed": {k: allowed(v) for k, v in sorted(res["cells"].items())}}
     lines = ["{", f'"note": {json.dumps(data["note"], ensure_ascii=False)},', f'"roles": {json.dumps(data["roles"])},', '"allowed": {']
     rows = list(data["allowed"].items())
@@ -502,11 +581,11 @@ def main(argv):
         print("  沒有名稱與分類的入口（請加到 fp/permmatrix.py 的 LABELS）：", k)
     if "--write-baseline" in argv:
         write_baseline(res)
-        print("已寫入核定權限表", BASELINE)
+        print("已寫入權限基準表", BASELINE)
         return 0
     for d in s["diff"]:
-        print(f"  和核定權限表不一致：{d['kind']} {d['label']}（{d['key']}）{'、'.join(d['roles'])}")
-    print("和核定權限表一致" if s["match"] else "有不一致，請確認")
+        print(f"  和權限基準表不一致：{d['kind']} {d['label']}（{d['key']}）{'、'.join(d['roles'])}")
+    print("和權限基準表一致" if s["match"] else "有不一致，請確認")
     return 0 if s["match"] else 1
 
 

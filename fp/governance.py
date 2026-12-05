@@ -501,6 +501,8 @@ def _decide(store, user, cid, approve, note):
 
 
 def rollback(store, user, coll, doc_id, version):
+    if user["role"] not in editors_of(policy(store.snapshot(), coll), coll, doc_id):  # 先看權限再看版本存不存在（權限實測）
+        raise Forbidden(f"{user['role_name']}沒有修改「{policy(store.snapshot(), coll)['name']}」的權限")
     v = next((x for x in store.versions(coll, doc_id) if x["version"] == int(version)), None)
     if not v:
         raise Invalid("找不到這個版本")

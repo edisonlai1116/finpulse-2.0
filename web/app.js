@@ -209,8 +209,19 @@ async function permStep(next) {
   say('系統管理員 → 帳號與權限 →「權限實測」：另開一份記憶體副本，用每個角色真的按每一個功能'); S.tab.acc = 'perm'; await toPage('roles', 'u_admin');
   await A.permRun(); const p = await api('GET', '/api/perm'), s = p.summary || {diff: [], tester_api: []}, nr = ((p.res || {}).roles || []).length;
   const k = $('permres'); if (k) k.scrollIntoView({block: 'center', behavior: 'smooth'});
-  return {say: `IT 與資安會問「最小權限做到了嗎、誰能做什麼」：剛剛 ${nr} 個角色各登入一次，對 ${s.entries} 個功能真的送出請求（共 ${(+s.calls || 0).toLocaleString()} 次、${+s.seconds || 0} 秒）——${s.match ? '和版本庫裡的核定權限表逐格一致' : '有 ' + s.diff.length + ' 處和核定權限表不一致（畫面上標出來了）'}。稽核角色${s.auditor_write_blocked ? '所有寫入都被擋' : '有寫入沒被擋（要修）'}、試用同仁只通過 ${s.tester_api.length} 個對話功能、系統管理員不能核准變更也不能改業務設定。這不是看設定怎麼寫，是真的去按；每次啟動與每次提交都自動跑，有人改了程式或角色權限，下一次就抓到。整張表也在交接包裡。`,
+  return {say: `IT 與資安會問「最小權限做到了嗎、誰能做什麼」：剛剛 ${nr} 個角色各登入一次，對 ${s.entries} 個功能真的送出請求（共 ${(+s.calls || 0).toLocaleString()} 次、${+s.seconds || 0} 秒）——${s.match ? '和版本庫裡的權限基準表逐格一致' : '有 ' + (s.diff.length + s.errors.length) + ' 處和權限基準表不一致或無法判定（畫面上標出來了）'}。稽核角色${s.auditor_write_blocked ? '所有寫入都被擋' : '有寫入沒被擋（要修）'}、試用同仁只通過 ${s.tester_api.length} 個對話功能、系統管理員${s.admin_approve.length ? '竟然能核准（要修）' : '不能核准任何變更'}，能送出的設定只有：${(s.admin_cfg || []).join('、') || '沒有'}（管帳號與系統的職責）。這不是看設定怎麼寫，是真的去按；每次啟動與每次提交都自動跑，有人改了程式或角色權限，下一次就抓到。整張表也在交接包裡（角色權限表）。`,
     btn: '看人工確認與交接包內容', fn: next};
+}
+
+// 對外 API 頁：交易驗證攻擊演練（恢復卡片要再驗一次身分；拿別筆、只有裝置金鑰、重送…都要擋下）
+function suCard(d) {
+  const can = ['admin', 'risk', 'data'].includes(me().role);
+  const head = `<div class="card dt" id="sucard"><div class="h2">交易驗證攻擊演練<small>恢復卡片這類會「打開風險」的代辦，客戶按同意後還要在 App 再驗一次身分，而且驗的是「這一筆」</small><span class="r">${can ? `<button class="b" id="suGo" data-fp="${ONK}" data-onclick="A.suDrill()">${d ? '再演練一次' : '開始演練'}</button>` : '<span class="mut sm">系統管理員、風控法遵、數據團隊可以演練</span>'}</span></div>
+    <div class="note">在設定的記憶體副本上，用模擬的行內身分系統（自己的一把金鑰）走一次「恢復這張卡」：先試正常的，再試 10 種攻擊。只跑到執行前的把關，不改任何客戶資料。正式環境由 App 登入系統簽驗證結果，平台只拿公鑰驗，拿不到客戶的指紋或密碼。</div>`;
+  if (!d) return head + '</div>';
+  return head + `<div class="syn"><span class="tag ${d.all_ok ? 'ok' : 'bad'}">${d.all_ok ? '全部符合預期' : '有不符合預期的項目'}</span><span class="mut sm">${d.blocked}／${d.attacks} 種攻擊擋下・要求：${esc((d.level || {}).level_name || '')}・${+d.ms || 0} 毫秒・${esc(d.at)}</span></div>
+    <table id="sures"><tr><th>試什麼</th><th>結果</th><th>平台怎麼回</th></tr>${d.cases.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${c.ok ? '<span class="tag ok">辦得了</span>' : '<span class="tag bad">擋下</span>'}${c.as_expected ? '' : ' <span class="tag bad">不符預期</span>'}</td><td class="sm">${esc(c.why)}</td></tr>`).join('')}</table>
+    <div class="note b">每一種被擋下的都寫進稽核紀錄；同一次同意連續 3 次驗證不對就作廢，要客戶重新確認。正式環境的交易驗證由 App 接行內 FIDO／動態密碼，平台照 RFC 9470 回「要再驗證」。</div></div>`;
 }
 
 async function permTab() {
@@ -218,31 +229,32 @@ async function permTab() {
   const btn = p.can_run ? `<button class="b" id="permGo" data-fp="${ONK}" data-onclick="A.permRun()"${busy ? ' disabled' : ''}>${busy ? '實測中…約 5 秒' : r ? '重新實測' : '開始實測'}</button>`
     : `<span class="mut sm">系統管理員、風控法遵、數據團隊、主管可以執行；${esc(me().role_name)}可以看結果</span>`;
   const intro = `<div class="card dt"><div class="h2">權限實測<small>不是看設定怎麼寫，而是每個角色真的去按每一個功能</small></div>
-    <div class="note">另開一份<b>記憶體副本</b>（營運資料不動），照這個環境目前的角色與變更政策，讓每個角色各登入一次、對每一個管理功能真的送出請求，看會不會被擋下；會花時間的動作（壓測、紅隊、演練）通過權限檢查就停、不真的執行。結果和版本庫裡的<b>核定權限表</b>逐格比對：有人改了程式或角色權限，下一次實測就抓得到。每次啟動自動做一次，自動測試每次提交也都跑。</div>
+    <div class="note">另開一個<b>測試用的平台</b>（用出廠示意資料，套上這個環境目前的角色、變更政策與平台設定；營運資料不動），讓每個角色各登入一次、對每一個管理功能真的送出請求，看會不會被擋下；會花時間的動作（壓測、紅隊、演練）通過權限檢查就停、不真的執行；要看「是哪一筆」才知道能不能做的（核准變更單、採用學習建議），每次都先建一筆新的。結果和版本庫裡的<b>權限基準表</b>逐格比對：有人改了程式或角色權限，下一次實測就抓得到。每次啟動自動做一次，自動測試每次提交也都跑。</div>
     <div class="syn">${btn}${r ? `<span class="mut sm">上次實測 ${esc(r.at)}・${esc(r.mode)}</span>` : ''}</div></div>`;
   if (!r) return intro + '<div class="card dt"><div class="empty">還沒有實測結果</div></div>';
   const roles = r.roles, rn = id => esc(r.role_names[id] || id), diffKeys = new Set(s.diff.map(d => d.key));
-  const kpi = `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${s.entries}</b><span>個功能入口</span><i>其中 ${s.writes} 個會改資料或執行動作</i></div>
+  const kpi = `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${s.entries}</b><span>個功能入口</span><i>其中 ${s.actions} 個是動作、其餘是檢視</i></div>
     <div class="card kpi"><b>${roles.length}</b><span>個角色</span><i>每個角色各登入一次</i></div><div class="card kpi"><b>${(+s.calls || 0).toLocaleString()}</b><span>次真的呼叫</span><i>花 ${+s.seconds || 0} 秒</i></div>
-    <div class="card kpi" id="permres"><b>${s.match ? '一致' : s.diff.length + ' 處'}</b><span>和核定權限表比對</span><i>${s.match ? '沒有多開放、也沒有被收回' : '請確認是不是預期的改變'}</i></div></div>`;
+    <div class="card kpi" id="permres"><b>${s.match ? '一致' : s.stale.length && !s.diff.length ? '過期' : (s.diff.length + s.errors.length) + ' 處'}</b><span>和權限基準表比對</span><i>${s.match ? '沒有多開放、也沒有被收回' : s.stale.length ? esc(s.stale.join('；')) + '，請重新實測' : '請確認是不是預期的改變'}</i></div></div>`;
   const kinds = {'多開放': 'bad', '被收回': 'g', '新入口': 'g', '入口已移除': 'g'};
-  const diff = s.diff.length ? `<div class="card dt"><div class="h2">和核定權限表不一致的地方<small>預期的改變：請在版本庫更新核定權限表（python -m fp.permmatrix --write-baseline）並寫明原因；不是預期的就是漏洞</small></div>
+  const diff = s.diff.length ? `<div class="card dt"><div class="h2">和權限基準表不一致的地方<small>預期的改變：請開發人員在版本庫更新權限基準表並寫明原因；不是預期的就是漏洞</small></div>
     <table><tr><th>狀況</th><th>功能</th><th>角色</th></tr>${s.diff.map(d => `<tr><td><span class="tag ${kinds[d.kind] || 'g'}">${esc(d.kind)}</span></td><td><b>${esc(d.label)}</b><div class="mut sm mono">${esc(d.key)}</div></td><td>${d.roles.map(esc).join('、') || '—'}</td></tr>`).join('')}</table></div>` : '';
   const ok = v => v ? '<span class="tag ok">通過</span>' : '<span class="tag bad">沒通過</span>';
   const checks = `<div class="card dt"><div class="h2">重點檢查</div><table class="kgp">
     <tr><td>稽核角色只能看</td><td>${ok(s.auditor_write_blocked)} 所有會改資料的功能都被擋下（入口統一擋，不靠畫面藏按鈕）</td></tr>
-    <tr><td>試用同仁只能用對話</td><td>${ok(s.tester_api.length <= 16)} 只通過 ${s.tester_api.length} 個對話體驗需要的功能：${s.tester_api.map(x => esc(x.label)).join('、')}</td></tr>
+    <tr><td>試用同仁只能用對話</td><td>${ok(s.tester_ok)} 只通過 ${s.tester_api.length} 個對話體驗需要的功能：${s.tester_api.map(x => esc(x.label)).join('、')}</td></tr>
     <tr><td>示範工具在正式登入關閉</td><td><span class="tag ok">${s.demo_closed.length} 個</span> ${s.demo_closed.map(x => esc(x.label)).join('、')}：帳號密碼與單一登入模式下每個角色都用不到</td></tr>
-    <tr><td>沒有伺服器錯誤</td><td>${ok(!s.errors.length)} ${s.errors.length ? s.errors.map(e => esc(e.key) + '（' + rn(e.role) + '）').join('、') : '不帶參數亂送也只會回「參數不對」或「沒有權限」'}</td></tr>
+    <tr><td>系統管理員職務分離</td><td>${ok(!s.admin_approve.length)} 不能核准任何變更${s.admin_approve.length ? '（實測可以核准：' + s.admin_approve.map(esc).join('、') + '）' : ''}；能送出的設定：${(s.admin_cfg || []).map(esc).join('、') || '沒有'}（送出後仍要風控法遵核准）</td></tr>
+    <tr><td>每一格都判定得出來</td><td>${ok(!s.errors.length)} ${s.errors.length ? '無法判定（伺服器忙碌或錯誤）：' + s.errors.map(e => esc(e.key) + '（' + rn(e.role) + '）').join('、') : '不帶參數亂送也只會回「參數不對」或「沒有權限」'}</td></tr>
     <tr><td>每個入口都有名稱</td><td>${ok(!s.unlabeled.length)} ${s.unlabeled.length ? s.unlabeled.map(esc).join('、') : '新增 API 一定要寫進權限表的名稱與分類，否則自動測試不會過'}</td></tr></table></div>`;
   const open = `<div class="card dt"><div class="h2">所有後台角色都能用的動作<small>最小權限：每一個都要說得出為什麼</small></div><table><tr><th>功能</th><th>為什麼可以</th></tr>
     ${s.open_all.map(x => `<tr><td><b>${esc(x.label)}</b></td><td>${x.why ? esc(x.why) : '<span class="tag bad">請確認</span>'}</td></tr>`).join('')}</table></div>`;
   const groups = [...new Set(r.items.map(i => i.group))];
-  const cell = (i, c) => !c ? '<span class="mut">—</span>' : c[0] === 'y' ? (i.by_object ? `<span class="tag g">${esc(i.by_object)}</span>` : '<span class="tag ok">可以</span>') : c[0] === 'demo' ? '<span class="mut sm">示範才有</span>' : c[0] === 'e' ? '<span class="tag bad">錯誤</span>' : '<span class="mut">—</span>';
-  const mx = `<div class="card dt pmx" id="permmx"><div class="h2">角色 × 功能（實測結果）<small>「可以」＝通過權限檢查；「—」＝被擋下（回 401／403）</small></div>
+  const cell = (i, c) => !c ? '<span class="mut">—</span>' : c[0] === 'y' || c[0] === 'f' ? '<span class="tag ok">可以</span>' : c[0] === 'demo' ? '<span class="mut sm">示範才有</span>' : c[0] === 'e' ? '<span class="tag bad">無法判定</span>' : '<span class="mut">—</span>';
+  const mx = `<div class="card dt pmx" id="permmx"><div class="h2">角色 × 功能（實測結果）<small>「可以」＝通過權限檢查（其中 ${s.param_only} 格是過了權限、但實測時沒給完整資料）；「—」＝被擋下</small></div>
     ${groups.map((g, gi) => { const its = r.items.filter(i => i.group === g); return `<details${gi === 0 || its.some(i => diffKeys.has(i.key)) ? ' open' : ''}><summary>${esc(g)}<span class="mut sm">　${its.length} 個功能</span></summary>
       <table><tr><th>功能</th>${roles.map(x => `<th>${rn(x)}</th>`).join('')}</tr>${its.map(i => `<tr${diffKeys.has(i.key) ? ' class="sel"' : ''}><td><b>${esc(i.label)}</b>${i.skip ? `<div class="mut sm">${esc(i.skip)}</div>` : ''}</td>${roles.map(x => `<td>${i.skip ? '<span class="mut sm">不適用</span>' : cell(i, (r.cells[i.key] || {})[x])}</td>`).join('')}</tr>`).join('')}</table></details>`; }).join('')}</div>`;
-  return intro + kpi + diff + checks + open + mx;
+  return intro + kpi + diff + checks + open + mx + `<div class="card dt"><div class="note b">${esc(s.other_gates)}。</div></div>`;
 }
 
 function ssoTab(acc) {
@@ -1137,7 +1149,10 @@ const DEMOS = [
       if (typed || await agree('先暫停這張卡')) say('卡片已暫停（左邊持卡顯示「已暫停交易」），接著按「轉接專員」由真人處理這筆交易');
       return {btn: '幾天後找到卡：恢復要再驗一次身分', fn: async () => { await askQ('卡片找到了，恢復這張卡', 900); await agree('恢復這張卡'); const d = [...S.msgs].reverse().find(m => m.c);
         return {say: `${d && d.c.state === 'done' ? '已恢復。' : ''}暫停是止血，按同意就辦，不多擋一道；恢復會讓卡重新可以刷，所以按同意之後還要在手機上用指紋確認「這一筆」——驗證綁定這次的確認內容，被換掉內容或拿別筆的驗證都辦不了。哪個動作要再驗一次是設定，不用改程式；App 端怎麼接寫在對外 API 的規格裡。`,
-          btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }}; }},
+          btn: '再演練：有人拿別筆的驗證、只有裝置金鑰、重送', fn: async () => {
+            say('數據團隊 → 對外 API →「交易驗證攻擊演練」（記憶體副本＋模擬的行內身分系統，不改客戶資料）'); await toPage('api', 'u_data'); await A.suDrill(); const r = S.tab.suDrill || {cases: []};
+            return {say: `${r.blocked}／${r.attacks} 種攻擊都擋下：拿另一筆的驗證、只有裝置金鑰沒解鎖、只輸入密碼、攔下來重送、用別人的驗證、確認畫面被換掉、超過 5 分鐘、自己簽一張假的、拿登入權杖冒充，平台都不辦；同一次同意連錯 3 次就作廢，要客戶重新確認。每一次失敗都寫進稽核。正常的那一筆（裝置金鑰＋指紋、驗的就是這一筆）才辦得了。`,
+              btn: '看回覆審核', fn: () => toPage('replies', 'u_mgr')}; }}; }}; }},
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
       return {btn: '看知識圖譜', fn: async () => { S.tab.gcust = 'C002'; S.tab.gsel = 'card:A'; await toPage('graph', 'u_pm'); }}; }},
@@ -2004,7 +2019,7 @@ const P = {
           <tr><td>三種方式</td><td class="sm"><b>公鑰驗章（建議正式用）</b>：行內 IdP 用私鑰簽 RS256，平台只拿公鑰（OIDC 標準的 JWKS：設環境變數 <code>FP_CUSTOMER_TOKEN_JWKS</code>＝IdP 的 jwks_uri 網址或檔案），平台自己簽不出客戶權杖，IdP 換金鑰也不用重啟；可再設 <code>FP_CUSTOMER_TOKEN_ISS</code> 核對簽發者。<b>共用金鑰</b>：<code>FP_CUSTOMER_TOKEN_SECRET</code>（HS256，兩邊同一把，過渡用）。<b>示範金鑰</b>：都沒設時平台每次啟動隨機產生，可代簽示範權杖。想先試公鑰驗章：<code>python tools/customer_token.py keygen var/idp</code> 產生一組測試金鑰、<code>sign var/idp C001</code> 簽權杖。</td></tr>
           <tr><td>擋下什麼</td><td>只帶 customer_id、權杖被竄改、過期、有效期太長、和 customer_id 不同、拿別人的 session_id 接續，都會被拒絕</td></tr></table>
         ${demoMode() && !ac.token_configured ? '<div class="note b">切換為帳號密碼或單一登入、產生金鑰之後，這裡可以替模擬客戶簽示範權杖，用 curl 實際試打。</div>' : ''}
-        ${!demoMode() && !ac.token_configured && canKey ? `<div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="A.ctokSign()">替 林先生（C001）簽一張示範權杖</button><span class="mut sm">10 分鐘有效；上方呼叫範例會自動帶入</span></div>${S.tab.ctok ? `<pre class="apipre" id="ctok">${esc(S.tab.ctok.token)}</pre>` : ''}` : ''}</div>`;
+        ${!demoMode() && !ac.token_configured && canKey ? `<div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="A.ctokSign()">替 林先生（C001）簽一張示範權杖</button><span class="mut sm">10 分鐘有效；上方呼叫範例會自動帶入</span></div>${S.tab.ctok ? `<pre class="apipre" id="ctok">${esc(S.tab.ctok.token)}</pre>` : ''}` : ''}</div>` + suCard(S.tab.suDrill);
   },
 
   async comply() {
@@ -2154,10 +2169,13 @@ const A = {
     try { await api('POST', '/api/auth/password', {old: $('aw_o').value, new: $('aw_n').value}); } catch (x) { e.textContent = x.message; return; }
     S.pwOptional = false; toast('✓ 密碼已變更'); try { await boot(); await render(); } catch (x) { /* 交給登入畫面 */ } },
   accTab(v) { S.tab.acc = v; guard(renderBack); },
+  async suDrill() {
+    await guard(async () => { S.tab.suDrill = await api('POST', '/api/stepup/drill', {}); await renderBack(); const c = $('sucard'); if (c) c.scrollIntoView({block: 'start', behavior: 'smooth'}); });
+  },
   async permRun() {
     S.tab.permBusy = true; await guard(renderBack);
     try {
-      await guard(async () => { const r = await api('POST', '/api/perm/run', {}); toast(r.summary.match ? '權限實測完成：和核定權限表一致' : `權限實測完成：有 ${r.summary.diff.length} 處和核定權限表不一致`, r.summary.match ? '' : 'w'); });
+      await guard(async () => { const r = await api('POST', '/api/perm/run', {}); toast(r.summary.match ? '權限實測完成：和權限基準表一致' : `權限實測完成：有 ${r.summary.diff.length} 處和權限基準表不一致`, r.summary.match ? '' : 'w'); });
     } finally { S.tab.permBusy = false; await guard(renderBack); }
   },
   ssoRead() { const rows = S.tab.ssoRows || []; rows.forEach((r, i) => { const g = $('sso_g' + i), ro = $('sso_r' + i); if (g) r.group = g.value.trim(); if (ro) r.role = ro.value; }); return rows; },

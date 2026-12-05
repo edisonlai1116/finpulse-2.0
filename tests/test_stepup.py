@@ -172,6 +172,26 @@ class V1Test(unittest.TestCase):
             identity._JW.update(src=None, at=0.0, keys={}, error="", tried=0.0)
         self.assertTrue(ask)
 
+    def test_attack_drill_and_brute_force_voids_consent(self):
+        """攻擊演練：正常的辦得了、10 種攻擊全擋；演練不改營運資料；連錯 3 次就作廢同意；只給 IT／風控／數據，正式環境不開。"""
+        before = json.dumps(self.s.snapshot()["mock_customers"], sort_keys=True, ensure_ascii=False)
+        code, d = self.call("POST", "/api/stepup/drill", {}, user="u_risk")
+        self.assertEqual(code, 200, d)
+        self.assertTrue(d["all_ok"], d["cases"])
+        self.assertEqual(d["blocked"], d["attacks"])
+        self.assertGreaterEqual(d["attacks"], 10)
+        self.assertEqual(json.dumps(self.s.snapshot()["mock_customers"], sort_keys=True, ensure_ascii=False), before)  # 營運資料不動
+        brute = next(c for c in d["cases"] if c["code"] == "brute")
+        self.assertIn("作廢", brute["why"])
+        self.assertEqual(self.call("POST", "/api/stepup/drill", {}, user="u_pm")[0], 403)
+        self.assertEqual(self.call("POST", "/api/stepup/drill", {}, user="u_audit")[0], 403)
+        self.assertTrue(self.s.q("SELECT 1 FROM audit WHERE action='交易驗證攻擊演練'"))
+        os.environ["FP_ENV"] = "prod"
+        try:
+            self.assertEqual(self.call("POST", "/api/stepup/drill", {}, user="u_risk")[0], 400)
+        finally:
+            os.environ.pop("FP_ENV", None)
+
 
 if __name__ == "__main__":
     unittest.main()

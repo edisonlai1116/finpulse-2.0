@@ -47,7 +47,7 @@
 - 核准過的文案（推薦、合規說明）不交給模型改寫：情境回覆項目標 `"kind": "offer"` 或 `note`。
 - 「示範腳本」（`web/app.js` 的 `DEMOS`）每一段都是真的操作平台，不是播放錄好的畫面。改了示範會用到的頁面、按鈕文字或種子資料，要跑 `tests/e2e_demo.py`。
 - 登入與帳號（`fp/accounts.py`）：密碼只存雜湊、工作階段代碼只存雜湊；任何 API 回應、稽核、匯出都不能出現密碼或代碼。帳號資料（users 集合）與密碼政策（settings/security）的異動走高風險變更單，不要另開後門 API 直接改。新增「只有示範才該有」的功能時呼叫 `demo_only()`；反過來，會產生憑證或改帳號的動作（金鑰、臨時密碼、帳號、密碼政策）在示範模式一律呼叫 `not_in_demo()` 擋下（示範模式任何人都能冒充別人）；新增寫入類 API 不用自己擋稽核角色（`readonly` 角色在入口統一擋）。稽核紀錄只給 `accounts.AUDIT_ROLES`（新的稽核入口呼叫 `_audit_reader()`）；新增會讀出單則對話逐字稿的 API 呼叫 `_conv_viewed()`（寫稽核＋算進大量查看告警），會一次列出很多則的要設上限並留稽核。
-- 權限實測（`fp/permmatrix.py`、核定權限表 `fp/perm_baseline.json`）：每個角色真的呼叫每個入口、和核定表逐格比對，單元測試每次跑。新增 API 一定要在 `LABELS` 寫分類與白話名稱，再跑 `python -m fp.permmatrix --write-baseline`，提交說明寫誰能用、為什麼；測試若顯示「多開放」而不是你預期的，就是權限漏洞，修程式不要改核定表。權限檢查要寫在讀資料之前（沒權限的人不該知道東西存不存在）；會花時間的新動作要在 `_stub()` 加上，實測才不會真的執行；所有後台角色都能用的動作要在 `WHY_OPEN` 寫原因。
+- 權限實測（`fp/permmatrix.py`、權限基準表 `fp/perm_baseline.json`）：每個角色真的呼叫每個入口、和基準表逐格比對，單元測試每次跑。新增 API 一定要在 `LABELS` 寫分類與白話名稱，再跑 `python -m fp.permmatrix --write-baseline`，提交說明寫誰能用、為什麼；測試若顯示「多開放」而不是你預期的，就是權限漏洞，修程式不要改基準表。權限檢查要寫在讀資料之前（沒權限的人不該知道東西存不存在）；會花時間的新動作要在 `_stub()` 加上，實測才不會真的執行；所有後台角色都能用的動作要在 `WHY_OPEN` 寫原因。
 - 讀請求內容一律用 `Handler._read_body()`（內容長度、大小、沒送完、巢狀深度都在這裡把關）；不要在新入口自己 `rfile.read`。內部錯誤回「錯誤代碼」，不外露例外類別。
 - 限流（`fp/ratelimit.py`）：新增會被客戶或腳本高頻呼叫的 API（對話、代辦、對外 API）時呼叫 `limit(req, 種類)` 或 `ratelimit.check()`，門檻放 `settings/limits`；單元測試若要連打同一個 API，先 `ratelimit.reset()`，不要把限流關掉了事。
 - 監控追蹤（`fp/otel.py`）：名稱照 OpenTelemetry GenAI 慣例、集中在這個檔案（慣例改名只改這裡）；工具呼叫一定經 `tools.call()`、模型呼叫一定經 `Provider._call()`，才會出 `execute_tool`／`chat` 節點；不輸出客戶原話、回覆與提示詞；推送預設關閉，標頭不進畫面與稽核。

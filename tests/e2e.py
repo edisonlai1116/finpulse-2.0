@@ -699,7 +699,7 @@ async def main():
         if SHOTS:
             await pg.screenshot(path=os.path.join(SHOTS, "sso.png"), full_page=True)
         await pg.evaluate("(async () => { S.tab.acc = 'acc'; S.tab.ssoDrill = null; await renderBack(); })()")
-        # 14c 權限實測：每個角色真的呼叫每個入口、和核定權限表比對（IT／資安最小權限舉證）
+        # 14c 權限實測：每個角色真的呼叫每個入口、和權限基準表比對（IT／資安最小權限舉證）
         await pg.select_option("#user", "u_risk")
         await settle()
         await pg.evaluate("(async () => { S.tab.acc = 'perm'; S.page = 'roles'; await renderBack(); })()")
