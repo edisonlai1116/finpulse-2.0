@@ -121,6 +121,9 @@ def alerts(cfg):
         {"name": "FinPulseBackupStale", "severity": "warning", "for": "1h", "what": "資料庫超過 30 小時沒有成功備份（磁碟或機器壞了會救不回來）",
          "expr": "(time() - max(finpulse_db_backup_last_success_seconds)) > 108000 and on() (time() - min(finpulse_process_start_time_seconds)) > 108000 and on() max(finpulse_db_backup_configured) == 1",
          "check": lambda m: m["bk_on"] == 1 and time.time() - max(m["bk_ok"], START) > 108000},
+        {"name": "FinPulseAlertPushFailed", "severity": "warning", "for": "0m", "what": "平台的資安告警推送不出去（Webhook／郵件試了 5 次都失敗）：值班人員可能沒收到，請看「系統架構 → 接行內監控」的送出紀錄",
+         "expr": "max(finpulse_security_alert_push_failed_total) > max(finpulse_security_alert_push_failed_total offset 30m) or max(finpulse_security_alert_push_pending_oldest_seconds) > 600",
+         "check": lambda m: m["push_failed_recent"] > 0 or m["push_oldest"] > 600},
         {"name": "FinPulseRateLimited", "severity": "info", "for": "10m", "what": "每位使用者的上限持續擋人（可能是腳本狂送，或上限設太低）",
          "expr": "sum(rate(finpulse_rate_limited_total[5m])) > 1", "check": lambda m: None},
     ]
@@ -138,8 +141,9 @@ def _now(store, ready):
     top = r.get("top", 0)
     rec = store.q("SELECT ok, handoff, latency_ms FROM conversations WHERE id > ? ORDER BY id", (max(0, top - RECENT),))  # 主鍵範圍，不掃整張表
     an = anchor.status(store)
-    from . import dbbackup, retention
+    from . import dbbackup, retention, secalert
     rs = retention.status(store, store.snapshot())
+    ps = secalert.metrics(store)
     lat = sorted(x["latency_ms"] or 0 for x in rec)
     return {"recent_n": len(rec), "recent_ok": sum(x["ok"] for x in rec), "recent_ho": sum(x["handoff"] for x in rec),
             "recent_p95_s": (lat[max(0, int(len(lat) * 0.95) - 1)] / 1000) if lat else 0,
@@ -148,7 +152,9 @@ def _now(store, ready):
             "http_total": sum(http.values()), "http_5xx": sum(v for (a, c), v in http.items() if c == "5xx"), "breaker_open": len(br),
             "audit_ok": 1 if an["chain_ok"] else 0, "anchor_ext": 1 if an["external"] else 0, "anchor_last": an["last_ext_ok"], "anchor_err": an["errors"],
             "bk_on": 1 if dbbackup.config()["on"] else 0, "bk_ok": dbbackup.last_ok_ts(store),
-            "ret_on": 1 if rs["enabled"] else 0, "ret_ok": rs["last_ok_ts"], "ret_total": rs["total"]}
+            "ret_on": 1 if rs["enabled"] else 0, "ret_ok": rs["last_ok_ts"], "ret_total": rs["total"],
+            "push_failed": ps["failed"], "push_failed_recent": ps["failed_recent"], "push_pending": ps["pending"], "push_oldest": ps["oldest_s"],
+            "push_on": 1 if ps["configured"] else 0}
 
 
 def render(store, ready=True, version=""):
@@ -165,6 +171,10 @@ def render(store, ready=True, version=""):
             out.append(f"{name}{{{lab}}} {v}" if lab else f"{name} {v}")
 
     metric("finpulse_security_alerts_total", "counter", "Security alerts raised by the platform (see audit log)", [({}, m["sec"])])
+    metric("finpulse_security_alert_push_configured", "gauge", "1 if security alerts are pushed directly (FP_ALERT_WEBHOOK or FP_ALERT_SMTP+FP_ALERT_MAIL_TO)", [({}, m["push_on"])])
+    metric("finpulse_security_alert_push_failed_total", "counter", "Security alert pushes given up after retries (shared database, use max())", [({}, m["push_failed"])])
+    metric("finpulse_security_alert_push_pending", "gauge", "Security alert pushes waiting to be sent (shared database, use max())", [({}, m["push_pending"])])
+    metric("finpulse_security_alert_push_pending_oldest_seconds", "gauge", "Age of the oldest unsent security alert push (0 = none)", [({}, round(m["push_oldest"]))])
     metric("finpulse_http_requests_total", "counter", "HTTP responses of this instance by interface and status class",
            [({"api": a, "code": c}, v) for (a, c), v in sorted(m["http"].items())] or [({"api": "web", "code": "2xx"}, 0)])
     from . import interop
@@ -203,6 +213,7 @@ def view(store, cfg, ready=True):
             ("這台的請求數", f"{m['http_total']:,}（5xx {m['http_5xx']:,}）", "finpulse_http_requests_total"),
             ("行內系統斷路", "、".join(sorted(m["breaker"])) or "沒有", "finpulse_core_breaker_open"),
             ("資安告警（累計）", f"{m['sec']:,} 次", "finpulse_security_alerts_total"),
+            ("資安告警直接推送", ("已設定" if m["push_on"] else "未設定") + f"・待送 {m['push_pending']}・送不出去 {m['push_failed']}", "finpulse_security_alert_push_*"),
             ("稽核紀錄完整", "是" if m["audit_ok"] else "否（看稽核紀錄頁）", "finpulse_audit_chain_ok"),
             ("個資保存期限", ("每天執行；上次成功 " + time.strftime("%m/%d %H:%M", time.localtime(m["ret_ok"]))) if m["ret_on"] and m["ret_ok"] else "已啟用、還沒跑過" if m["ret_on"] else "未啟用",
              "finpulse_retention_last_success_seconds")]
@@ -211,7 +222,12 @@ def view(store, cfg, ready=True):
             "alerts": [{"name": a["name"], "severity": a["severity"], "for": a["for"], "what": a["what"], "expr": a["expr"], "firing": _try(a["check"], m)}
                        for a in alerts(cfg)],
             "recent": m["recent_n"], "too_short": token_too_short(),
-            "simulated": m["r"].get("sim", 0)}
+            "simulated": m["r"].get("sim", 0), "push": secalert_status(store)}
+
+
+def secalert_status(store):
+    from . import secalert
+    return secalert.status(store)
 
 
 def _try(fn, m):

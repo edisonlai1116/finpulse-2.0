@@ -221,6 +221,13 @@ def checks(store, cfg, boot=None, env=None):
     add(_item("維運", "metrics", "營運數字給行內監控平台抓、設告警（/metrics）", SHOULD, mt_ok,
               "已開（要帶金鑰）" if mt_ok else "金鑰是佔位字或少於 24 字" if mt else "沒開（只在平台畫面看得到）",
               "Prometheus 每 30 秒抓一次；答得出來率、轉真人、P95、5xx、行內系統斷路有告警", "設 FP_METRICS_TOKEN（至少 24 字，少於 24 字 /metrics 不開；放金鑰管理系統），照交接包 03_部署範本/prometheus-*.yml 設定抓取與告警"))
+    hooks = [u.strip() for u in (env.get("FP_ALERT_WEBHOOK") or "").split(",") if u.strip()]
+    hooks_ok = bool(hooks) and all(u.lower().startswith("https://") and not placeholder(u) for u in hooks)
+    mail_ok = bool((env.get("FP_ALERT_SMTP") or "").strip() and (env.get("FP_ALERT_MAIL_TO") or "").strip())
+    add(_item("維運", "secalert_push", "資安告警直接推送給值班（Webhook／郵件）", SHOULD, hooks_ok or mail_ok,
+              "已設定" if hooks_ok or mail_ok else "Webhook 不是 https 或是佔位字" if hooks else "沒有（只寫稽核紀錄，靠監控平台抓 /metrics 才會叫人）",
+              "短時間查看多位客戶、稽核紀錄被動手腳、同一位客戶多次交易驗證作廢…平台自己送給資安值班，送不出去會重試並告警",
+              "設 FP_ALERT_WEBHOOK（https，行內 SOC／Teams 的 incoming webhook）或 FP_ALERT_SMTP＋FP_ALERT_MAIL_TO；Webhook 要權杖就設 FP_ALERT_WEBHOOK_TOKEN"))
     return out
 
 

@@ -17,10 +17,10 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 PROD_ENV = {"FP_ENV": "prod", "FP_AUTH": "sso", "FP_CUSTOMER_TOKEN_JWKS": '{"keys": [{"kty": "RSA", "kid": "t"}]}', "FP_AUDIT_KEY": "k" * 40, "FP_TRUSTED_PROXY_CIDRS": "10.0.0.0/8",
             "FP_LLM_ALLOW": "ai.bank.local", "FP_CORE_URL": "https://core.bank.local", "FP_CORE_TOKEN": "t",
             "FP_ACCESS_LOG": "json", "FP_CLIENT_IP_HEADER": "X-Real-IP", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.bank.local",
-            "FP_METRICS_TOKEN": "m" * 32, "FP_AUDIT_ANCHOR": "log,https://siem.bank.local/anchor", "FP_DB_BACKUP_DIR": "/backup/finpulse"}
+            "FP_METRICS_TOKEN": "m" * 32, "FP_AUDIT_ANCHOR": "log,https://siem.bank.local/anchor", "FP_DB_BACKUP_DIR": "/backup/finpulse", "FP_ALERT_WEBHOOK": "https://soc.bank.local/hook/finpulse"}
 CLEAR = ("FP_TRUSTED_PROXY_CIDRS", "FP_VOICE_BROWSER", "FP_ENV", "FP_AUTH", "FP_CUSTOMER_TOKEN_JWKS", "FP_CUSTOMER_TOKEN_SECRET", "FP_AUDIT_KEY", "FP_LLM_ALLOW", "FP_CORE_URL", "FP_CORE_TOKEN", "FP_ACCESS_LOG",
          "FP_CLIENT_IP_HEADER", "FP_TRUSTED_PROXIES", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "FP_HOSTED", "RENDER",
-         "FP_BACKUP_REPO", "FP_BACKUP_TOKEN", "FP_RATE_LIMIT", "FP_METRICS_TOKEN", "FP_AUDIT_ANCHOR")
+         "FP_BACKUP_REPO", "FP_BACKUP_TOKEN", "FP_RATE_LIMIT", "FP_METRICS_TOKEN", "FP_AUDIT_ANCHOR", "FP_ALERT_WEBHOOK", "FP_ALERT_SMTP", "FP_ALERT_MAIL_TO")
 
 
 def _env(**over):

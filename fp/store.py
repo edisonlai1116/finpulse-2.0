@@ -227,14 +227,16 @@ class Store:
                 last = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
                 prev = (last["hash"] if last else "") or ""
                 row = {"at": now(), "who": who, "role": role, "action": action, "target": target, "detail": detail}
-                self.db.execute("INSERT INTO audit(at,who,role,action,target,detail,prev,hash) VALUES(?,?,?,?,?,?,?,?)",
-                                (row["at"], who, role, action, target, detail, prev, self._digest(prev, row)))
+                cur = self.db.execute("INSERT INTO audit(at,who,role,action,target,detail,prev,hash) VALUES(?,?,?,?,?,?,?,?)",
+                                      (row["at"], who, role, action, target, detail, prev, self._digest(prev, row)))
+                rid = cur.lastrowid
                 self.db.commit()
             except Exception:
                 self.db.rollback()
                 raise
         if self.on_audit:
             self.on_audit()
+        return rid  # 稽核序號（資安告警推送時附上，值班人員照序號到稽核紀錄查）
 
     def audit_verify(self):
         """從第一筆驗到最後一筆。回傳 {ok, count, head, signed, broken_at, reason}。"""

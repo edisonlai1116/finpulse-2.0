@@ -366,7 +366,9 @@ def tick(store, full=False, env=None):
     for p in problems:
         if time.time() - st["alarmed"].get(p["what"], 0) > 3600:
             st["alarmed"][p["what"]] = time.time()
-            store.audit("system", "告警：稽核紀錄驗證失敗", f"第 {p['seq']} 筆", p["what"])
+            from . import secalert
+            secalert.raise_alert(store, "system", "稽核紀錄驗證失敗", f"第 {p['seq']} 筆", p["what"],
+                                 summary=f"稽核紀錄第 {p['seq']} 筆驗證失敗：{p['what']}。可能有紀錄被刪除或竄改，請資安與稽核立即處理。")
     if not problems:
         emit(store, "periodic", env=env)
     return problems

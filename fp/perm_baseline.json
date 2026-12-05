@@ -111,6 +111,7 @@
   "POST /api/connectors/check": ["admin", "data", "manager"],
   "POST /api/connectors/drill": [],
   "POST /api/connectors/impact": ["admin", "data", "manager"],
+  "POST /api/secalert/test": ["admin", "risk"],
   "POST /api/conversations/{n}/review": ["manager", "risk"],
   "POST /api/customer-token": ["admin", "data"],
   "POST /api/dbbackup/drill": ["admin", "data", "risk"],

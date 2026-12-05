@@ -14,7 +14,7 @@
 import html
 import json
 
-from . import accounts, anchor, guards as guard_mod, identity, integrity, otel, planner, ratelimit, rollup
+from . import accounts, anchor, guards as guard_mod, identity, integrity, otel, planner, ratelimit, rollup, secalert
 from .store import now
 
 OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
@@ -412,8 +412,10 @@ def sec_rows(e, rt, rt_ok):
                                      "異常使用只看得到過期金鑰被使用、用量與限流；還沒有依來源位址或時段的異常偵測，Agent 身分也還沒接行內身分管理") if x), "api"),
         _item(S, "防線三｜防越權", "使用者只能看到該看的客戶資料，大量查看要發現", "查看客戶資料、打開對話逐字稿、一次列出大量對話都寫稽核，每人每分鐘上限；10 分鐘查看超過門檻自動告警；試用同仁只看示範客戶的輪廓摘要；對外 API 的客戶身分由 App 後端簽發的短效權杖決定",
               OK, (f"查看客戶資料每分鐘最多 {cv.get('per_min', '—')} 次、" if e["rate_limit"] else "查看客戶資料的限流已關閉；")
-              + f"10 分鐘超過 {lim.get('view_alert', '—')} 位就告警；已記錄查看客戶 {e['audit_views']} 筆、查看對話紀錄 {e['conv_views']} 筆、告警 {e['view_alerts']} 次",
+              + f"10 分鐘超過 {lim.get('view_alert', '—')} 位就告警；已記錄查看客戶 {e['audit_views']} 筆、查看對話紀錄 {e['conv_views']} 筆、告警 {e['view_alerts']} 次"
+              + ("；告警直接推送給值班：" + ("、".join(w for _, w in secalert.channels()) if secalert.configured() else "未設定（只寫稽核、靠監控平台抓 /metrics 才會叫人）")),
               "；".join(x for x in (("限流已用 FP_RATE_LIMIT=0 關閉" if not e["rate_limit"] else ""), ("沒有設定大量查看告警門檻" if not lim.get("view_alert") else ""),
+                                     ("資安告警還沒設定直接推送（FP_ALERT_WEBHOOK 或郵件），值班要等監控平台抓到才知道" if not secalert.configured() else ""),
                                      ("客戶權杖的簽章金鑰還是示範金鑰（平台可以代簽），正式要設 FP_CUSTOMER_TOKEN_JWKS（行內 IdP 公鑰，RS256）" if not e["token_secret"] else ""),
                                      (("「" + "、".join(e["trusted_clients"]) + "」由呼叫端負責確認客戶身分（信任呼叫端帶的客戶代號）") if e["trusted_clients"] else "")) if x), "audit"),
         _item(S, "防線三｜防衍生詐騙", "防止 AI 被用來詐騙客戶或被詐騙話術利用", "疑似詐騙話術先提醒客戶、轉真人；問別人的資料只回答本人；代客戶辦理只能用助理在這段對話提出的動作，要一次性同意代碼；推銷文案只用核准過的",

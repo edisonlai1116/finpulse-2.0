@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -99,7 +99,8 @@ def _view_alert(req, cid):
         if hit:
             _VIEW_WIN[uid].append((t, "__alerted__"))
     if hit:
-        STORE.audit(req.user, "告警：短時間查看多位客戶", f"10 分鐘內 {n} 位以上", "可能是批次擷取客戶資料；請確認是否為正常作業")
+        secalert.raise_alert(STORE, req.user, "短時間查看多位客戶", f"10 分鐘內 {n} 位以上", "可能是批次擷取客戶資料；請確認是否為正常作業",
+                             summary=f"有一位{req.user.get('role_name') or '使用者'}在 10 分鐘內查看超過 {n} 位客戶的資料，可能是批次擷取；請確認是否為正常作業。")
 
 
 class Raw:
@@ -1413,8 +1414,10 @@ def conversations(req):
     if n > LIST_AUDIT and _once(("convlist", req.user.get("id"), n, where)):  # 一次列出比畫面需要的還多：留稽核並發告警（同一人同樣條件十分鐘一筆）
         STORE.audit(req.user, "大量查看對話紀錄", f"{len(rows)} 則", ("只看實際對話" if req.query.get("real") else "全部對話") + f"，一次最多 {n} 則")
         if len({r["customer_id"] for r in rows}) > 1:
-            STORE.audit(req.user, "告警：一次列出大量對話紀錄", f"{len(rows)} 則、{len({r['customer_id'] for r in rows})} 位客戶",
-                        f"畫面一次最多只列 {LIST_AUDIT} 則，超過的多半是腳本或批次擷取；請確認是否為正常作業")
+            nc = len({r["customer_id"] for r in rows})
+            secalert.raise_alert(STORE, req.user, "一次列出大量對話紀錄", f"{len(rows)} 則、{nc} 位客戶",
+                                 f"畫面一次最多只列 {LIST_AUDIT} 則，超過的多半是腳本或批次擷取；請確認是否為正常作業",
+                                 summary=f"有一位{req.user.get('role_name') or '使用者'}一次列出 {len(rows)} 則、{nc} 位客戶的對話紀錄（畫面一次最多 {LIST_AUDIT} 則），可能是腳本或批次擷取。")
     names = {c["id"]: c["name"] for c in STORE.snapshot()["mock_customers"].values()}
     for r in rows:
         r["customer"] = names.get(r["customer_id"], r["customer_id"])
@@ -2012,6 +2015,24 @@ def connectors_check(req):
     STORE.audit(req.user, "執行核心系統合約測試", r["connector"], f"通過 {r['passed']}／{r['total']}" + ("" if r["ok"] else "；未通過：" + "、".join(
         dict.fromkeys(x["title"] + x["check"].split("：")[-1] for x in r["rows"] if not x["ok"]))[:200]))
     return {"last": r}
+
+
+SECALERT_TEST_ROLES = ("admin", "risk")
+
+
+@route("POST", "/api/secalert/test")
+def secalert_test(req):
+    """送一則「測試」資安告警（確認 Webhook／郵件接得通，值班人員看得到）。不算進資安告警次數；寫稽核。"""
+    if req.user.get("role") not in SECALERT_TEST_ROLES:
+        raise governance.Forbidden(f"送測試告警限系統管理員與風控法遵，{req.user.get('role_name', '')}沒有這個權限")
+    if not secalert.configured() and accounts.mode(STORE) != "demo":
+        raise Http(400, "還沒設定推送去處（FP_ALERT_WEBHOOK 或 FP_ALERT_SMTP＋FP_ALERT_MAIL_TO）")
+    if not _once(("secalert_test", req.user.get("id")), 10):
+        raise Http(429, "10 秒內只能送一則測試告警")
+    aid = secalert.raise_alert(STORE, req.user, "推送測試", "測試", "確認推送接得通", test=True,
+                               summary="這是一則測試告警，用來確認 FinPulse 的資安告警送得到值班人員；不需要處理。")
+    secalert.send_due(STORE)  # 立刻送一輪，畫面馬上看得到結果
+    return {"audit_id": aid, "push": secalert.status(STORE)}
 
 
 @route("POST", "/api/connectors/impact")
@@ -3304,6 +3325,7 @@ def make_store(path, reset=False):
     accounts.attach(STORE)
     oidc.attach(STORE)
     stepup.attach(STORE)
+    secalert.attach(STORE)
     apigw.attach(STORE)
     embed.attach(STORE)
     migrate.attach(STORE)
@@ -3410,6 +3432,7 @@ def main():
         _later(45, _perm_boot)  # 每次啟動自動做一次角色 × 功能的權限實測（子程序、記憶體資料庫，約 5 秒），合規舉證一定是這一版程式的結果
     dbbackup.start(STORE, __version__)  # 設了 FP_DB_BACKUP_DIR 才開：每天線上備份資料庫一次（多台只有一台做）
     retention.start(STORE)  # 個資保存期限：每天到點把到期的對話內容去識別化、其他紀錄刪除（多台時只有一台在跑）
+    secalert.start(STORE)  # 資安告警：待送清單在資料庫，背景送到 FP_ALERT_WEBHOOK／郵件，送不出去會重試
     anchor.start(STORE)  # 稽核鏈尾定期送到外部（FP_AUDIT_ANCHOR）＋背景驗證，被刪尾或重算會發資安告警
     threading.Thread(target=lambda: rollup.refresh(STORE), daemon=True).start()  # 舊資料庫升級後第一次：在背景把監控計數器補算好（每批放開鎖，不擋發問）
     vectors.sync_async(STORE)

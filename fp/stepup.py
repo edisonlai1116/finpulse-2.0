@@ -43,6 +43,23 @@ LEVELS = {
 DIGEST_RE = re.compile(r"[A-Za-z0-9_\-]{43}")
 MAX_AGE = 300  # 驗證完 5 分鐘內要用掉
 MAX_FAILS = 3  # 同一次同意累計幾次「驗證不對」就作廢（擋有人拿同意代碼一直試）
+VOID_ALERT_AT = 2  # 同一位客戶 24 小時內被作廢幾次就發資安告警（一次可能是客戶手滑，兩次以上像有人拿著客戶的裝置或代碼在試）
+VOID_ACTION = "交易驗證連續失敗，同意作廢"
+VOID_ALERT = "同一位客戶一天內多次交易驗證作廢"
+
+
+def void_alert(store, user, cid):
+    """記完一次作廢之後呼叫：同一位客戶 24 小時內作廢達 VOID_ALERT_AT 次就發資安告警（24 小時內同一位客戶只發一次）。回傳是否發出。"""
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 86400))
+    like = cid.replace("%", "").replace("_", "") + "：%"
+    n = store.q("SELECT COUNT(*) n FROM audit WHERE action=? AND target LIKE ? AND at>=?", (VOID_ACTION, like, since))[0]["n"]
+    if n < VOID_ALERT_AT or store.q("SELECT 1 FROM audit WHERE action=? AND target=? AND at>=? LIMIT 1", ("告警：" + VOID_ALERT, cid, since)):
+        return False
+    from . import secalert
+    secalert.raise_alert(store, user, VOID_ALERT, cid, f"24 小時內 {n} 次同意因交易驗證連續不對而作廢",
+                         summary=f"同一位客戶 24 小時內有 {n} 次代辦同意因交易驗證連續不對被作廢（不是本人、內容不符或簽章不對），"
+                                 "可能有人拿著客戶的裝置或同意代碼在試；客戶代號見稽核紀錄。建議聯繫客戶確認並檢查裝置綁定。")
+    return True
 
 
 class StepUpError(Exception):

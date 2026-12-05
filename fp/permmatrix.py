@@ -126,6 +126,7 @@ LABELS = {
     "GET /api/connectors/openapi.json": ("對外介接與金鑰", "下載核心系統介面規格"),
     "POST /api/connectors/check": ("測試、演練與實測", "核心系統合約測試"),
     "POST /api/connectors/drill": ("示範工具", "行內系統斷線演練"),
+    "POST /api/secalert/test": ("稽核、合規與交接", "送一則測試資安告警（確認推送接得通）"),
     "POST /api/connectors/impact": ("測試、演練與實測", "斷線影響範圍（每個行內系統單獨斷線，代表性問題怎麼答）"),
     "GET /api/graph": ("其他畫面資料", "檢視知識圖譜"),
     "GET /api/graph-bench": ("測試、演練與實測", "檢視評分方式擂台結果"),

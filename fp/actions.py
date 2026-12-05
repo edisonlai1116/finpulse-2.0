@@ -226,7 +226,8 @@ def _authorize(store, cfg, user, cid, name, channel, conv_id, token, step_up, jw
             if e.code == "step_up_invalid" or (e.code == "insufficient_user_authentication" and step_up):  # 帶了卻不對或不夠強都留紀錄；沒帶是正常流程的第一步
                 store.audit(user, "交易驗證失敗", f"{cid}：{name}", str(e))
             if e.counts and stepup.fail(store, asked["id"]) >= stepup.MAX_FAILS and _consume(store, asked["id"]):
-                store.audit(user, "交易驗證連續失敗，同意作廢", f"{cid}：{name}", f"同一次同意累計 {stepup.MAX_FAILS} 次驗證不對（不是本人、內容不符或簽章不對；可能有人在試）")
+                store.audit(user, stepup.VOID_ACTION, f"{cid}：{name}", f"同一次同意累計 {stepup.MAX_FAILS} 次驗證不對（不是本人、內容不符或簽章不對；可能有人在試）")
+                stepup.void_alert(store, user, cid)
                 e = stepup.StepUpError("step_up_invalid", f"累計 {stepup.MAX_FAILS} 次驗證不對，這次同意已作廢；請重新按一次按鈕確認", lv, void=True)
             raise StepUpNeeded(e)
     return a, asked, tgt, lv, amr, agents, c
