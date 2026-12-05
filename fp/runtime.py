@@ -312,7 +312,17 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     bank：沿用同一個連接器（先回後補時，背景那一則用預覽已查到的資料，不再打一次行內系統）。"""
     parent = otel.parse_traceparent(traceparent) if traceparent else None
     with otel.recording(ctx=otel.new_context(parent)):  # 這一則的追蹤身分＋經過工具閘道與模型的呼叫，匯出監控時用
-        return _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent, bank)
+        try:
+            return _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent, bank)
+        except connectors.NotFound:
+            raise  # 客戶不存在：照舊回 400／404
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+            raise EngineError(type(e).__name__) from e
+
+
+class EngineError(Exception):
+    """對話引擎跑到一半出錯（多半是設定被改壞，例如欄位被拿掉）：一律當伺服器錯誤（500＋錯誤代碼、進監控），
+    不能被入口當成「客戶送錯參數」回 400，也不能把內部欄位名稱回給前台（獨立審查）。"""
 
 
 def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent, bank=None):

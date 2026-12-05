@@ -200,6 +200,12 @@ def checks(store, cfg, boot=None, env=None):
               f"開：對話內容 {rp['days']['conv_content']} 天後去識別化、每天 {rp.get('run_hour', 3)} 點執行" if rp.get("enabled") else "關閉（到期的個資不會被清）",
               "天數經法遵核定；每天執行，超過 2 天沒跑會告警", "系統架構 →「個資保存期限」送出變更單（風控法遵核准）"))
 
+    from . import integrity
+    ir = integrity.report(cfg)
+    add(_item("資料", "cfg_integrity", "設定沒有斷掉的參照（情境用到的詞、工具、通路都還在）", SHOULD, ir["ok"],
+              f"{ir['refs']:,} 個參照全部對得上" if ir["ok"] else f"{ir['count']} 處找不到：" + "；".join(p["text"] for p in ir["problems"][:2]),
+              "設定被刪或改壞時執行期不會報錯，而是悄悄答錯；變更單與搬遷單已經會擋新的斷點", "到「覆核與版本 → 設定體檢」看清單，用變更單補回或改掉"))
+
     # ---- 維運
     add(_item("維運", "prod_flag", "標明這是正式環境", MUST, prod_env(env), "FP_ENV=prod" if prod_env(env) else "沒有標明（下載原始碼等開發入口還開著）",
               "關掉下載原始碼；不合格就不啟動", "設 FP_ENV=prod"))

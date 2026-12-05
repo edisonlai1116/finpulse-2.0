@@ -48,6 +48,9 @@ LABELS = {
     "POST /api/changes/{n}/reject#中": ("設定與變更單", "退回中風險變更單"),
     "POST /api/changes/{n}/reject#高": ("設定與變更單", "退回高風險變更單"),
     "GET /api/changes/{n}/impact": ("設定與變更單", "檢視變更影響評估"),
+    "GET /api/integrity": ("設定與變更單", "設定體檢（有沒有斷掉的參照）"),
+    "GET /api/usedby/{x}/{x}": ("設定與變更單", "看一份設定被誰用到"),
+    "POST /api/integrity/drill": ("測試、演練與實測", "設定體檢演練（設定副本上試危險變更）"),
     "GET /api/audit": ("稽核、合規與交接", "檢視稽核紀錄"),
     "GET /api/audit/verify": ("稽核、合規與交接", "驗證稽核紀錄沒被竄改"),
     "GET /api/audit/drill": ("稽核、合規與交接", "稽核竄改演練（記憶體副本）"),
@@ -169,7 +172,7 @@ LABELS = {
     "DELETE /api/cfg/{coll}/{x}": ("設定與變更單", "刪除：{name}"),
 }
 # 所有後台角色都能用的動作：為什麼可以（畫面列給 IT 看；新出現的沒寫原因會標「請確認」）
-WHY_OPEN = {"POST /api/package/preview": "只比對差異，不寫入", "POST /api/embed/demo": "只限示範客戶、對話標成模擬", "POST /api/apiclients/{x}/try": "不產生金鑰、對話標成模擬",
+WHY_OPEN = {"POST /api/package/preview": "只比對差異，不寫入", "POST /api/integrity/drill": "在設定副本上試，不寫入設定與對話", "POST /api/embed/demo": "只限示範客戶、對話標成模擬", "POST /api/apiclients/{x}/try": "不產生金鑰、對話標成模擬",
             "POST /api/auth/logout": "自己的登入", "POST /api/auth/password": "自己的密碼", "POST /api/chat": "對話體驗（以示範客戶身分）", "POST /api/events": "對話體驗的曝光與回饋",
             "POST /api/kb/search": "只讀", "POST /api/kb/import": "只轉換格式，不儲存", "POST /api/graph-bench/run": "只讀模擬母體，不改設定", "POST /api/evals/run": "只跑題庫，不改設定",
             "POST /api/voice/stt": "對話體驗的語音", "POST /api/voice/tts": "對話體驗的語音", "POST /api/llm/test": "只測連線，不改設定", "POST /api/nudges/{n}/open": "對話體驗的通知",
@@ -287,14 +290,14 @@ def _classify(code, body):
 
 def _stub(server):
     """會花時間的動作換成「走到這裡就停」：權限檢查都寫在呼叫它們之前，所以停在這裡＝通過了權限檢查。"""
-    from fp import httpbench, capacity, redteam, graph_bench, learn, population, dbbackup, retention, contract, evals, backup, anchor, oidc, package, stepup
+    from fp import httpbench, capacity, redteam, graph_bench, learn, population, dbbackup, retention, contract, evals, backup, anchor, oidc, package, stepup, integrity
 
     def stop(*a, **k):
         raise server.Http(202, "權限實測：已通過權限檢查，不實際執行")
     import fp.permmatrix as me
     for mod, names in ((me, ("run",)), (httpbench, ("run",)), (capacity, ("curve", "monitor")), (redteam, ("run",)), (graph_bench, ("run",)), (learn, ("run",)),
                        (population, ("index_async",)), (dbbackup, ("drill",)), (retention, ("drill", "run")), (contract, ("run",)),
-                       (evals, ("run", "judge_run")), (backup, ("save",)), (anchor, ("drill",)), (oidc, ("drill",)), (stepup, ("drill",))):
+                       (evals, ("run", "judge_run")), (backup, ("save",)), (anchor, ("drill",)), (oidc, ("drill",)), (stepup, ("drill",)), (integrity, ("drill",))):
         for n in names:
             if hasattr(mod, n):
                 setattr(mod, n, stop)

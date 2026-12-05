@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix
+from fp import connectors, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -228,6 +228,24 @@ def impact(req, cid):
     out = evals.impact(STORE, int(cid))
     out["risk_levels"] = compliance.level_change(STORE.snapshot(), governance.get_change(STORE, int(cid)))
     return out
+
+
+@route("GET", "/api/integrity")
+def integrity_report(req):
+    return integrity.report(STORE.snapshot())
+
+
+@route("GET", "/api/usedby/([a-z_]+)/([A-Za-z0-9_\\-]+)")
+def used_by(req, coll, doc_id):
+    cfg = STORE.snapshot()
+    if coll not in cfg or coll == "mock_customers":
+        raise Http(404, f"沒有集合 {coll}")
+    return {"used_by": integrity.used_by(cfg, coll, doc_id)[:50], "delete_block": integrity.delete_block(cfg, coll, doc_id)}
+
+
+@route("POST", "/api/integrity/drill")
+def integrity_drill(req):
+    return integrity.drill(STORE)
 
 
 AUDIT_ROLES = accounts.AUDIT_ROLES

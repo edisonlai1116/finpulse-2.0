@@ -14,7 +14,7 @@
 import html
 import json
 
-from . import accounts, anchor, guards as guard_mod, identity, otel, planner, ratelimit, rollup
+from . import accounts, anchor, guards as guard_mod, identity, integrity, otel, planner, ratelimit, rollup
 from .store import now
 
 OK, PART, TODO, ORG = "已具備", "部分具備", "導入時補齊", "機構層級"
@@ -163,6 +163,7 @@ def evidence(store, cfg, active=None, facts=None):
         "changes": _n(store, "SELECT COUNT(*) n FROM changes"), "changes_pending": _n(store, "SELECT COUNT(*) n FROM changes WHERE status='待覆核'"),
         "self_approved": _n(store, "SELECT COUNT(*) n FROM changes WHERE status='已核准' AND by=decided_by"),
         "four_eyes": bool(cfg["settings"].get("governance", {}).get("four_eyes", True)),
+        "integrity": integrity.report(cfg),
         "roles": len(cfg["roles"]), "admins": len([u for u in cfg["users"].values() if cfg["roles"][u["role"]].get("admin") and u.get("enabled", True)]),
         "audit": chain, "audit_views": _n(store, "SELECT COUNT(*) n FROM audit WHERE action='查看客戶資料'"),
         "conv_views": _n(store, "SELECT COUNT(*) n FROM audit WHERE action IN ('查看對話紀錄', '大量查看對話紀錄', '下載同仁測試紀錄')"),
@@ -260,8 +261,10 @@ def controls(e):
     rows = [
         # ---- AI 指引：六大核心原則
         _item(A, "一、建立治理及問責機制", "對 AI 的使用負責，有明確的權責與覆核",
-              "所有設定變更都是變更單，依風險分流給主管或風控法遵；送審人不能核准自己的變更", OK if e["four_eyes"] and not e["self_approved"] else PART,
-              f"變更單 {e['changes']} 張、待覆核 {e['changes_pending']} 張；自己核准自己的 {e['self_approved']} 張", "" if e["four_eyes"] else "四眼原則目前被關閉", "review"),
+              "所有設定變更都是變更單，依風險分流給主管或風控法遵；送審人不能核准自己的變更；送單與核准時檢查設定互相用到的地方，還在用的不能刪、改了會讓別的設定找不到的不能送",
+              OK if e["four_eyes"] and not e["self_approved"] and e["integrity"]["ok"] else PART,
+              f"變更單 {e['changes']} 張、待覆核 {e['changes_pending']} 張；自己核准自己的 {e['self_approved']} 張；設定體檢 {e['integrity']['refs']:,} 個參照、找不到 {e['integrity']['count']} 個",
+              "；".join(x for x in ("" if e["four_eyes"] else "四眼原則目前被關閉", "" if e["integrity"]["ok"] else f"有 {e['integrity']['count']} 個設定參照找不到（覆核與版本 → 設定體檢）") if x), "review"),
         _item(A, "一、建立治理及問責機制", "每個 AI 應用有負責單位", "每個 Agent 登記負責單位、目的與獨立身分", OK if e["agents_owner"] == e["agents"] else PART,
               f"{e['agents_owner']}／{e['agents']} 個 Agent 已填負責單位", "", "agents"),
         _item(A, "一、建立治理及問責機制", "留存可供查核的紀錄", "稽核紀錄只能新增，並以雜湊鏈串接，改過、刪過驗得出來；可匯出", OK if e["audit"]["ok"] else PART,

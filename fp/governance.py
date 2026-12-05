@@ -10,7 +10,7 @@
 import json
 import re
 
-from . import accounts, expr, reco, report, tools
+from . import accounts, expr, integrity, reco, report, tools
 from .store import now
 
 
@@ -111,11 +111,18 @@ def _not_in_rollout(cfg, coll, body):
         raise Invalid(bad)
 
 
-def validate(cfg, coll, body):
+_CUR = object()
+
+
+def validate(cfg, coll, body, before=_CUR):
+    """before：改前的內容（預設取 cfg 裡現在那份；環境搬遷要傳原環境的，因為 cfg 已經換成新包）。"""
     if not isinstance(body, dict) or not body.get("id"):
         raise Invalid("文件必須有 id")
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", str(body["id"])):
         raise Invalid("id 只能用英數字、底線與連字號")
+    bad = integrity.check_shape(cfg, coll, body, (cfg.get(coll) or {}).get(body["id"]) if before is _CUR else before)  # 欄位型別由種子資料推出；平台設定不能新增項目、不能拿掉欄位（審查 T7）
+    if bad:
+        raise Invalid(bad)
     for k in ("date", "start", "end", "checked", "valid_from", "valid_to"):  # 日期欄位一律是 YYYY-MM-DD（審查：市場資訊的日期被塞過 HTML）
         if body.get(k) not in (None, "") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(body[k])):
             raise Invalid(f"「{k}」要是 YYYY-MM-DD 格式的日期")
@@ -395,6 +402,10 @@ def describe(cfg, coll, before, after, store=None):
 
 
 def submit(store, user, coll, doc_id, body, op="update", note=""):
+    cfg = store.snapshot()
+    if user["role"] in editors_of(policy(cfg, coll), coll, doc_id) and (op == "delete" or isinstance(body, dict)):
+        # 先在鎖外做內容檢查＋試跑幾句代表性對話（約 0.5 秒，不擋住其他人的對話寫入）；鎖內再做一次快的檢查
+        precheck(cfg, coll, doc_id, None if op == "delete" else body, store=store)
     with store.lock:  # 驗證到寫入整段不讓別的變更插進來（例如全面上線核准與改回原版同時發生）
         return _submit(store, user, coll, doc_id, body, op, note)
 
@@ -410,6 +421,9 @@ def _submit(store, user, coll, doc_id, body, op, note):
             raise Invalid("要刪除的文件不存在")
         if coll == "settings" and doc_id == "sso":
             raise Invalid("單一登入的群組對應不能刪除（刪了所有人都進不來）；要調整請直接修改對應")
+        block = integrity.delete_block(cfg, coll, doc_id)  # 還有別的設定用到它就不能刪（刪了執行期會悄悄答錯或 500）
+        if block:
+            raise Invalid(block)
         if coll == "users":
             if doc_id == user["id"]:
                 raise Invalid("不能刪除自己的帳號")
@@ -422,6 +436,7 @@ def _submit(store, user, coll, doc_id, body, op, note):
         after = body
         if before == after:
             raise Invalid("內容沒有變更")
+    _no_new_breaks(cfg, coll, doc_id, after)
     risk = risk_of(cfg, coll, before, after)
     title, detail = describe(cfg, coll, before, after, store)
     status = "已生效" if risk == "低" else "待覆核"
@@ -470,6 +485,13 @@ def list_changes(store):
 
 
 def decide(store, user, cid, approve, note=""):
+    if approve:  # 核准前在鎖外試跑：送審之後別的變更已經生效，合起來可能讓對話出錯
+        ch = get_change(store, cid)
+        if ch["status"] == "待覆核" and ch["risk"] in user["approve"]:
+            cfg = store.snapshot()
+            bad = integrity.smoke(store, cfg, _with(cfg, ch["coll"], ch["doc_id"], ch["after"]), ch["coll"])
+            if bad:
+                raise Invalid("核准前驗證未通過：" + integrity.smoke_text(cfg, bad))
     with store.lock:
         return _decide(store, user, cid, approve, note)
 
@@ -488,11 +510,16 @@ def _decide(store, user, cid, approve, note):
         current = cfg.get(ch["coll"], {}).get(ch["doc_id"])
         if current != ch["before"]:
             raise Invalid("這份設定在送審後已被其他變更修改，請退回後重新送審")
-        if ch["after"] is not None:
-            try:
+        try:
+            if ch["after"] is not None:
                 validate(cfg, ch["coll"], ch["after"])
-            except Invalid as e:
-                raise Invalid(f"核准前驗證未通過：{e}")
+            else:
+                block = integrity.delete_block(cfg, ch["coll"], ch["doc_id"])  # 送審後才有人開始用它
+                if block:
+                    raise Invalid(block)
+            _no_new_breaks(cfg, ch["coll"], ch["doc_id"], ch["after"])
+        except Invalid as e:
+            raise Invalid(f"核准前驗證未通過：{e}")
         _apply(store, user, ch["coll"], ch["doc_id"], ch["after"], f"變更單 #{cid}，{user['name']}核准")
     store.x("UPDATE changes SET status=?, decided_by=?, decided_at=?, note=? WHERE id=?",
             ("已核准" if approve else "已退回", user["id"], now(), note or ch.get("note") or "", cid))
@@ -507,6 +534,39 @@ def rollback(store, user, coll, doc_id, version):
     if not v:
         raise Invalid("找不到這個版本")
     return submit(store, user, coll, doc_id, v["body"], note=f"復原至 v{version}")
+
+
+def _with(cfg, coll, doc_id, after):
+    out = dict(cfg)
+    out[coll] = dict(cfg.get(coll) or {})
+    if after is None:
+        out[coll].pop(doc_id, None)
+    else:
+        out[coll][doc_id] = after
+    return out
+
+
+def precheck(cfg, coll, doc_id, after, store=None):
+    """送單時會做的內容檢查（不看權限、不寫入）：送單與設定體檢的演練共用。有 store 時再試跑幾句代表性對話。"""
+    if after is None:
+        block = integrity.delete_block(cfg, coll, doc_id)
+        if block:
+            raise Invalid(block)
+    else:
+        after = dict(after, id=doc_id)
+        validate(cfg, coll, after)
+    _no_new_breaks(cfg, coll, doc_id, after)
+    if store is not None:
+        bad = integrity.smoke(store, cfg, _with(cfg, coll, doc_id, after), coll)
+        if bad:
+            raise Invalid(integrity.smoke_text(cfg, bad))
+
+
+def _no_new_breaks(cfg, coll, doc_id, after):
+    """套用後整份設定的參照有沒有新斷掉的（例如把某個工具從 Agent 拿掉、改了情境的觸發概念）；既有問題不擋。"""
+    new = integrity.new_problems(cfg, _with(cfg, coll, doc_id, after))
+    if new:
+        raise Invalid("這個變更會讓其他設定找不到它用到的東西：" + "；".join(p["text"] for p in new[:3]) + (f"（共 {len(new)} 處）" if len(new) > 3 else ""))
 
 
 def candidate_cfg(store, ch):

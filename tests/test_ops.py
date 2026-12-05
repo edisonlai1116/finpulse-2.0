@@ -115,7 +115,12 @@ class MigrateTest(unittest.TestCase):
         pkg = json.loads(json.dumps(self.pkg))
         pkg["collections"]["agents"][0]["tools"] = ["no_such_tool"]
         pkg["sha256"] = migrate._digest(pkg["collections"])
-        m = migrate.submit(self.s, self.data, pkg)
+        with self.assertRaises(governance.Invalid) as e:  # 預覽就看得出整包套上去會有設定找不到工具，送不出去
+            migrate.submit(self.s, self.data, pkg)
+        self.assertIn("no_such_tool", str(e.exception))
+        self.assertIn("no_such_tool", "；".join(migrate.diff(self.s.snapshot(), pkg)["problems"]))
+        m = migrate.submit(self.s, self.data, self.pkg)  # 核准時再檢查一次（送出後內容被換掉、或環境在送審期間變了）
+        self.s.x("UPDATE migrations SET payload=? WHERE id=?", (json.dumps(pkg["collections"], ensure_ascii=False), m["id"]))
         with self.assertRaises(governance.Invalid) as e:
             migrate.decide(self.s, self.risk, m["id"], True)
         self.assertIn("整包沒有套用", str(e.exception))

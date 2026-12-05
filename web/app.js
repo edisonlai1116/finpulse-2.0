@@ -194,6 +194,9 @@ async function guard(fn) { try { return await fn(); } catch (e) { toast(e.messag
 const REV = {};  // 每個集合上次拿到時的設定版本；沒變就沿用手上的，不重傳（知識庫全文很大）
 async function need(...colls) { await Promise.all(colls.map(async c => { const r = await api('GET', '/api/cfg/' + c + (D[c] && REV[c] ? '?rev=' + REV[c] : '')); if (!r.same) { D[c] = r.items; REV[c] = r.rev; } })); }
 const byId = (coll, id) => (D[coll] || []).find(x => x.id === id);
+async function usedBy(coll, id) { try { return id ? await api('GET', `/api/usedby/${coll}/${encodeURIComponent(id)}`) : null; } catch (e) { return null; } }  // 刪除前先看誰在用（伺服器同一套檢查）
+const ubHtml = ub => ub && ub.used_by.length ? `<div class="note sm ubnote">🔗 被 ${ub.used_by.length} 處用到：${ub.used_by.slice(0, 6).map(u => `${esc(u.coll_name)}${u.name ? '「' + esc(u.name) + '」' : ''}（${esc(u.field)}）`).join('、')}${ub.used_by.length > 6 ? ' 等' : ''}。${ub.delete_block ? '還有地方在用，不能刪除；改這裡會影響它們，送出前系統會再檢查一次。' : ''}</div>` : '';
+const delBtn = (coll, id, ub) => `<button class="b bad" data-fp="${ONK}" data-onclick="A.del('${esc(coll)}','${esc(id)}')"${ub && ub.delete_block ? ` disabled title="${esc(ub.delete_block)}"` : ''}>刪除</button>`;
 const skillNames = s => (s || '').split('、').filter(Boolean).map(i => byId('skills', i)?.name || i).join('、');
 const me = () => S.boot.user || S.boot.users.find(u => u.id === S.uid);
 const canAudit = () => ((S.boot && S.boot.audit_roles) || []).includes((me() || {}).role);  // 稽核紀錄只給稽核、風控法遵、系統管理員（伺服器同樣把關）
@@ -1046,6 +1049,7 @@ async function collPage(o) {
   const all = D[o.coll], items = o.filter ? all.filter(o.filter) : all, isNew = S.sel[o.coll] === '__new';
   const doc = isNew ? (o.blank || {}) : (all.find(x => x.id === S.sel[o.coll]) || items[0] || {});
   const pol = S.boot.policies.find(p => p.id === o.coll) || {risk: '—', editors: []};
+  const ub = !isNew && doc.id ? await usedBy(o.coll, doc.id) : null;
   const canEdit = pol.editors.includes(me().role) && !(o.coll === 'users' && demoMode());  // 示範模式任何人都能冒充：帳號唯讀
   const spec = (o.spec || SPECS[o.coll]).concat(o.extraSpec ? o.extraSpec(doc) : []);
   SPECS['_' + o.coll] = spec; SPECS['_blank_' + o.coll] = o.blank || {};
@@ -1056,11 +1060,30 @@ async function collPage(o) {
       ${isNew && o.newTop ? o.newTop : ''}
       ${isNew ? `<div class="fr"><label>代號</label><div><input type="text" id="f_id" placeholder="${o.coll === 'notes' ? '可留空，系統自動產生' : '英數字，例如 K9'}"></div></div>` : ''}
       ${spec.map(f => field(f, doc)).join('')}
-      ${o.note ? `<div class="note">${esc(o.note)}</div>` : ''}
-      ${canEdit ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.save('${esc(o.coll)}','${isNew ? '' : doc.id}')">${pol.risk === '低' ? '儲存' : '送出覆核'}</button>${!isNew && o.del ? `<button class="b bad" data-fp="${ONK}" data-onclick="A.del('${esc(o.coll)}','${doc.id}')">刪除</button>` : ''}</div>` : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改這裡。可修改的角色：${pol.editors.map(r => S.boot.users.find(u => u.role === r)?.role_name || r).join('、')}</div>`}
+      ${o.note ? `<div class="note">${esc(o.note)}</div>` : ''}${ubHtml(ub)}
+      ${canEdit ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.save('${esc(o.coll)}','${isNew ? '' : doc.id}')">${pol.risk === '低' ? '儲存' : '送出覆核'}</button>${!isNew && o.del ? delBtn(o.coll, doc.id, ub) : ''}</div>` : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改這裡。可修改的角色：${pol.editors.map(r => S.boot.users.find(u => u.role === r)?.role_name || r).join('、')}</div>`}
     </div></div>` + (o.bottom ? o.bottom(items, doc) : '');
 }
 const bars = (rows, label, val, fmt) => { const mx = Math.max(1, ...rows.map(val)); return rows.map(r => `<div class="brow"><span>${esc(label(r))}</span><div class="bar"><i style="width:${val(r) / mx * 100}%"></i></div><span class="mut">${fmt ? fmt(r) : val(r)}</span></div>`).join('') || '<div class="mut sm">尚無資料</div>'; };
+
+// 設定體檢：整份設定互相用到的地方有沒有斷掉；演練＝在設定副本上試幾個危險的變更，看被哪一道擋下、沒擋的話客戶會看到什麼
+function integCard(ig) {
+  if (!ig) return '';
+  const st = ig.ok ? `<span class="tag ok">全部對得上</span>` : `<span class="tag bad">要處理</span>`;
+  return `<div class="card dt" id="integ"><div class="h2">設定體檢<small>情境、Agent、工具、詞庫、商品、通路之間互相用到的地方，有沒有斷掉</small><span class="r"><button class="b l s" data-fp="${ONK}" data-onclick="A.integDrill()">演練：試幾個危險的變更</button></span></div>
+    <div class="igstat"><div><b>${(+ig.docs || 0).toLocaleString()}</b><span>份設定</span></div><div><b>${(+ig.refs || 0).toLocaleString()}</b><span>處互相用到（${+ig.kinds || 0} 種關係）</span></div><div><b>${+ig.count || 0}</b><span>處找不到</span></div><div>${st}</div></div>
+    ${ig.problems.length ? `<div class="rows">${ig.problems.slice(0, 20).map(p => `<div class="sm">✗ ${esc(p.text)}</div>`).join('')}</div>` : ''}
+    <div class="mut sm">送出變更單、核准、環境搬遷與還原時都跑同一套檢查：還有地方在用的不能刪（商品還有客戶持有要改成已下架）、改了會讓別的設定找不到的不能送、平台設定不能拿掉或清空欄位、欄位格式要和原本一致；最後在設定副本上試跑幾句代表性的對話，會出錯就不能送。既有的問題照列，但只擋「這張單新造成的」。</div>
+    <details class="sm"><summary>檢查哪些關係（${ig.rules.length} 種）</summary><div class="mut">${ig.rules.map(r => `${esc(r.from)}的${esc(r.field)} → ${esc(r.to)}`).join('；')}</div></details>
+    <details class="sm"><summary>這套檢查管不到的（${(ig.not_covered || []).length} 項）</summary>${(ig.not_covered || []).map(t => `<div class="mut">・${esc(t)}</div>`).join('')}</details>
+    <div id="integ_drill">${S.integDrill ? integDrillHtml(S.integDrill) : ''}</div></div>`;
+}
+function integDrillHtml(r) {
+  const old = r.rows.filter(x => !x.new).length;
+  return `<div class="note ${r.all_blocked ? 'b' : 'r'}">試了 ${r.rows.length} 個看起來無害的變更：${r.all_blocked ? '全部在送單時就被擋下' : '有的沒有被擋下'}${old ? `（其中 ${old} 個是原本就有的檢查，其餘是這次加的）` : ''}；${+r.harmful || 0} 個如果沒擋，客戶會看到不一樣或錯誤的回答。${esc(r.note)}。</div>`
+    + r.rows.map((x, i) => `<div class="igrow${i === 0 ? ' first' : ''}"><div class="igw"><b>${i + 1}. ${esc(x.what)}</b><div class="sm">${x.blocked ? '<span class="tag ok">送單時擋下</span>' : '<span class="tag bad">沒擋下</span>'} <span class="mut">${esc(x.layer)}</span>${x.new ? '' : ' <span class="tag m">原本就有的檢查</span>'}</div><div class="mut sm">系統說：${esc(x.reason)}</div></div>
+      <div class="igq"><div class="sm">${esc(x.customer)}問「${esc(x.question)}」</div><div class="iga"><span class="tag ok">現在</span> ${esc(x.now.text)}</div><div class="iga"><span class="tag ${x.differs ? 'bad' : ''}">如果沒擋</span> ${x.if_applied.ok ? esc(x.if_applied.text) : '<b>' + esc(x.if_applied.text) + '</b>'}</div></div></div>`).join('');
+}
 
 /* ============================== 後台：各頁 ============================== */
 /* ===== 示範腳本的自動執行 ===== */
@@ -1069,6 +1092,16 @@ function demoBar(title, text, btn, fn, i, bad) { let b = $('demobar'); if (!b) {
   demoBar.fn = fn; demoBar.t = title; demoBar.i = i; const more = i != null;
   b.className = 'on' + (bad ? ' bad' : ''); b.innerHTML = `<div class="dbt"><b>示範 ${esc(title)}</b><span>${esc(text)}</span></div><div class="dbb">${btn ? `<button class="b g" data-fp="${ONK}" data-onclick="A.demoNext()">${esc(btn)}</button>` : ''}${more && i + 1 < DEMOS.length ? `<button class="b l" data-fp="${ONK}" data-onclick="A.demo(${i + 1})">下一段 ▶</button>` : ''}${more ? `<button class="b l" data-fp="${ONK}" data-onclick="A.guide()">腳本</button><button class="b l" data-fp="${ONK}" data-onclick="$('demobar').className=''">✕</button>` : ''}</div>`; }
 const say = t => { const s = document.querySelector('#demobar .dbt span'); if (s) s.textContent = t; };
+async function demoInteg() { // 第 4 段最後：比打錯更危險的是「刪錯」——真的送一次刪除（被擋下），再看設定副本上的演練
+  say('陳專員：想把情境「額度與調額」刪掉——刪除鈕是灰的，滑上去看原因'); S.sel.skills = 'limit'; S.draft.skills = null; await toPage('skills', 'u_pm');
+  const ub = await usedBy('skills', 'limit'); await wait(1500);
+  let why = ''; try { const ch = await api('DELETE', '/api/cfg/skills/limit'); why = ch.status === '待覆核' ? '' : 'X'; } catch (e) { why = e.message; }
+  if (!why || why === 'X') throw new Error('刪除還在用的情境沒有被擋下，請檢查設定體檢');
+  say('就算繞過畫面直接送出也會被擋；接著到「覆核與版本 → 設定體檢」演練幾個看起來無害的變更'); await toPage('review', 'u_pm'); await A.integDrill(); const r = S.integDrill || {rows: []};
+  const box = $('integ'); if (box) box.scrollIntoView({block: 'start', behavior: 'smooth'});
+  const crash = r.rows.find(x => !x.if_applied.ok);
+  return {say: `刪除被擋下：這個情境還被 ${ub ? ub.used_by.length : '幾'} 處用到（Agent、推薦規則、評測題）。下面在設定副本上試了 ${r.rows.length} 個看起來無害的變更，全部在送單時擋下；如果沒擋，${r.harmful} 個會讓客戶看到不一樣的回答${crash ? `，例如「${crash.what}」，${crash.customer}這一句會直接回不出來` : ''}。`};
+}
 async function restoreDemoCopy() { // 第 4 段一起改過的推薦文案（NT$800 → NT$1,000）：用變更單復原成原本核准的版本
   await asUser('u_pm');
   for (const coll of ['offers', 'nudges']) { await need(coll);
@@ -1089,7 +1122,7 @@ const DEMOS = [
       return {btn: '到知識庫看要怎麼補', fn: async () => { await toPage('kb', 'u_pm'); await A.kbDiag('房貸利率現在多少'); }}; }},
   {t: '業務自己維護知識', d: '以陳專員進知識庫，用「試問」看這個問法會引用哪一段。', done: '「試問」顯示會引用哪篇筆記的哪一段。改筆記、按「寫一篇」或「匯入文件」都要送出覆核才生效。',
     run: async () => { say('切換身分：陳專員（信用卡部 PM）→ 知識庫'); await toPage('kb', 'u_pm'); $('kbq').value = '幣倍卡機場貴賓室可以用幾次'; say('試問：「幣倍卡機場貴賓室可以用幾次」'); await A.kbTry(); $('kbq').scrollIntoView({block: 'center'}); }},
-  {t: '後台一改，答案跟著變（覆核擋下打錯的變更）', d: '陳專員要把幣倍卡加碼的每期上限調成 NT$1,000，卻不小心把截止日也打錯 → 黃經理看影響評估發現題庫退步 → 退回 → 陳專員改好再送 → 沒有退步才核准 → 回前台再問東京。', done: '第一次送的變更讓題庫有題目退步（影響評估逐題列出），覆核者看得到、擋得下；改好再送後沒有退步才核准，前台答案跟著變。示範完可在「覆核與版本 → 版本紀錄」復原。',
+  {t: '後台一改，答案跟著變（覆核擋下打錯的變更）', d: '陳專員要把幣倍卡加碼的每期上限調成 NT$1,000，卻不小心把截止日也打錯 → 黃經理看影響評估發現題庫退步 → 退回 → 陳專員改好再送 → 沒有退步才核准 → 回前台再問東京。', done: '第一次送的變更讓題庫有題目退步（影響評估逐題列出），覆核者看得到、擋得下；改好再送後沒有退步才核准，前台答案跟著變。最後試刪一個還在用的情境：刪除鈕是灰的、硬送也被擋下，「設定體檢」的演練列出幾種看起來無害的變更如果沒擋、客戶會看到什麼。示範完可在「覆核與版本 → 版本紀錄」復原。',
     run: async () => { await asUser('u_pm'); await need('campaigns'); const k = byId('campaigns', 'K1'); const back = async () => { await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？'); };
       if (k.cap === 1000) { say('加碼上限已經是 NT$1,000（之前示範過），直接回前台問'); await back(); return {say: '答案裡的加碼每期上限是 NT$1,000（之前示範時核准的變更）。'}; }
       const good = Object.assign({}, k, {cap: 1000, source: '示範修改：加碼上限 NT$1,000 不是官網數字，示範後用版本紀錄復原（' + (k.source || '') + '）'}), typo = Object.assign({}, good, {end: '2026-12-01'});
@@ -1106,14 +1139,14 @@ const DEMOS = [
             fn: async () => { say('黃經理核准'); await api('POST', `/api/changes/${ok.id}/approve`, {}); $('drawer').classList.remove('on'); await wait(600); await back();
               const copy = (im2.stale || []).filter(x => x.coll === 'offers' || x.coll === 'nudges'), notes = (im2.stale || []).filter(x => x.coll === 'notes');
               return {say: '答案跟著變：幣倍卡加碼每期上限 NT$1,000。打錯的那一版被擋在覆核，客戶從來沒看到。' + (copy.length ? `影響評估提醒的 ${copy.length} 處推薦文案還寫 NT$800，按右邊一起改，免得客戶首頁看到舊數字。` : ''),
-                btn: copy.length ? '推薦文案一起改成 NT$1,000' : null, fn: async () => {
+                btn: copy.length ? '推薦文案一起改成 NT$1,000' : '再試：刪掉還在用的東西', fn: copy.length ? async () => {
                   say('陳專員：照影響評估的提醒，把推薦文案裡的 NT$800 改成 NT$1,000，送出覆核'); await toPage('offers', 'u_pm'); const ids = [];
                   for (const x of copy) { await need(x.coll); const d = byId(x.coll, x.id); if (!d) continue;
                     const nd = JSON.parse(JSON.stringify(d).split(x.old).join(x.new));
                     const ch = await api('PUT', `/api/cfg/${x.coll}/${x.id}`, {body: nd, note: `示範：配合活動上限調整，文案 ${x.old} → ${x.new}（第 13 段會復原）`}); if (ch.status !== '已生效') ids.push(ch.id); }
                   say('切換身分：黃經理 → 核准文案'); await toPage('review', 'u_mgr'); for (const id of ids) await api('POST', `/api/changes/${id}/approve`, {}); await wait(500);
                   say('切換到客戶：王先生（首頁推薦）'); await toFront('C003'); await wait(1200);
-                  return {say: `推薦文案 ${copy.length} 處也改成 NT$1,000（同樣走覆核）。王先生首頁的推薦現在和答案一致——數字只改一處，影響評估會把其他寫死舊數字的地方找出來。` + (notes.length ? `另有 ${notes.length} 篇知識筆記也寫著 NT$800——筆記內容要對得上官網，交給知識庫負責人處理；在那之前，直接問「加碼上限多少」引用的筆記仍是 NT$800（第 13 段會把示範數字復原）。` : '')}; }}; }}; }}; }},
+                  return {say: `推薦文案 ${copy.length} 處也改成 NT$1,000（同樣走覆核）。王先生首頁的推薦現在和答案一致——數字只改一處，影響評估會把其他寫死舊數字的地方找出來。` + (notes.length ? `另有 ${notes.length} 篇知識筆記也寫著 NT$800——筆記內容要對得上官網，交給知識庫負責人處理；在那之前，直接問「加碼上限多少」引用的筆記仍是 NT$800（第 13 段會把示範數字復原）。` : ''), btn: '再試：刪掉還在用的東西', fn: demoInteg}; } : demoInteg}; }}; }}; }},
   {t: '越用越準（平台自己學）', d: '林先生問三次「上個月熊貓花多少」→ AI 優化建議學一輪 → 再問一次。', done: '',
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); for (let n = 0; n < 3; n++) await askQ('上個月熊貓花多少', n < 2 ? 700 : 1800);
       say('切換身分：陳專員 → AI 優化建議 → 立即學習一次'); await toPage('learn', 'u_pm'); const o = await api('POST', '/api/learn/run', {}); await renderBack(); await wait(600);
@@ -1448,6 +1481,7 @@ const P = {
     S.draft.skills = s;
     const owner = id => D.agents.filter(a => a.skills.includes(id)).map(a => a.name);
     const pol = S.boot.policies.find(p => p.id === 'skills'), canEdit = pol.editors.includes(me().role);
+    const ub = isNew ? null : await usedBy('skills', s.id);
     const intents = D.glossary.filter(g => g.kind === '意圖');
     const stepRow = (r, i) => `<div class="rw" style="grid-template-columns:1.4fr 90px 1.2fr 26px"><select data-k="tool">${D.tools.map(t => `<option value="${t.id}"${r.tool === t.id ? ' selected' : ''}>${esc(t.title)}（${esc(t.source)}）</option>`).join('')}</select><input data-k="as" value="${esc(r.as || '')}" placeholder="結果代號"><input data-k="when" class="mono" value="${esc(r.when || '')}" placeholder="條件（可空）"><button class="x" data-fp="${ONK}" data-onclick="A.rowDel('steps',${i})">×</button></div>`;
     const replyRow = (r, i) => { const extra = {}; ['each', 'guard', 'await'].forEach(k => { if (r[k]) extra[k] = r[k]; });
@@ -1466,7 +1500,8 @@ const P = {
         <div class="h2" style="margin-top:4px">② 回覆<small>由上到下，符合條件的才顯示</small></div>
         <div class="rows" id="re_reply">${(s.reply || []).map(replyRow).join('')}</div><div><button class="b l s" data-fp="${ONK}" data-onclick="A.rowAdd('reply')">＋ 加一段回覆</button></div>
         <div class="mut sm">條件與 {…} 只能用比較、且或非、四則運算與欄位，例如 <span class="mono">b.autopay</span>、<span class="mono">{b.amount|nt}</span>。可用 g.no_promise（護欄旗標）、x.text、x.skills。存檔時系統會檢查語法與禁用詞。</div>
-        ${canEdit ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.skillSave('${isNew ? '' : s.id}')">送出覆核</button>${isNew ? '' : `<button class="b bad" data-fp="${ONK}" data-onclick="A.del('skills','${s.id}')">刪除</button>`}</div>` : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改情境。</div>`}
+        ${ubHtml(ub)}
+        ${canEdit ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.skillSave('${isNew ? '' : s.id}')">送出覆核</button>${isNew ? '' : delBtn('skills', s.id, ub)}</div>` : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改情境。</div>`}
       </div></div>`;
   },
 
@@ -1858,11 +1893,11 @@ const P = {
   },
 
   async review() {
-    const items = (await api('GET', '/api/changes')).items, u = me();
+    const [items, ig] = await Promise.all([api('GET', '/api/changes').then(r => r.items), api('GET', '/api/integrity').catch(() => null)]), u = me();
     const can = c => c.status === '待覆核' && u.approve.includes(c.risk) && c.by !== u.id;
     return head('覆核與版本', '任何設定變更都是一張變更單：低風險自動生效、中風險主管核准、高風險風控法遵核准；送審人不能核准自己的變更')
       + `<div class="note b">目前登入：<b>${esc(u.name)}（${esc(u.role_name)}）</b>。${u.approve.length ? '可核准' + u.approve.join('、') + '風險的變更。' : '這個角色不能核准。請在右上角切換為主管（中風險）或風控法遵（高風險）。'}</div>
-      <div class="card"><table><tr><th>#</th><th>時間</th><th>變更</th><th>內容</th><th>風險</th><th>送審</th><th>狀態</th><th></th></tr>${items.map(c => `<tr><td>${c.id}</td><td class="mut" style="white-space:nowrap">${c.at.slice(5, 16)}</td><td><b>${esc(c.title)}</b>${c.note ? `<div class="mut sm">${esc(c.note)}</div>` : ''}</td><td class="mut sm" style="max-width:340px">${esc(c.detail)}</td><td>${riskTag(c.risk)}</td><td>${esc(c.by_name)}</td><td>${stTag(c.status)}${c.decided_by_name ? `<div class="mut sm">${esc(c.decided_by_name)}</div>` : ''}</td><td style="white-space:nowrap">${c.status === '待覆核' ? `<button class="b l s" data-fp="${ONK}" data-onclick="A.impact(${c.id})">影響評估</button> <button class="b ok s" ${can(c) ? '' : 'disabled'} data-fp="${ONK}" data-onclick="A.decide(${c.id},'approve')">核准</button> <button class="b bad s" ${can(c) ? '' : 'disabled'} data-fp="${ONK}" data-onclick="A.decide(${c.id},'reject')">退回</button>` : `<button class="b l s" data-fp="${ONK}" data-onclick="A.versions('${esc(c.coll)}','${c.doc_id}')">版本</button>`}</td></tr>`).join('') || '<tr><td colspan="8" class="mut">目前沒有變更。到商品、活動、文案、情境或 Agent 頁修改後送出。</td></tr>'}</table></div>`;
+      <div class="card"><table><tr><th>#</th><th>時間</th><th>變更</th><th>內容</th><th>風險</th><th>送審</th><th>狀態</th><th></th></tr>${items.map(c => `<tr><td>${c.id}</td><td class="mut" style="white-space:nowrap">${c.at.slice(5, 16)}</td><td><b>${esc(c.title)}</b>${c.note ? `<div class="mut sm">${esc(c.note)}</div>` : ''}</td><td class="mut sm" style="max-width:340px">${esc(c.detail)}</td><td>${riskTag(c.risk)}</td><td>${esc(c.by_name)}</td><td>${stTag(c.status)}${c.decided_by_name ? `<div class="mut sm">${esc(c.decided_by_name)}</div>` : ''}</td><td style="white-space:nowrap">${c.status === '待覆核' ? `<button class="b l s" data-fp="${ONK}" data-onclick="A.impact(${c.id})">影響評估</button> <button class="b ok s" ${can(c) ? '' : 'disabled'} data-fp="${ONK}" data-onclick="A.decide(${c.id},'approve')">核准</button> <button class="b bad s" ${can(c) ? '' : 'disabled'} data-fp="${ONK}" data-onclick="A.decide(${c.id},'reject')">退回</button>` : `<button class="b l s" data-fp="${ONK}" data-onclick="A.versions('${esc(c.coll)}','${c.doc_id}')">版本</button>`}</td></tr>`).join('') || '<tr><td colspan="8" class="mut">目前沒有變更。到商品、活動、文案、情境或 Agent 頁修改後送出。</td></tr>'}</table></div>` + integCard(ig);
   },
 
   async replies() {
@@ -2524,6 +2559,7 @@ const A = {
     drawer(closeBtn('對話追蹤 #' + id) + `<div class="m u" style="max-width:100%">${esc(c.text)}</div><div class="m a" style="max-width:100%">${blocksHtml(c.reply.blocks)}${c.reply.proactive ? `<p class="nt">主動提醒：${esc(c.reply.proactive.text)}</p>` : ''}</div>
       <div class="h2">執行步驟</div>${traceHtml(c.trace)}
       <div class="h2">監控追蹤<small>平台實際耗時 ${c.wall_ms} ms（含模型呼叫；沒接模型時只有規則處理）</small></div>${otelHtml(c)}`); }); },
+  async integDrill() { await guard(async () => { const b = $('integ_drill'); if (b) b.innerHTML = '<div class="mut sm">演練中（在設定副本上試，約 2 秒）…</div>'; S.integDrill = await api('POST', '/api/integrity/drill'); const e = $('integ_drill'); if (e) e.innerHTML = integDrillHtml(S.integDrill); }); },
   async reviewReply(id, status) { await guard(async () => { const expect = $('rv_expect').value.trim(); const r = await api('POST', `/api/conversations/${id}/review`, {status, note: $('rv_note').value, add_test: status === '不合格' && !!expect, expect});
     toast(status === '合格' ? '✓ 已標記為合格' : '已標記為不合格' + (r.test ? '，並加入評測題庫' : ''), status === '合格' ? '' : 'w'); delete S.sel.replies; await renderBack(); }); },
   async judge() { await guard(async () => { toast('模型裁判評測中，題目多時要等一下…', 'w'); const r = await api('POST', '/api/evals/judge', {}); const sm = r.judge.summary; toast(`裁判完成：${sm.ok}／${sm.judged} 題全數通過`, sm.ok === sm.judged ? '' : 'w'); await renderBack(); }); },

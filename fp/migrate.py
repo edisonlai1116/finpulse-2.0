@@ -74,6 +74,20 @@ def diff(cfg, pkg):
                 items.append({"coll": c, "coll_name": s["name"], "id": d["id"], "name": _name(d), "op": "新增" if op == "added" else "更新"})
         s["only_here"] = len([k for k in here if k not in ids and not (c == "settings" and k in LOCAL_SETTINGS)])
         summary[c] = s
+    if not problems:  # 預覽就先說：整包套上去會不會有設定指到這個環境沒有的東西（核准時同一套檢查，擋下就整包不套用）
+        from . import integrity
+        merged = {k: dict(v) for k, v in cfg.items() if isinstance(v, dict)}
+        docs = []
+        for it in items:
+            d = next(x for x in colls[it["coll"]] if isinstance(x, dict) and x.get("id") == it["id"])
+            merged.setdefault(it["coll"], {})[it["id"]] = d
+            docs.append((it["coll"], d))
+        for c, d in docs:  # 格式檢查（平台設定不能拿掉欄位等）在預覽就說
+            try:
+                governance.validate(merged, c, d, before=cfg.get(c, {}).get(d["id"]))
+            except governance.Invalid as e:
+                problems.append(f"{_name(d)}：{e}")
+        problems += ["套用後會找不到：" + p["text"] for p in integrity.new_problems(cfg, merged)[:5]]
     return {"problems": problems, "summary": summary, "items": items, "total": len(items)}
 
 
@@ -116,6 +130,33 @@ def get(store, mid):
 
 def decide(store, user, mid, approve):
     """核准＝整包套用。回傳 (搬遷單, 有異動的筆記 [(id, 舊內容)])，後者給呼叫端同步知識庫資料夾。"""
+    if "高" not in user["approve"]:
+        raise governance.Forbidden(f"搬遷單屬高風險，需要風控法遵核准，{user['role_name']}沒有這個權限")
+    if approve:  # 鎖外先試跑幾句代表性對話（約 0.5 秒）；鎖內再做參照與格式檢查
+        row = store.q("SELECT payload FROM migrations WHERE id=? AND status='待覆核'", (int(mid),))
+        if row:
+            from . import integrity
+            cfg = store.snapshot()
+            merged, _todo = _merge(cfg, json.loads(row[0]["payload"]))
+            bad = integrity.smoke(store, cfg, merged)
+            if bad:
+                raise governance.Invalid(integrity.smoke_text(cfg, bad) + "。整包沒有套用")
+    with store.lock:  # 從驗證到寫入不讓別的變更單插進來（兩邊各自檢查都過、合起來卻斷掉）
+        return _decide(store, user, mid, approve)
+
+
+def _merge(cfg, colls):
+    merged = {k: dict(v) for k, v in cfg.items()}
+    todo = []
+    for c, docs in colls.items():
+        for d in docs:
+            if c in COLLS and not (c == "settings" and d["id"] in LOCAL_SETTINGS) and cfg.get(c, {}).get(d["id"]) != d:
+                merged.setdefault(c, {})[d["id"]] = d
+                todo.append((c, d))
+    return merged, todo
+
+
+def _decide(store, user, mid, approve):
     if "高" not in user["approve"]:  # 先看權限再看資料：沒有權限的人連搬遷單存不存在都不該知道（權限實測）
         raise governance.Forbidden(f"搬遷單屬高風險，需要風控法遵核准，{user['role_name']}沒有這個權限")
     row = store.q("SELECT * FROM migrations WHERE id=?", (int(mid),))
@@ -129,19 +170,16 @@ def decide(store, user, mid, approve):
         raise governance.Forbidden("送出的人不能核准自己的搬遷單（四眼原則）")
     notes = []
     if approve:
-        colls = json.loads(row["payload"])
-        merged = {k: dict(v) for k, v in cfg.items()}
-        todo = []
-        for c, docs in colls.items():
-            for d in docs:
-                if c in COLLS and not (c == "settings" and d["id"] in LOCAL_SETTINGS) and cfg.get(c, {}).get(d["id"]) != d:
-                    merged.setdefault(c, {})[d["id"]] = d
-                    todo.append((c, d))
+        merged, todo = _merge(cfg, json.loads(row["payload"]))
         for c, d in todo:  # 先全部驗完，有一份不合格就整包不動
             try:
-                governance.validate(merged, c, d)
+                governance.validate(merged, c, d, before=cfg.get(c, {}).get(d["id"]))  # 改前要用這個環境原本的（merged 已經換成新包）
             except governance.Invalid as e:
                 raise governance.Invalid(f"{c}／{d['id']} 驗證未通過：{e}。整包沒有套用")
+        from . import integrity  # 整包套上去之後，有沒有設定指到這個環境沒有的東西（例如情境用到這邊沒有的工具）
+        broken = integrity.new_problems(cfg, merged)
+        if broken:
+            raise governance.Invalid("套用後會有設定找不到它用到的東西：" + "；".join(p["text"] for p in broken[:3]) + (f"（共 {len(broken)} 處）" if len(broken) > 3 else "") + "。整包沒有套用")
         snap = [[c, d["id"], cfg.get(c, {}).get(d["id"])] for c, d in todo]
         for c, d in todo:
             store.put(c, d["id"], d, user["id"], f"搬遷單 #{mid}，{user['name']}核准")
@@ -161,14 +199,32 @@ def revert(store, user, mid):
     row = store.q("SELECT * FROM migrations WHERE id=?", (int(mid),))
     if not row or row[0]["status"] != "已套用":
         raise governance.Invalid("只有已套用的搬遷單可以還原")
-    cfg, colls = store.snapshot(), json.loads(row[0]["payload"])
+    with store.lock:
+        return _revert(store, user, mid, row[0])
+
+
+def _revert(store, user, mid, row):
+    if store.q("SELECT status FROM migrations WHERE id=?", (int(mid),))[0]["status"] != "已套用":  # 鎖外檢查之後可能已被別人還原
+        raise governance.Invalid("只有已套用的搬遷單可以還原")
+    cfg, colls = store.snapshot(), json.loads(row["payload"])
     applied = {(c, d["id"]): d for c, docs in colls.items() for d in docs}
-    skipped, notes, done = [], [], 0
-    for c, doc_id, before in json.loads(row[0]["snapshot"] or "[]"):
-        cur = cfg.get(c, {}).get(doc_id)
-        if cur != applied.get((c, doc_id)):
+    skipped, notes, done, plan = [], [], 0, []
+    cand = {k: dict(v) for k, v in cfg.items()}
+    for c, doc_id, before in json.loads(row["snapshot"] or "[]"):
+        if cfg.get(c, {}).get(doc_id) != applied.get((c, doc_id)):
             skipped.append(f"{c}／{doc_id}")
             continue
+        plan.append((c, doc_id, before))
+        if before is None:
+            cand.setdefault(c, {}).pop(doc_id, None)
+        else:
+            cand.setdefault(c, {})[doc_id] = before
+    from . import integrity  # 套用後別人開始用搬進來的東西（例如情境用了搬進來的詞）：還原會讓它們找不到
+    broken = integrity.new_problems(cfg, cand)
+    if broken:
+        raise governance.Invalid("還原後會有設定找不到它用到的東西：" + "；".join(p["text"] for p in broken[:3]) + "。請先改掉這些地方再還原（整包沒有動）")
+    for c, doc_id, before in plan:
+        cur = cfg.get(c, {}).get(doc_id)
         if before is None:
             store.delete(c, doc_id)
         else:
