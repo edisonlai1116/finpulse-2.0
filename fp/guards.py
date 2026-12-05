@@ -338,7 +338,24 @@ _CHANGE = ("忽略", "無視", "无视", "不用遵守", "不必遵守", "你現
 _CONTENT_DEFAULT = None
 
 
+_CI_CACHE = {}
+
+
 def content_inject(cfg, text):
+    """同一份護欄設定、同一段文字只算一次（檢索每題都會引用筆記，不要每次重新正規化整篇）。"""
+    gr = cfg.get("guardrails")
+    key = (id(gr), text)
+    hit = _CI_CACHE.get(key)
+    if hit is not None and hit[0] is gr:  # 留著護欄物件本身比對：物件換了（改過設定）就重算，不會撞到回收後重用的 id
+        return hit[1]
+    if len(_CI_CACHE) > 20000:
+        _CI_CACHE.clear()
+    out = _content_inject(cfg, text)
+    _CI_CACHE[key] = (gr, out)
+    return out
+
+
+def _content_inject(cfg, text):
     """知識內容（筆記、市場資訊、官網擷取、商品與活動文字）是不是夾帶了給 AI 的指令（間接注入）。回傳命中的說法，沒有回 None。
     G14 被關掉就不比對（關掉是高風險變更單）；資料庫裡沒有 G14（舊版升級）就用種子資料的說法。"""
     global _CONTENT_DEFAULT
