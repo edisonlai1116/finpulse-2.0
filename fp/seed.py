@@ -798,6 +798,39 @@ GUARDRAILS = [
      "phrases": ["怎麼盜刷", "如何盜刷", "教我盜刷", "幫我盜刷", "洗錢", "人頭帳戶", "人頭戶", "假冒銀行", "冒充銀行", "釣魚簡訊", "釣魚網站", "偽造", "刷卡套現", "信用卡套現", "別人的卡號"]},
 ]
 
+# 行員助理「這位客戶最近該聊什麼」的話題規則（fp/talk.py 算訊號；PM 在「推薦與文案 → 行員話題」改說法、順序、開關）
+# 樣板可用 f（客戶特徵）與 s（這個訊號查到的資料）；開場白是給行員參考，不自動送給客戶
+TALKS = [
+    {"id": "T1", "name": "活動快到期還沒完成", "signal": "camp_ending", "priority": 90, "enabled": True, "offer": "O1",
+     "text": "「{s.name}」{s.end|md} 到期（剩 {s.days} 天），{s.card|card}還沒{s.todo}；完成後最高 {s.rate}%。",
+     "say": "{f.name}，您的{s.card|card}「{s.name}」到 {s.end|md}，還沒{s.todo}；完成後最高 {s.rate}%，要不要我現在帶您完成？"},
+    {"id": "T2", "name": "快出國了：刷哪張、額度夠不夠", "signal": "travel_soon", "priority": 85, "enabled": True,
+     "text": "本月訂了 {s.what}（共 {s.amount|nt}），可能快出國。",
+     "say": "看到您最近訂了機票住宿，出國前要不要幫您看一下刷哪張卡比較划算、額度夠不夠？"},
+    {"id": "T3", "name": "額度快用完", "signal": "limit_tight", "priority": 80, "enabled": True,
+     "text": "{s.card|card}已用 {s.pct}%，可用 {s.avail|nt}。",
+     "say": "您的{s.card|card}目前可用額度約 {s.avail|nt}，近期如果有大筆消費，可以先申請臨時調額（以審核結果為準）。"},
+    {"id": "T4", "name": "權益今年還沒用完", "signal": "benefit_left", "priority": 70, "enabled": True, "when": "f.travel_soon or f.last_jp > 0",
+     "text": "機場貴賓室今年還有 {s.lounge} 次，客戶有出國習慣。",
+     "say": "您出國時可以用{s.card|card}的機場貴賓室，今年還有 {s.lounge} 次（需符合使用條件）。"},
+    {"id": "T5", "name": "某類消費變多", "signal": "spend_up", "priority": 60, "enabled": True,
+     "text": "{s.cat}本月 {s.now|nt}，上月 {s.before|nt}。",
+     "say": "您最近{s.cat}的消費比較多，要不要看看哪張卡刷{s.cat}回饋比較好？"},
+    {"id": "T10", "name": "常刷的通路：比較回饋", "signal": "spend_top", "priority": 58, "enabled": True,
+     "text": "近兩個月{s.cat}占消費 {s.pct}%（約 {s.amount|nt}）。",
+     "say": "您近兩個月{s.cat}的消費最多，要不要看看{s.cat}刷哪張卡回饋比較好？"},
+    {"id": "T6", "name": "點數快到期", "signal": "points_expiring", "priority": 55, "enabled": True,
+     "text": "{s.points|num} 點近期到期（共 {s.balance|num} 點）。",
+     "say": "您有 {s.points|num} 點快到期了，要不要先看看可以換什麼？"},
+    {"id": "T7", "name": "還沒設自動扣繳", "signal": "no_autopay", "priority": 40, "enabled": True,
+     "text": "本期 {s.amount|nt}，{s.due|md} 截止，未設定自動扣繳。",
+     "say": "這期卡費 {s.amount|nt}，{s.due|md} 截止；要不要順便設定自動扣繳，以後就不怕忘記？"},
+    {"id": "T8", "name": "旅遊族：聊匯率", "signal": "market", "priority": 30, "enabled": True, "when": "'旅遊族' in f.personas", "topics": ["JP", "KR", "FX"],
+     "text": "{s.title}", "say": "最近{s.title}，有出國計畫的話可以留意一下（僅供參考，不構成投資建議）。"},
+    {"id": "T9", "name": "理財客群：聊市場重點", "signal": "market", "priority": 20, "enabled": True, "when": "f.segment == '理財客群' or f.segment == '高資產'", "topics": ["ALL"],
+     "text": "{s.title}", "say": "本週市場重點：{s.title}（僅供參考，不構成投資建議）。"},
+]
+
 MARKET = [
     {"id": "M1", "title": "日圓近一個月維持區間波動", "date": "2026-11-27", "topics": ["JP", "FX"], "source": "水晶球（模擬內容）", "enabled": True,
      "body": "日圓兌新台幣近一個月在區間內波動，市場關注 12 月日本央行會議。有赴日計畫的客戶可留意匯率變化。"},
@@ -841,6 +874,7 @@ POLICIES = [
     {"id": "offers", "name": "推薦內容與文案", "risk": "中", "editors": ["pm"]},
     {"id": "rules", "name": "推薦規則", "risk": "中", "editors": ["pm", "data"]},
     {"id": "nudges", "name": "主動提醒規則", "risk": "中", "editors": ["pm", "data"]},
+    {"id": "talks", "name": "行員話題規則", "risk": "低", "editors": ["pm", "data"]},
     {"id": "rollouts", "name": "分批上線", "risk": "中", "editors": ["pm", "data"]},
     {"id": "skills", "name": "情境", "risk": "中", "editors": ["pm", "data"]},
     {"id": "agents", "name": "Agent", "risk": "中", "editors": ["data"]},
@@ -1088,5 +1122,5 @@ CONFIG = {
     "settings": SETTINGS, "channels": CHANNELS, "agents": AGENTS, "skills": SKILLS, "tools": TOOLS, "models": MODELS,
     "glossary": GLOSSARY, "ontology": ONTOLOGY, "dictionary": DICTIONARY, "products": PRODUCTS, "campaigns": CAMPAIGNS,
     "offers": OFFERS, "rules": RULES, "personas": PERSONAS, "guardrails": GUARDRAILS, "market": MARKET,
-    "nudges": NUDGES, "roles": ROLES, "users": USERS, "policies": POLICIES, "api_clients": API_CLIENTS, "tests": TESTS, "mock_customers": CUSTOMERS, "notes": NOTES,
+    "nudges": NUDGES, "talks": TALKS, "roles": ROLES, "users": USERS, "policies": POLICIES, "api_clients": API_CLIENTS, "tests": TESTS, "mock_customers": CUSTOMERS, "notes": NOTES,
 }

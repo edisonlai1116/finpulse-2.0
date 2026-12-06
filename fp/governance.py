@@ -112,7 +112,7 @@ def _not_in_rollout(cfg, coll, body):
 
 
 _CUR = object()
-INJECT_SCAN = ("market", "products", "campaigns", "offers", "nudges", "skills", "personas")  # 知識筆記另外以段落為單位檢查
+INJECT_SCAN = ("market", "products", "campaigns", "offers", "nudges", "talks", "skills", "personas")  # 知識筆記另外以段落為單位檢查
 
 
 def validate(cfg, coll, body, before=_CUR):
@@ -333,6 +333,16 @@ def validate(cfg, coll, body, before=_CUR):
                 raise Invalid(bad)
             others = dict(cfg, rollouts={k: v for k, v in (cfg.get("rollouts") or {}).items() if k != body["id"]})
             validate(others, body["coll"], _ro.merged(cfg, body))  # 新版內容要過原本那種設定的檢查（禁用詞、樣板寫法）
+        elif coll == "talks":
+            from . import talk as _tk
+            _need(body, "name", "signal", "text")
+            if body["signal"] not in _tk.SIGNALS:
+                raise Invalid("訊號只能是：" + "、".join(_tk.SIGNALS.values()))
+            if body.get("when"):
+                expr.validate(body["when"])
+            for k in ("text", "say"):
+                if body.get(k):
+                    expr.validate_template(body[k])
         elif coll == "nudges":
             from . import proactive as _pa, reco as _rc  # 函式內匯入要換名字，否則會遮住模組層級的 reco
             _need(body, "name", "event", "copy")

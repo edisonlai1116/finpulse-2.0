@@ -13,7 +13,7 @@ from . import governance
 from .store import now
 
 FORMAT = 1
-COLLS = ("settings", "channels", "agents", "skills", "tools", "models", "glossary", "ontology", "dictionary", "products", "campaigns", "offers", "rules", "nudges",
+COLLS = ("settings", "channels", "agents", "skills", "tools", "models", "glossary", "ontology", "dictionary", "products", "campaigns", "offers", "rules", "nudges", "talks",
          "personas", "guardrails", "market", "tests", "notes")
 # 灰度發布（rollouts）是各環境自己的實驗，不搬；全量後寫回 offers／nudges 的結果才跟著業務設定搬
 LOCAL_SETTINGS = ("security", "legal_hold", "sso")  # sso：測試與正式環境的 AD 群組名稱通常不同  # 各環境自己決定，不跟著搬

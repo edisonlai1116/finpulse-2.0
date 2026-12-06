@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, funnel, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert
+from fp import connectors, funnel, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert, talk
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -2191,7 +2191,8 @@ def customer(req, cid):
              for k in cfg["campaigns"].values() if k["need_register"] and k["status"] == "已發布" and f["has"].get(k["card"])]
     return {"profile": bank.profile(cid), "features": f, "cards": bank.cards(cid), "tx": list(reversed(c["tx"])), "bill": c["bill"],
             "campaigns": camps, "reco": {"list": rec["list"], "excluded": [e for e in rec["excluded"] if not e.get("silent")]},
-            "graph": {"affinity": graph.affinity(cfg, bank, cid, f)[:4], "scorer": graph.SCORER_NAME}}
+            "graph": {"affinity": graph.affinity(cfg, bank, cid, f)[:4], "scorer": graph.SCORER_NAME},
+            "talk": talk.points(cfg, bank, cid, f)}  # 行員助理「最近該聊什麼」（試用同仁的精簡輪廓不給）
 
 
 @route("POST", "/api/demo/customer/([A-Za-z0-9]+)")
@@ -3399,7 +3400,7 @@ def make_store(path, reset=False):
     if reset or STORE.is_empty():
         STORE.reset(seed.CONFIG)
     else:
-        added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies", "api_clients"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
+        added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies", "api_clients", "talks"))  # 舊資料庫升級：補上新版的系統角色、帳號、政策與行員話題規則
         added += STORE.ensure({"guardrails": [g for g in seed.CONFIG["guardrails"] if g.get("type") == "content_inject"]}, ("guardrails",))  # 間接注入護欄 G14：舊資料庫補上，護欄頁才看得到、改得了
         missing = [d for d in seed.CONFIG["settings"] if d["id"] in ("security", "poc") + (() if prod_env() else ("sso",)) and d["id"] not in STORE.snapshot().get("settings", {})]  # 正式環境不自動補範例群組（要走變更單）
         if missing:
