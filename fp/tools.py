@@ -195,10 +195,14 @@ def _region_name(ctx, code):
 
 @tool("get_cards")
 def get_cards(ctx):
+    """客戶持卡。show：這一句點名了哪幾張就只列那幾張（「幣倍卡能刷嗎」不用把每張都講一遍），沒點名就是全部。"""
     cards = ctx.bank.cards(ctx.cid)
     text = "、".join(_nm(ctx, k["id"]) for k in cards)
     ctx.access("發卡系統", "客戶持卡", text)
-    return {"cards": cards, "ids": [k["id"] for k in cards], "text": text, "n_frozen": sum(1 for k in cards if k.get("frozen"))}
+    named = set(named_cards(ctx.cfg, ctx.bank, ctx.cid, ctx.text))
+    show = [k for k in cards if k["id"] in named] or cards
+    return {"cards": cards, "ids": [k["id"] for k in cards], "text": text, "n_frozen": sum(1 for k in cards if k.get("frozen")),
+            "show": show, "show_frozen": sum(1 for k in show if k.get("frozen"))}
 
 
 @tool("get_statement")
@@ -308,14 +312,9 @@ def _named_held(ctx):
 
 
 def _named_only(ctx):
-    """問題裡有點名、而且客戶持有的卡；沒點名回 None（不猜）。"""
-    low = (ctx.text or "").lower().replace(" ", "")
-    for k in ctx.bank.cards(ctx.cid):
-        p = ctx.cfg["products"].get(k["id"], {})
-        names = [p.get("short", ""), p.get("name", "")] + [p.get("short", "").replace("卡", "")]
-        if any(len(n.replace(" ", "")) >= 2 and n.lower().replace(" ", "") in low for n in names):
-            return k
-    return None
+    """問題裡有點名（含用特色指卡）、而且客戶持有的卡；沒點名回 None（不猜）。"""
+    ids = named_cards(ctx.cfg, ctx.bank, ctx.cid, ctx.text)
+    return next((k for k in ctx.bank.cards(ctx.cid) if ids and k["id"] == ids[0]), None)
 
 
 @tool("fee_status")
@@ -343,6 +342,9 @@ def _named_product(ctx):
             n = n.lower().replace(" ", "")
             if len(n) >= 2 and n in low and (not best or len(n) > best[0]):
                 best = (len(n), p)
+    if not best:  # 用特色指卡（「現金回饋那張」）：全部商品裡只對到一張才算
+        nick = nick_products(ctx.cfg, ctx.text)
+        return ctx.cfg["products"][nick[0]] if len(nick) == 1 else None
     return best[1] if best else None
 
 
@@ -468,15 +470,53 @@ YES_FILLER = ("先", "你", "了", "吧", "啦", "喔", "哦", "呀", "一下", 
 ACT_VERBS = {"freeze_card": ("暫停", "停掉", "停用", "停", "鎖住", "鎖", "凍結"), "unfreeze_card": ("恢復", "解除暫停", "解除", "解凍"), "set_ebill": ("改成電子帳單", "電子帳單", "改")}
 
 
+# 用特色指卡：「現金回饋那張」「雙幣的那張卡」「LINE POINTS 的卡」。特色詞由 PM 在商品頁填（商品欄位 nicknames），後面要接「那張／這張／的卡」才算
+# （不接單一個「卡」：「貴賓室卡友」「外幣卡費」不是在指卡）
+NICK_TAIL = r"(的)?(那|這)一?張|的卡"
+
+
+def _nick_hit(words, low):
+    for w in words or []:
+        w = guards.norm(str(w)).lower().replace(" ", "")
+        if len(w) >= 2 and re.search(re.escape(w) + "(" + NICK_TAIL + ")", low):
+            return True
+    return False
+
+
+def nick_products(cfg, text, ids=None):
+    """這一句用特色指到哪幾張卡（只看 ids 這幾張；None＝全部已發布的商品）。"""
+    low = guards.norm(text or "").lower().replace(" ", "")
+    pool = ids if ids is not None else [p["id"] for p in cfg.get("products", {}).values() if p.get("status", "已發布") == "已發布"]
+    return [i for i in pool if _nick_hit((cfg.get("products", {}).get(i) or {}).get("nicknames"), low)]
+
+
+def nick_phrases(cfg, text):
+    """句子裡「用特色指卡」的整段說法（語意層比對概念前先拿掉，「現金回饋那張年費多少」才不會被當成問回饋）。"""
+    low = (text or "").lower()
+    out = []
+    for p in cfg.get("products", {}).values():
+        for w in p.get("nicknames") or []:
+            w = str(w).lower()
+            if len(w.replace(" ", "")) >= 2:
+                out += [m.group(0) for m in re.finditer(re.escape(w) + r"\s*(" + NICK_TAIL + ")", low)]
+    return out
+
+
 def named_cards(cfg, bank, cid, text):
-    """這一句點名了哪幾張客戶持有的卡（依持卡順序）。"""
+    """這一句點名了哪幾張客戶持有的卡（依持卡順序）。叫全名或簡稱優先；都沒有才看「用特色指卡」，
+    特色同時對到兩張以上持有的卡就不猜（回空，讓情境照沒點名處理或反問）。"""
     low = guards.norm(text or "").lower().replace(" ", "")
     out = []
-    for k in bank.cards(cid):
+    held = bank.cards(cid)
+    for k in held:
         p = cfg["products"].get(k["id"], {})
         names = [p.get("short", ""), p.get("name", "")] + [p.get("short", "").replace("卡", "")]
         if any(len(n.replace(" ", "")) >= 2 and n.lower().replace(" ", "") in low for n in names):
             out.append(k["id"])
+    if not out:
+        nick = nick_products(cfg, text, [k["id"] for k in held])
+        if len(nick) == 1:
+            out = nick
     return out
 
 

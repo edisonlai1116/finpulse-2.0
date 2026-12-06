@@ -112,7 +112,7 @@ BANK_TOOLS = ["set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_c
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["complaint", "invest_redirect", "overseas", "domestic", "limit", "bill", "my_cards", "card_status", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "kb"],
+     "skills": ["complaint", "invest_redirect", "overseas", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -125,12 +125,16 @@ AGENTS = [
 ]
 
 # 「停掉自動扣繳」「停用簡訊通知」不是停卡；「剪卡／註銷」是不再使用，交給停卡情境
-NOT_CARD_STOP = ["扣繳", "扣款", "自動扣", "電子帳單", "簡訊", "通知", "訂閱", "推播", "剪卡", "註銷", "辦理停卡", "不用了", "不想用", "退卡", "取消這張卡", "停掉這張卡不用"]
+# 「卡是不是被停用了」「被停卡了嗎」是在問狀態（交給「卡片能不能刷」），不是要停卡（獨立審查 2026-12-06）
+STATUS_Q = ["被停用", "被停卡", "被停掉", "被停了", "停用了嗎", "停卡了嗎", "被鎖了嗎", "被鎖住了嗎", "被凍結了嗎", "是不是停了", "是不是被停", "是不是被鎖"]
+NOT_CARD_STOP = STATUS_Q + ["扣繳", "扣款", "自動扣", "電子帳單", "簡訊", "通知", "訂閱", "推播", "剪卡", "註銷", "辦理停卡", "不用了", "不想用", "退卡", "取消這張卡", "停掉這張卡不用"]
 
 # 「辦哪張卡」是要辦新卡（交給辦卡推薦），不是比較手上的卡刷哪張
 BILL_PAID = "(('繳了' in x.text or '有沒有繳' in x.text or '繳清' in x.text or '繳過' in x.text or '扣款了' in x.text or '扣了沒' in x.text or '扣了嗎' in x.text or '付清' in x.text or '入帳了' in x.text or '付了' in x.text or '有扣到' in x.text or '還欠' in x.text) and not ('上期' in x.text or '上一期' in x.text or '上個月' in x.text or '上月' in x.text))"
 BILL_PAID_LAST = "(('繳了' in x.text or '有沒有繳' in x.text or '繳清' in x.text or '繳過' in x.text or '扣了' in x.text or '付清' in x.text or '入帳' in x.text or '付了' in x.text) and ('上期' in x.text or '上一期' in x.text or '上個月' in x.text or '上月' in x.text))"  # 「這期繳了嗎」：問的是有沒有入帳
 CARD_DECLINED = "('刷不過' in x.text or '被拒' in x.text or '失敗' in x.text or '刷不了' in x.text)"
+# 「刷卡失敗有扣款嗎」：問的是那筆會不會被請款，不是卡能不能刷
+CARD_CHARGED = "(('扣款' in x.text or '扣錢' in x.text or '被扣' in x.text or '請款' in x.text or '收錢' in x.text or '有扣' in x.text or '扣到' in x.text or '出現在帳單' in x.text) and " + CARD_DECLINED + ")"
 BILL_WHY = "('為什麼' in x.text or '怎麼這麼' in x.text or '怎麼會這麼' in x.text or '變多' in x.text or '變高' in x.text or '太多' in x.text or '暴增' in x.text or '這麼貴' in x.text or '好貴' in x.text or '太貴' in x.text or '爆表' in x.text or '多這麼多' in x.text)"
 NOT_CARD_PRODUCTS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款", "定存", "保險"]  # 別的銀行商品：辦卡推薦、申辦入口不能接手（獨立審查 2026-12-03：問房貸推了 DAWAY 卡）
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
@@ -244,18 +248,40 @@ SKILLS = [
          {"when": BILL_PAID + " and not b.paid_known", "kind": "note", "text": "這期有沒有入帳，系統暫時查不到，請以 App 的信用卡帳務查詢為準。"},
          {"when": "b.autopay and not " + BILL_PAID, "kind": "note", "text": "您已設定自動扣繳。"},
          {"when": "not b.autopay and not (b.paid_known and b.paid >= b.amount)", "action": "設定自動扣繳", "text": "您還沒設定自動扣繳，設定後就不怕忘記。"}]},
-    {"id": "card_status", "info": True, "name": "卡片能不能刷", "risk": "低", "order": 3, "triggers": ["CARD_OK"], "suppress": ["kb", "my_cards"], "unless_kinds": ["地區", "消費類別"],
-     "examples": ["我的卡現在能刷嗎？"], "rule": "逐張說卡片狀態（正常／暫停交易中）與可用額度；暫停中給恢復按鈕；說刷不過時提醒常見原因並可轉客服。不猜測交易被拒的原因",
+    {"id": "card_status", "info": True, "name": "卡片能不能刷", "risk": "低", "order": 3, "triggers": ["CARD_OK"], "suppress": ["kb", "my_cards"], "no_kb": True, "unless_kinds": ["地區", "消費類別"],
+     "examples": ["我的卡現在能刷嗎？"], "rule": "逐張說卡片狀態（正常／暫停交易中）與可用額度（點名哪張就只說那張）；暫停中給恢復按鈕；說刷不過時提醒常見原因並可轉客服；問刷卡失敗有沒有被扣款，照官網爭議款說明回答。不猜測交易被拒的原因",
      "action_note": "僅查詢（恢復卡片另要客戶同意）",
      "steps": [{"tool": "get_cards", "as": "c"}],
      "reply": [
          {"when": "len(c.cards) == 0", "text": "系統裡沒有查到您名下的永豐信用卡。"},
-         {"each": "k in c.cards", "when": "not k.frozen", "text": "{k.name}：**正常**，可以刷，可用額度約 {k.avail|nt}。"},
-         {"each": "k in c.cards", "when": "k.frozen", "text": "{k.name}：**暫停交易中**，現在刷不過。"},
-         {"when": "c.n_frozen == 1", "action": "恢復這張卡", "text": "找到卡片、確認沒有被冒用的話，可以恢復交易（恢復前要在手機上再確認一次身分）。"},
-         {"when": "c.n_frozen > 1", "action": "恢復全部卡片", "text": "找到卡片、確認沒有被冒用的話，可以恢復交易（恢復前要在手機上再確認一次身分）；只找到其中一張的話，跟我說要恢復哪一張。"},
-         {"each": "k in c.cards", "when": "not k.frozen and k.limit and k.avail < k.limit * 0.1", "kind": "note", "text": "{k.name}可用額度不多了，大筆消費可能刷不過；需要的話可以申請臨時調額（以審核結果為準）。"},
-         {"when": CARD_DECLINED + " and not c.n_frozen > 0", "action": "轉接客服", "text": "如果卡片正常、額度也夠還是刷不過，可能和特店或網路交易驗證有關，請撥信用卡 24 小時客服專線 02-2528-7776，或按「轉接客服」由專員確認。"}]},
+         # 官網〈帳款疑義處理〉：店員說刷卡失敗後重刷、帳單卻出現兩筆，可以向客服申請爭議款調查（knowledge/制度/帳款疑義處理.md，2026-11-29 查核）
+         {"when": CARD_CHARGED + " and len(c.cards) > 0", "action": "轉接客服",
+          "text": "刷卡失敗的那筆，如果之後在帳單或消費通知上**還是出現**（例如店員說失敗、重刷後變成兩筆），可以撥信用卡 24 小時客服專線 02-2528-7776 申請**爭議款調查**；網路消費請先回商店確認有沒有重複訂單。"},
+         {"when": CARD_CHARGED + " and len(c.cards) > 0", "kind": "note", "text": "想看最近刷了哪些，可以問我「最近一筆交易」或「這個月刷了多少」。"},
+         {"each": "k in c.show", "when": "not k.frozen", "text": "{k.name}：**正常**，可以刷，可用額度約 {k.avail|nt}。"},
+         {"each": "k in c.show", "when": "k.frozen", "text": "{k.name}：**暫停交易中**，現在刷不過。"},
+         {"when": "c.show_frozen == 1", "action": "恢復這張卡", "text": "找到卡片、確認沒有被冒用的話，可以恢復交易（恢復前要在手機上再確認一次身分）。"},
+         {"when": "c.show_frozen > 1", "action": "恢復全部卡片", "text": "找到卡片、確認沒有被冒用的話，可以恢復交易（恢復前要在手機上再確認一次身分）；只找到其中一張的話，跟我說要恢復哪一張。"},
+         {"each": "k in c.show", "when": "not k.frozen and k.limit and k.avail < k.limit * 0.1", "kind": "note", "text": "{k.name}可用額度不多了，大筆消費可能刷不過；需要的話可以申請臨時調額（以審核結果為準）。"},
+         {"when": CARD_DECLINED + " and not " + CARD_CHARGED + " and not c.show_frozen > 0", "action": "轉接客服", "text": "如果卡片正常、額度也夠還是刷不過，可能和特店或網路交易驗證有關，請撥信用卡 24 小時客服專線 02-2528-7776，或按「轉接客服」由專員確認。"}]},
+    # 官網〈繳款/費/稅服務〉（knowledge/制度/繳款／費／稅服務.md，2026-11-29 查核）：餘額不足先扣全部餘額、次一營業日扣第二次；
+    # 扣不到不再補扣、要自行繳款；連續三期失敗暫停自動轉帳約定，恢復洽 (02)2528-7776；超商每期一次、上限 2 萬；入帳約一至二個營業日
+    {"id": "autopay_fail", "name": "卡費扣款失敗", "risk": "中", "no_reco": True, "order": 3, "triggers": ["AUTOPAY_FAIL"], "suppress": ["bill", "pay_help"],
+     "examples": ["卡費扣款失敗怎麼辦？"], "rule": "照官網說明自動扣繳失敗會怎樣（次一營業日扣第二次、之後不再補扣、連續三期失敗暫停約定）；講本期應繳、最低應繳、截止日與已入帳；給其他繳款方式。不承諾不收利息或違約金",
+     "action_note": "說明＋導向繳款",
+     "steps": [{"tool": "get_statement", "as": "b"}],
+     "reply": [
+         {"when": "b.paid_known and b.paid >= b.amount", "text": "我查了一下，{b.label}本期應繳 {b.amount|nt}，**已經繳清**了（已入帳 {b.paid|nt}），這期不用再繳。"},
+         {"when": "not (b.paid_known and b.paid >= b.amount)", "text": "{b.label}本期應繳 **{b.amount|nt}**，最低應繳 {b.min|nt}，繳款截止日 **{b.due|md}**"},
+         {"when": "not (b.paid_known and b.paid >= b.amount) and b.paid_known and b.paid > 0", "kind": "cont", "text": "；目前已入帳 {b.paid|nt}，還差 {b.left|nt}"},
+         {"when": "not (b.paid_known and b.paid >= b.amount)", "kind": "cont", "text": "。"},
+         {"when": "b.autopay and not (b.paid_known and b.paid >= b.amount)", "text": "自動扣繳時如果帳戶餘額不夠，會先扣帳戶裡的全部餘額，**次一營業日再扣第二次**；第二次還扣不到就**不會再補扣**，要請您在截止日前用其他方式繳款。"},
+         {"when": "not b.autopay and not (b.paid_known and b.paid >= b.amount)", "text": "您目前**沒有設定自動扣繳**，帳款不會自動扣，這期要請您自行繳款。"},
+         {"when": "not (b.paid_known and b.paid >= b.amount)", "action": "前往繳卡費", "text": "可以用 ATM 轉帳、超商（每期限一次、上限 NT$20,000）、臨櫃或 e-Bill 全國繳費網繳款，入帳約需一至二個營業日；至少繳到最低應繳就不會逾期，沒繳的部分會計算循環利息（利率依官網公告）。"},
+         {"when": "b.autopay", "kind": "note", "text": "自動扣繳**連續三期**扣款失敗，自動扣繳約定會被暫停；要恢復原帳戶扣款，請洽信用卡會員服務專線 (02)2528-7776。"},
+         {"when": "not b.autopay", "action": "設定自動扣繳", "kind": "note", "text": "之後想改成自動扣繳，可以按下方按鈕設定。"},
+         {"when": "not b.paid_known", "kind": "note", "text": "這期有沒有入帳，系統暫時查不到，請以 App 的信用卡帳務查詢為準。"},
+         {"kind": "note", "text": "以上依官網〈繳款／費／稅服務〉說明，實際以官網公告為準。"}]},
     {"id": "my_cards", "info": True, "name": "持卡查詢", "risk": "低", "order": 3, "triggers": ["MY_CARDS"], "suppress": ["kb"],
      "examples": ["我有幾張卡？"], "rule": "列出客戶目前持有的永豐信用卡與狀態（暫停中要講）；不附額度以外的個資", "action_note": "僅查詢",
      "steps": [{"tool": "get_cards", "as": "c"}],
@@ -502,7 +528,8 @@ GLOSSARY = [
     _g("POINTS", "紅利點數", "意圖", ["點數", "紅利"], "點數系統.餘額"),
     _g("CAMPAIGN", "活動登錄", "意圖", ["活動", "登錄", "加碼", "指定任務", "完成任務", "任務", "有啥優惠", "好康", "有什麼好康", "最近有什麼優惠", "最近有哪些優惠", "最近優惠", "近期優惠", "現在有什麼優惠", "目前有什麼優惠", "優惠活動"], "活動資料庫＋活動登錄系統"),
     _g("CARD_OK", "卡片能不能刷", "意圖", ["能刷嗎", "可以刷嗎", "能不能刷", "可不可以刷", "還能刷嗎", "還可以刷嗎", "刷得過嗎", "卡能用嗎", "卡片能用嗎", "卡可以用嗎", "卡片可以用嗎",
-                                        "卡片狀態", "卡的狀態", "刷不過", "刷卡被拒", "被拒刷", "刷卡失敗", "刷不了", "卡還能用嗎", "卡能不能用", "卡還可以用嗎", "卡被鎖", "一直刷失敗", "刷卡一直失敗"], "發卡系統.卡片狀態／帳務 T24.可用額度"),
+                                        "卡片狀態", "卡的狀態", "被停用", "被停卡", "被停掉", "停用了嗎", "停卡了嗎", "被鎖了嗎", "被鎖住了嗎", "被凍結了嗎", "是不是被停", "是不是被鎖", "刷不過", "刷卡被拒", "被拒刷", "刷卡失敗", "刷不了", "卡還能用嗎", "卡能不能用", "卡還可以用嗎", "卡被鎖", "一直刷失敗", "刷卡一直失敗"], "發卡系統.卡片狀態／帳務 T24.可用額度"),
+    _g("AUTOPAY_FAIL", "卡費扣款失敗", "意圖", ["扣款失敗", "扣繳失敗", "扣款沒成功", "扣款不成功", "沒扣成功", "扣不到", "沒扣到款", "扣款餘額不足", "帳戶餘額不足", "餘額不夠扣", "自動扣繳沒扣", "沒有扣到卡費", "卡費沒扣到", "卡費沒有扣"], "帳務 T24.本期應繳＋自動扣繳狀態"),
     _g("MY_CARDS", "持卡查詢", "意圖", ["幾張卡", "哪幾張卡", "有哪些卡", "我的卡有哪些", "我有什麼卡", "持有哪些卡", "持有什麼卡", "名下的卡", "名下有幾張"], "發卡系統.客戶持卡"),
     _g("INSTALL", "帳單分期", "意圖", ["分期", "分 6 期", "分6期"], "帳務 T24.本期應繳＋商品資料庫.分期費率"),
     _g("FEE", "年費", "意圖", ["年費"], "商品資料庫.年費＋帳務.減免進度"),
@@ -587,20 +614,20 @@ PICKUP_SRC = "https://bank.sinopac.com/sinopacBT/personal/credit-card/card-right
 FEE_SRC = "https://bank.sinopac.com/mma8/html/fee_zh-tw.html"  # 信用卡收費一覽表（國外交易服務費），2026/11/29 查核
 JCB_SRC = "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/cashcardJCB.html"
 PRODUCTS = [
-    {"id": "A", "name": "DAWHO現金回饋信用卡", "short": "DAWHO 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWHO.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "減免條件依官網公告", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
+    {"id": "A", "name": "DAWHO現金回饋信用卡", "short": "DAWHO 卡", "nicknames": ["現金回饋", "大戶", "數位帳戶"], "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWHO.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "減免條件依官網公告", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
      "tier_bonus": {"大戶": {"add": 2.5, "cap": 400}, "大戶Plus": {"add": 4, "cap": 1000}},
      # 等級加碼要完成指定任務才有（官網 DAWHO 卡介紹頁，知識筆記 card-dawho〈指定任務〉，2026-11-29 查核）；客戶資料逐項檢查（審查 U7）
      "tier_task": "用 DAWHO 數位帳戶自動扣繳帳款，並設定電子或行動帳單（取消紙本）",
      "tier_checks": [{"name": "DAWHO 數位帳戶自動扣繳帳款", "when": "c.bill.autopay"},
                      {"name": "電子或行動帳單", "when": "c.ebill", "action": "幫我改成電子帳單"}],
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-dawho", "source": SRC},
-    {"id": "B", "name": "永豐幣倍卡", "short": "幣倍卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/dual-currency-card.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋（國外消費回饋外幣）", "fee": 0, "fee_note": "申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
+    {"id": "B", "name": "永豐幣倍卡", "short": "幣倍卡", "nicknames": ["雙幣", "外幣", "外幣回饋", "回饋外幣"], "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/dual-currency-card.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋（國外消費回饋外幣）", "fee": 0, "fee_note": "申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 4, "installment_rate": 9, "status": "已發布", "note": "card-dual", "source": SRC},
-    {"id": "C", "name": "永豐DAWAY卡", "short": "DAWAY 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWAY.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "LINE POINTS", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 0.5, "overseas": 2.5, "online": 0.5, "cap": 0,
+    {"id": "C", "name": "永豐DAWAY卡", "short": "DAWAY 卡", "nicknames": ["LINE POINTS", "LINE POINT", "LINE 點數"], "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWAY.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "LINE POINTS", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 0.5, "overseas": 2.5, "online": 0.5, "cap": 0,
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-daway", "source": SRC},
-    {"id": "D", "name": "永豐SPORT卡", "short": "SPORT 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/sportcard.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "豐點", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 1, "overseas": 1, "online": 1, "cap": 0,
+    {"id": "D", "name": "永豐SPORT卡", "short": "SPORT 卡", "nicknames": ["運動"], "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/sportcard.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "豐點", "fee": 0, "fee_note": "首年免年費，次年起依官網公告", "domestic": 1, "overseas": 1, "online": 1, "cap": 0,
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-sport", "source": SRC},
-    {"id": "E", "name": "永豐現金回饋JCB卡", "short": "現金回饋 JCB 卡", "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/cashcardJCB.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "首年免年費；申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
+    {"id": "E", "name": "永豐現金回饋JCB卡", "short": "現金回饋 JCB 卡", "nicknames": ["JCB"], "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/cashcardJCB.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "首年免年費；申請電子或行動帳單期間免年費", "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
      "pickup": "JCB 晶緻卡權益：刷國際航線機票或國外旅遊團費單筆滿 NT$30,000，可享指定區域接機或送機 1 次免費（名額與期間依 JCB 公告）", "pickup_src": JCB_SRC,
      "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-jcb", "source": JCB_SRC},
 ]
@@ -972,6 +999,14 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r110", "customer": "C001", "turns": ["上期繳了嗎"], "expect_skills": ["bill"], "expect_contains": ["繳款紀錄"], "expect_not": ["還沒有收到您的繳款"], "source": "問上一期不能用本期回答（獨立審查）"},
     {"id": "r111", "customer": "C001", "turns": ["年費繳了嗎"], "expect_skills": ["fee"], "expect_not": ["還沒有收到您的繳款"], "source": "年費不是卡費（獨立審查）"},
     {"id": "r112", "customer": "C001", "turns": ["我卡還能用嗎"], "expect_skills": ["card_status"], "expect_contains": ["正常"], "source": "口語：卡還能用嗎"},
+    {"id": "r113", "customer": "C001", "turns": ["我的信用卡是不是被停用了"], "expect_skills": ["card_status"], "expect_contains": ["正常"], "expect_not": ["不見了", "不想再用"], "source": "問卡是不是被停用是問狀態，不是要停卡（獨立審查 2026-12-06）"},
+    {"id": "r114", "customer": "C001", "turns": ["幣倍卡能刷嗎"], "expect_skills": ["card_status"], "expect_contains": ["幣倍卡", "正常"], "expect_not": ["DAWHO", "這篇還有"], "source": "點名某張卡問能不能刷：只說那張、不附官網概要"},
+    {"id": "r115", "customer": "C001", "turns": ["刷卡失敗有扣款嗎"], "expect_skills": ["card_status"], "expect_contains": ["爭議款調查", "02-2528-7776"], "source": "刷卡失敗有沒有扣款：官網〈帳款疑義處理〉"},
+    {"id": "r116", "customer": "C001", "turns": ["卡費扣款失敗怎麼辦"], "expect_skills": ["autopay_fail"], "expect_contains": ["NT$18,450", "12/23", "沒有設定自動扣繳", "超商"], "expect_not": ["次一營業日"], "source": "卡費扣款失敗（沒設自動扣繳）：照實說要自行繳款"},
+    {"id": "r117", "customer": "C002", "turns": ["自動扣繳沒扣到怎麼辦"], "expect_skills": ["autopay_fail"], "expect_contains": ["次一營業日", "不會再補扣", "連續三期", "(02)2528-7776"], "source": "自動扣繳失敗：官網〈繳款／費／稅服務〉"},
+    {"id": "r118", "customer": "C003", "turns": ["卡費扣款失敗"], "expect_skills": ["autopay_fail"], "expect_contains": ["已經繳清"], "expect_not": ["超商"], "source": "扣款失敗但其實已繳清：不叫客戶再繳"},
+    {"id": "r119", "customer": "C001", "turns": ["現金回饋那張年費多少"], "expect_skills": ["fee"], "expect_contains": ["DAWHO", "NT$3,000"], "expect_not": ["幣倍卡", "加碼回饋累積"], "source": "用特色指卡（商品欄位 nicknames）"},
+    {"id": "r120", "customer": "C001", "turns": ["雙幣那張卡能刷嗎"], "expect_skills": ["card_status"], "expect_contains": ["幣倍卡"], "expect_not": ["DAWHO"], "source": "用特色指卡：雙幣那張"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},

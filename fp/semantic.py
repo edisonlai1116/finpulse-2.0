@@ -24,6 +24,11 @@ def _cn_num(t):
 
 def understand(cfg, text):
     low = text.lower()
+    # 卡名與「用特色指卡」的說法先拿掉再比對概念：「DAWHO現金回饋信用卡年費多少」「現金回饋那張年費」問的是年費，不是回饋
+    from .tools import nick_phrases
+    cardish = [str(p.get("name", "")).lower() for p in cfg.get("products", {}).values() if len(str(p.get("name", ""))) >= 4] + nick_phrases(cfg, text)
+    for w in sorted(set(cardish), key=len, reverse=True):
+        low = low.replace(w, " ")
     rest = low
     hits = []
     pairs = []
