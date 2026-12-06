@@ -105,7 +105,7 @@ def copy_issues(cfg, offer):
 
 
 def _funcs(cfg, bank, cid, today):
-    held = {k["id"] for k in bank.cards(cid)}
+    held = {k["id"] for k in bank.cards(cid) if not k.get("frozen")}  # 暫停交易中的卡不推它的活動（客戶現在刷不過）
     reg_ = []
 
     def unreg_campaign(region=None, date=None):

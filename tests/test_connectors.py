@@ -355,7 +355,8 @@ class DegradeTest(unittest.TestCase):
         self.assertEqual(rows["App 首頁推薦"]["cards"]["kind"], "down")
         self.assertIn("02-2528-7776", rows["盜刷（急事）"]["cards"]["text"] + rows["卡片遺失（急事）"]["cards"]["text"])
         self.assertEqual(rows["回饋規則（公開資訊）"]["campaigns"]["kind"], "mixed")  # 個人累積查不到、公開規則照講：不能整格算查不到
-        self.assertNotIn("要先完成指定任務", rows["出國刷哪張"]["billing"]["text"])  # 剛說查不到，下面不接同主題的推薦
+        self.assertEqual(rows["出國刷哪張"]["billing"]["kind"], "partial")  # 帳務查不到：照樣比回饋，等級加碼的任務狀態照實說查不到（ROADMAP 00-0）
+        self.assertEqual(rows["出國刷哪張"]["campaigns"]["kind"], "partial")  # 活動登錄查不到：照樣比回饋，活動任務狀態照實說查不到
         for s_ in im["summary"]:
             self.assertGreater(s_["still"], 0, s_["name"])
         self.assertFalse(outage.last(self.s)["stale"])

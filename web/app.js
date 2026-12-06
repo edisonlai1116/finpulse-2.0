@@ -1115,12 +1115,23 @@ async function restoreDemoCopy() { // 第 4 段一起改過的推薦文案（NT$
       if (!vs.length) continue; say('把第 4 段一起改過的推薦文案也復原'); const ch = await api('POST', '/api/rollback', {coll, id: d.id, version: vs[0].version});
       if (ch.status !== '已生效') { await asUser('u_mgr'); await api('POST', `/api/changes/${ch.id}/approve`, {}); await asUser('u_pm'); } } } }
 async function asUser(uid) { if (S.uid !== uid) { S.uid = uid; $('user').value = uid; S.boot = await api('GET', '/api/bootstrap'); topBar(); } }
+// 預覽裡按「暫停卡片」是真的辦（模擬資料）：之前示範暫停過的卡，先照正常流程請客戶恢復（一樣要同意）。
+// 「刷哪張」不推暫停中的卡，所以問刷哪張的段落開頭都先叫這個，旁白才對得上（獨立審查 2026-12-07）
+async function unfreezeDemo() {
+  const fz = ((S.prof || {}).cards || []).filter(k => k.frozen);
+  for (const k of fz) {
+    say(`${(S.prof.profile || {}).name || '客戶'}的${k.name}在之前的示範暫停了，先恢復（一樣要按同意）`); await askQ(k.name + '找到了，恢復這張卡', 900);
+    const l = [...S.msgs].reverse().find(m => m.a); if (l && l.a.reply.actions.includes('恢復這張卡')) { await A.actAsk(l.a.conv_id, '恢復這張卡'); await wait(1200);
+      const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { await A.actDo(i, true); await wait(1000);
+        if (S.msgs[i].c.state === 'verify') { await A.actVerify(i); await wait(1000); } } } }
+  if (fz.length) { await wait(800); S.sid = null; S.msgs = []; S.trace = null; await render(); await wait(400); }  // 恢復完重新開一段對話，接下來的示範從乾淨的畫面開始
+}
 async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.chan = 'cust'; S.sid = null; S.msgs = []; S.trace = null; S.view = 'front'; await render(); await wait(500); }
 async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
 async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); const l = S.msgs[S.msgs.length - 1]; if (l && !l.a && !l.c) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
 const DEMOS = [
   {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '畫面停在第一句的回答：平台先聽懂「東京＝日本」「划算＝回饋」，查了林先生的卡、活動與任務進度——幣倍卡較划算，但要先完成指定任務。往下是第二句「大概 5 萬」：客戶沒重講東京與額度，平台接著上一題比對可用額度、算出還差多少，建議調額或改刷另一張（執行軌跡顯示的是這一句）。',
-    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 600); say((innerWidth <= 820 ? '看下方' : '看右邊') + '執行軌跡：先聽懂「東京＝日本」「划算＝回饋」，再查林先生的卡、活動與額度'); await wait(2600); await askQ('大概 5 萬');
+    run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await unfreezeDemo(); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 600); say((innerWidth <= 820 ? '看下方' : '看右邊') + '執行軌跡：先聽懂「東京＝日本」「划算＝回饋」，再查林先生的卡、活動與額度'); await wait(2600); await askQ('大概 5 萬');
       const first = document.querySelector('#ms .m.a'), box = $('ms'); if (first && box) box.scrollTop = Math.max(0, first.offsetTop - box.offsetTop - 8); }},  // 結束時停在主要回答（審查 V4）
   {t: '答得準，答不出來就說不知道', d: '陳小姐問幣倍卡貴賓室（附來源），再問房貸利率（知識庫沒有，不硬答）。', done: '第一題附了來源與查核日；第二題知識庫沒有，平台不給數字，並把問題記成「知識缺口」。在知識庫按「怎麼補」，平台會拆成六個環節，說明要補哪裡、要請業務確認什麼。',
     run: async () => { say('切換到客戶：陳小姐（她沒有幣倍卡）'); await toFront('C002'); await askQ('幣倍卡機場貴賓室可以用幾次', 2200); await askQ('房貸利率現在多少');
@@ -1250,7 +1261,7 @@ const DEMOS = [
         if (v) { say('先把第 4 段改過的加碼上限復原（送變更單 → 黃經理核准）'); const ch = await api('POST', '/api/rollback', {coll: 'campaigns', id: 'K1', version: v.version});
           if (ch.status !== '已生效') { await asUser('u_mgr'); await api('POST', `/api/changes/${ch.id}/approve`, {}); } await wait(800); }
         await restoreDemoCopy(); }
-      say('切換到客戶：林先生'); await toFront('C001'); await askQ('下個月去東京，用哪張卡比較好、要先做什麼？', 1800);
+      say('切換到客戶：林先生'); await toFront('C001'); await unfreezeDemo(); await askQ('下個月去東京，用哪張卡比較好、要先做什麼？', 1800);
       const last = [...S.msgs].reverse().find(m => m.a), P = last && last.a.trace && last.a.trace.planner;
       if (P && P.steps && P.steps.length) document.querySelector('.tr .pls') && document.querySelector('.tr .pls').scrollIntoView({block: 'center'});
       const steps = last ? [...last.a.reply.blocks.map(b => b.text).join(' ').matchAll(/\*\*(出發前|到當地)｜([^*]+)\*\*/g)].map(m => m[2]) : [];
@@ -1273,11 +1284,7 @@ const DEMOS = [
         btn: '看語音怎麼接行內模型', fn: async () => { await A.call(false); await A.llmQuick(); }}; }},
   {t: '放進永豐 App（不用自己做聊天畫面）', d: 'App 後端換一張一次性開啟票，App 用 WebView 開平台的對話畫面。這裡用手機框代替 App：林先生問東京刷哪張，再說要轉真人，看 App 收到什麼。', done: '右邊手機框裡就是會放進永豐 App 的畫面：App 只要開一個網址，客戶身分沿用 App 登入（平台不經手密碼），對話、代辦同意、轉真人都和對外 API 同一套。轉真人時 App 收到交接代碼，接到客服系統就能看整段對話。',
     run: async () => {
-      await toFront('C001');  // 預覽裡按「暫停卡片」是真的辦（模擬資料）：之前示範暫停過的卡，先照正常流程請林先生恢復（一樣要同意）
-      for (const k of (S.prof.cards || []).filter(k => k.frozen)) {
-        say(`林先生的${k.name}在之前的示範暫停了，先恢復（一樣要按同意）`); await askQ(k.name + '找到了，恢復這張卡', 900);
-        const l = [...S.msgs].reverse().find(m => m.a); if (l && l.a.reply.actions.includes('恢復這張卡')) { await A.actAsk(l.a.conv_id, '恢復這張卡'); await wait(1200);
-          const i = S.msgs.length - 1; if (S.msgs[i] && S.msgs[i].c && S.msgs[i].c.state === 'ask') { await A.actDo(i, true); await wait(1000); } } }
+      await toFront('C001'); await unfreezeDemo();
       say('對外 API 頁 →「放進永豐 App」：以林先生開啟（等同 App 後端換票、WebView 開頁面）'); await toPage('api', 'u_data'); await EMB.open('C001'); await wait(400);
       const card = innerWidth <= 820 ? $('embph') : $('embcard'); if (card) card.scrollIntoView({block: innerWidth <= 820 ? 'center' : 'start', behavior: 'smooth'});  // 手機：捲到手機框，觀眾才看得到對話
       const fdoc = () => ($('embfr') || {}).contentDocument;
@@ -1333,7 +1340,7 @@ const DEMOS = [
     run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx');
       if (a.status !== '已上架') { say('外匯 Agent 還是草稿：李分析師送單上架（同第 7 段）'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(800);
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(700); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(700); } }
-      say('切換到行員助理：理專陪林先生'); await toFront('C001'); A.chan('staff'); await wait(700);
+      say('切換到行員助理：理專陪林先生'); await toFront('C001'); await unfreezeDemo(); A.chan('staff'); await wait(700);
       await askQ('下週去東京大概刷 5 萬，刷哪張卡最划算？', 1400); await askQ('那匯率現在多少？', 1800); await askQ('那最近走勢怎麼樣？', 1800);
       return {say: (innerWidth <= 820 ? '每則上方' : '每則上方與右邊執行軌跡') + '的「Agent 交接」：信用卡 Agent → 外匯 Agent（帶過去：地區 日本）→ 市場資訊 Agent。後兩句都沒說日本，答案仍是日圓與日本的市場重點。', btn: '再問額度：交回信用卡 Agent',
         fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。',
@@ -1878,7 +1885,7 @@ const P = {
   },
 
   products: () => collPage({coll: 'products', title: '商品', desc: '信用卡的年費、回饋、權益一處維護；所有情境與推薦引用同一份',
-    cols: [['卡片', p => `<b>${esc(p.name)}</b><div class="mut sm">代號 ${p.id}・${esc(p.reward || '')}</div>`], ['國內', p => p.domestic + '%'], ['國外', p => `<b>${p.overseas}%</b>`], ['依等級加碼', p => p.tier_bonus ? Object.entries(p.tier_bonus).map(([k, v]) => `<span class="tag g">${esc(k)} +${v.add}%</span>`).join(' ') : '<span class="mut">—</span>'], ['年費', p => (p.fee ? nt(p.fee) + '・' : '') + esc(p.fee_note || '')], ['貴賓室', p => p.lounge ? p.lounge + ' 次' : '—'], ['機場接送', p => p.pickup ? '<span class="tag ok">有</span>' : '—'], ['狀態', p => stTag(p.status)]],
+    cols: [['卡片', p => `<b>${esc(p.name)}</b><div class="mut sm">代號 ${p.id}・${esc(p.reward || '')}</div>${(p.nicknames || []).length ? `<div class="mut sm">客戶也叫它：${esc(p.nicknames.join('、'))}</div>` : ''}`], ['國內', p => p.domestic + '%'], ['國外', p => `<b>${p.overseas}%</b>`], ['依等級加碼', p => p.tier_bonus ? Object.entries(p.tier_bonus).map(([k, v]) => `<span class="tag g">${esc(k)} +${v.add}%</span>`).join(' ') : '<span class="mut">—</span>'], ['年費', p => (p.fee ? nt(p.fee) + '・' : '') + esc(p.fee_note || '')], ['貴賓室', p => p.lounge ? p.lounge + ' 次' : '—'], ['機場接送', p => p.pickup ? '<span class="tag ok">有</span>' : '—'], ['狀態', p => stTag(p.status)]],
     blank: {name: '', short: '', nicknames: [], reward: '', fee: 0, fee_note: '', domestic: 1, overseas: 1, online: 1, cap: 0, pickup: '', lounge: 0, installment_rate: 9, status: '草稿', source: ''}, wide: true,
     note: '數字依永豐銀行公開資訊整理（2026/11/27 查核），完整條款在「知識庫」的對應筆記。改回饋率、年費屬中風險，主管核准後才生效。'}),
   campaigns: () => collPage({coll: 'campaigns', needs: ['products'], title: '活動', desc: '活動的效期、回饋與登錄條件；到期後 Agent 自動不再引用', del: true,

@@ -203,8 +203,9 @@ class ProactiveApiTest(unittest.TestCase):
         self.assertNotIn("先暫停這張卡", t["reply"]["actions"])
         self.assertIn("哪一張", " ".join(b["text"] for b in t["reply"]["blocks"]))
         code, t = self.call("POST", "/api/chat", {"customer": "C001", "text": "海外刷哪張卡比較好", "channel": "cust"})
-        if "幣倍卡" in " ".join(b["text"] for b in t["reply"]["blocks"][:-1]):
-            self.assertIn("暫停交易", t["reply"]["blocks"][-1]["text"])  # 回答提到暫停中的卡：加註現在刷不過
+        whole = " ".join(b["text"] for b in t["reply"]["blocks"])
+        self.assertNotIn("幣倍卡較划算", whole)  # 暫停中的卡不推（ROADMAP 00-0）
+        self.assertIn("幣倍卡目前暫停交易中", whole)  # 回答提到暫停中的卡：講清楚現在刷不過
         for q in ("上次卡片找到了，但今天又掉了", "不要恢復這張卡，幫我暫停", "卡不見了，還沒找到了", "恢復這張卡，但我又發現一筆不是我刷的"):
             self.assertFalse(tools.wants_restore(q), q)
         self.assertTrue(tools.wants_restore("卡片找到了，可以恢復這張卡嗎"))

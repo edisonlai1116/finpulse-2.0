@@ -51,7 +51,7 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     # 情境可以要求「問題裡還要有這些字之一」（need_words）或「有這些字就不是」（unless_words）：
     # 例如投資婉拒只在「推薦／要買／建議」這類請教時才攔，「刷卡買基金算不算一般消費」是信用卡問題，不攔
     word_ok = lambda s: (not s.get("need_words") or any(w.lower() in low for w in s["need_words"])) and not any(w.lower() in low for w in s.get("unless_words", [])) \
-        and (not s.get("need_named") or names_card()) and not (set(s.get("unless_kinds") or []) & set(U["kinds"]))  # unless_kinds：問題提到這類資訊（例如地區）就交給別的情境
+        and (not s.get("need_named") or names_card()) and not (set(s.get("unless_kinds") or []) & set(U["kinds"]) and not any(w.lower() in low for w in s.get("keep_words") or []))  # unless_kinds：問題提到這類資訊（例如地區）就交給別的情境；keep_words：有這些字仍由自己接（「在日本刷不過」是卡的問題）
     _nc = []
 
     def names_card():
@@ -60,6 +60,7 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
             flat = low.replace(" ", "")
             hit = any(len(n) >= 2 and n in flat for p in cfg.get("products", {}).values()
                       for n in (str(p.get("name", "")).lower().replace(" ", ""), str(p.get("short", "")).lower().replace(" ", ""), str(p.get("short", "")).lower().replace(" ", "").replace("卡", "")))
+            hit = hit or bool(tools.nick_products(cfg, text or ""))  # 用特色指卡（「我想辦雙幣那張」）
             hit = hit or any(cfg["notes"][i].get("type") == "信用卡" for i in knowledge.mentions(cfg, text or "", channel))
             _nc.append(hit)
         return _nc[0]
@@ -831,12 +832,13 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
 
     if not ({"dispute", "lost"} & set(skills_run)):  # 回答提到暫停中的卡（例如「刷哪張」比較）：提醒現在刷不過
         texts = " ".join(b.get("text", "") for b in out["blocks"])
-        for k in soft([], bank.frozen, cid):
-            nm = expr.CARD_NAMES.get(k, k)
-            if nm and nm in texts:
-                out["blocks"].append({"kind": "note", "text": f"提醒：您的{nm}目前暫停交易，新的刷卡會被拒絕；確認沒問題後，跟我說「恢復這張卡」即可恢復。",
-                                      "agent": "Host", "skill": ""})
-                out["guards"].append(f"{nm}暫停中 → 加註提醒")
+        names = [expr.CARD_NAMES.get(k, k) for k in soft([], bank.frozen, cid)]
+        # 回覆自己已經講了（例如「刷哪張」先不推暫停中的卡）就不重複；好幾張都暫停時合成一則，不要每張各一行
+        names = [nm for nm in names if nm and nm in texts and not re.search(re.escape(nm) + r".{0,8}暫停交易", texts)]
+        if names:
+            out["blocks"].append({"kind": "note", "text": f"提醒：您的{'、'.join(names)}目前暫停交易，新的刷卡會被拒絕；確認沒問題後，跟我說「{'恢復這張卡' if len(names) == 1 else '恢復全部卡片'}」即可恢復。",
+                                  "agent": "Host", "skill": ""})
+            out["guards"].append(f"{'、'.join(names)}暫停中 → 加註提醒")
     # 這一則的文字是誰寫的：模型真的寫了（規劃的回答被採用，或潤飾至少採用一段）才算「AI 產生」；否則是依核准規則與資料組出來的（審查 R13）
     made_by = "model" if ((planned and planned.get("answer")) or (called and not (live or {}).get("planned") and (live or {}).get("accepted", 0) > 0)) else "rules"
     if not typed_consent:  # 對外 API（App）不收打字同意：回覆不要叫客戶「直接回我『好』」，只請他按按鈕（獨立審查）
