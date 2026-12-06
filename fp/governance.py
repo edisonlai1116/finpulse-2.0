@@ -343,6 +343,13 @@ def validate(cfg, coll, body, before=_CUR):
             for k in ("text", "say"):
                 if body.get(k):
                     expr.validate_template(body[k])
+            from . import reco as _rc2
+            bad = [w for w in _rc2.banned_words(cfg) for k in ("name", "text", "say") if w and w in str(body.get(k) or "")]
+            if bad:  # 開場白是行員要對客戶講的話：禁用詞（G8）一樣擋（獨立審查 2026-12-07）
+                raise Invalid("話題的說法含禁用詞「" + "、".join(dict.fromkeys(bad)) + "」")
+            why = _tk.check(cfg, body)
+            if why:
+                raise Invalid(why)
         elif coll == "nudges":
             from . import proactive as _pa, reco as _rc  # 函式內匯入要換名字，否則會遮住模組層級的 reco
             _need(body, "name", "event", "copy")

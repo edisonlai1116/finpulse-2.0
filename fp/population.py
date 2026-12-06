@@ -31,7 +31,7 @@ import time
 _DEFAULT_N = "100000" if os.environ.get("FP_HOSTED") == "1" else "1000000"
 N = max(1000, min(9_999_999, int(os.environ.get("FP_POP_N", _DEFAULT_N) or _DEFAULT_N)))
 SEED = 20261128
-SCHEMA = 3              # 主檔欄位或產生方式改了就加一，舊的索引檔會自動重建
+SCHEMA = 4              # 主檔欄位或產生方式改了就加一，舊的索引檔會自動重建
 SAMPLE_TARGET = 20000   # 推薦名單用多少人去推估
 CHUNK = 50000
 HELD_PRODUCTS = ("A", "B", "C", "D")  # master() 會發給客戶的卡片代號；這些商品被母體持有，不能刪除（fp/integrity.py）
@@ -237,7 +237,7 @@ def build(cid, biz):
          "interests": r.sample(m["interests"], 2), "assets": assets, "loans": loans, "cards": cards, "active": m["active"], "pay_type": m["pay"], "monthly": m["monthly"], "ebill": m["ebill"],
          "registered": ["K1"] if "B" in held and m["autopay"] and r.random() < 0.45 else [],
          "bill": {"card": held[0], "amount": bill_amt, "min": max(100, bill_amt // 10) if bill_amt else 0, "due": "2026-12-%02d" % r.randint(15, 25), "autopay": m["autopay"]},
-         "reward": {"month": int(min(cap, bill_amt * 0.025)) if cap else 0, "cap": cap}, "points": {"balance": r.randint(0, 30000), "expiring": r.choice([0, 0, 500, 2000])},
+         "reward": {"month": int(min(cap, bill_amt * 0.025)) if cap else 0, "cap": cap}, "points": (lambda bal: {"balance": bal, "expiring": min(bal, r.choice([0, 0, 500, 2000]))})(r.randint(0, 30000)),  # 快到期的不會比總點數多
          "fee_progress": {"done": 0, "need": 0}, "benefits": {"pickup": 0, "lounge": r.randint(0, 4) if "B" in held else 0},
          "samples": QUESTIONS, "tx": tx, "simulated": True}
     with _lock:

@@ -54,6 +54,28 @@ class TalkTest(unittest.TestCase):
         with self.assertRaises(governance.Invalid):
             governance.validate(self.cfg, "talks", bad)
 
+    def test_submit_checks(self):
+        """獨立審查：禁用詞、打錯欄位、大括號沒關、條件型別錯，送單時都要擋下並說白話；條件可以用 s。"""
+        base = dict(self.cfg["talks"]["T6"])
+        for patch, word in ((dict(say="保證幫您一定核准"), "禁用詞"), (dict(text="{s.nmae} 點"), "s.nmae"), (dict(say="{s.points|num 點"), "大括號"),
+                            (dict(text="「{s.name}」到期"), "s.name"), (dict(when="f.persona"), "f.persona"), (dict(when="f.segment > 3"), "算不出來")):
+            with self.assertRaises(governance.Invalid) as e:
+                governance.validate(self.cfg, "talks", dict(base, **patch))
+            self.assertIn(word, str(e.exception), patch)
+        governance.validate(self.cfg, "talks", dict(base, when="s.points >= 1000"))
+        self.cfg["talks"]["T6"] = dict(base, when="s.points >= 1000")
+        self.assertIn("點數快到期", [x["name"] for x in self.pts("C003")["items"]])
+
+    def test_market_and_repeat(self):
+        s = {}
+        r1 = runtime.turn(self.s, "C002", "這期卡費多少", channel="staff", log=False, session=s)
+        self.assertIsNone(r1["reply"]["insight"]["market"])  # 話題規則沒挑市場話題：不退回原本的挑法
+        r2 = runtime.turn(self.s, "C002", "額度還剩多少", channel="staff", log=False, session=s)
+        self.assertEqual(r2["reply"]["insight"]["talk"], [])  # 同一段對話只列一次
+        q = runtime.turn(self.s, "C001", "我要客訴 你們很爛", channel="staff", log=False, session={})
+        ins = q["reply"]["insight"] or {}
+        self.assertFalse(ins.get("market"))
+
     def test_staff_insight_has_talk(self):
         r = runtime.turn(self.s, "C001", "這期卡費多少", channel="staff", log=False, session={})
         ins = r["reply"]["insight"]

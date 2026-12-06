@@ -614,6 +614,7 @@ function renderFront() {
   <div class="fl">
     <button class="b g appback" data-fp="${ONK}" data-onclick="A.shell(false)">📱 回到 App 畫面</button>
     ${chanOk('staff') ? `<div class="seg2"><button class="${staff ? '' : 'on'}" data-fp="${ONK}" data-onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.chan('staff')">行員助理</button></div>` : ''}
+    ${staff && !p.limited && talkHtml(p.talk) ? `<div class="card pf tkc"><div class="h2">最近該聊什麼<small>行員參考・由客戶資料算出</small></div>${talkHtml(p.talk)}<div class="mut sm">說法與順序在「推薦與文案 → 行員話題」調整；開場白是建議，不會自動送給客戶。</div></div>` : ''}
     ${introHtml(staff)}
     <div class="h2">選擇示範客戶<small>模擬資料</small></div><div class="cus">${cl}</div>
     ${frontOnly() ? '' : `<div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 1–${S.boot.population.toLocaleString()}" value="${S.cust[0] === 'S' ? S.cust : ''}" data-fp="${ONK}" data-onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" data-fp="${ONK}" data-onclick="A.cust($('cq').value)">載入</button></div>`}
@@ -626,7 +627,6 @@ function renderFront() {
       <div class="r"><label>行銷同意</label><span>${p.profile.consent ? '<span class="tag ok">已同意</span>' : '<span class="tag bad">未同意</span>'}</span></div>
       ${frontOnly() ? '' : `<button class="b l" data-fp="${ONK}" data-onclick="A.open('c360')">到後台看客戶 360 ›</button>`}
     </div>
-    ${staff && !p.limited && talkHtml(p.talk) ? `<div class="card pf tkc"><div class="h2">最近該聊什麼<small>行員參考・由客戶資料算出</small></div>${talkHtml(p.talk)}<div class="mut sm">說法與順序在「推薦與文案 → 行員話題」調整；開場白是建議，不會自動送給客戶。</div></div>` : ''}
     ${demoMode() && !frontOnly() && !staff && S.boot.customers.some(k => k.id === S.cust) ? `<div class="card pf evsim"><div class="h2">模擬事件<small>客戶還沒開口，App 會不會先提醒？</small></div>
       <div class="syn">${[['travel_booking', '✈ 刷了機票'], ['limit_high', '💳 刷卡後額度八成'], ['bill_issued', '🧾 帳單出帳'], ['points_expiring', '⏳ 點數快到期'], ['suspicious_txn', '⚠ 疑似異常交易']].map(([k, v]) => `<button class="b l s" data-fp="${ONK}" data-onclick="A.nudgeSim('${k}')">${v}</button>`).join('')}</div>
       <div class="kv2 sm"><label><input type="checkbox" id="evnight"${S.evNight ? ' checked' : ''} data-fp="${ONK}" data-onchange="S.evNight=this.checked"> 發生在晚上 11 點</label><button class="b l s" data-fp="${ONK}" data-onclick="A.nudgeReset()">清除這位客戶的提醒紀錄</button></div>
@@ -1052,7 +1052,7 @@ const SPECS = {
 };
 async function collPage(o) {
   await need(o.coll, ...(o.needs || []));
-  const all = D[o.coll], items = o.filter ? all.filter(o.filter) : all, isNew = S.sel[o.coll] === '__new';
+  const all = D[o.coll], items = (o.filter ? all.filter(o.filter) : all.slice()).sort(o.sort || (() => 0)), isNew = S.sel[o.coll] === '__new';
   const doc = isNew ? (o.blank || {}) : (all.find(x => x.id === S.sel[o.coll]) || items[0] || {});
   const pol = S.boot.policies.find(p => p.id === o.coll) || {risk: '—', editors: []};
   const ub = !isNew && doc.id ? await usedBy(o.coll, doc.id) : null;
@@ -1349,7 +1349,7 @@ const DEMOS = [
       if (a.status !== '已上架') { say('外匯 Agent 還是草稿：李分析師送單上架（同第 7 段）'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(800);
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(700); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(700); } }
       say('切換到行員助理：理專陪林先生'); await toFront('C001'); await unfreezeDemo(); A.chan('staff'); await wait(700);
-      if (innerWidth > 820) { const tk = document.querySelector('.tkc'); if (tk) tk.scrollIntoView({block: 'center', behavior: 'smooth'}); say('先看左邊「最近該聊什麼」：平台從林先生的資料算出該聊的事——活動 12/31 到期還沒完成、剛訂了機票住宿、幣倍卡額度只剩約兩成，每則附依據與建議開場白；說法與順序 PM 在「推薦與文案 → 行員話題」就能改'); await wait(3600); }
+      if (innerWidth > 820) { say('先看左上「最近該聊什麼」：平台從林先生的資料算出該聊的事——活動 12/31 到期還沒完成、剛訂了機票住宿、幣倍卡額度只剩約兩成，每則附依據與建議開場白；說法與順序 PM 在「推薦與文案 → 行員話題」就能改'); await wait(3600); }
       await askQ('下週去東京大概刷 5 萬，刷哪張卡最划算？', 1400); await askQ('那匯率現在多少？', 1800); await askQ('那最近走勢怎麼樣？', 1800);
       return {say: (innerWidth <= 820 ? '每則上方' : '每則上方與右邊執行軌跡') + '的「Agent 交接」：信用卡 Agent → 外匯 Agent（帶過去：地區 日本）→ 市場資訊 Agent。後兩句都沒說日本，答案仍是日圓與日本的市場重點。', btn: '再問額度：交回信用卡 Agent',
         fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。',
@@ -1978,9 +1978,10 @@ const P = {
       const id = S.sel.tk || S.cust || 'C001', pv = await api('GET', '/api/customer/' + id).catch(() => ({}));
       const page = await collPage({coll: 'talks', title: '推薦與文案', desc: '行員打開客戶時，「最近該聊什麼」列哪些話題、怎麼說：平台依客戶資料算出訊號，這裡決定要不要提、順序與開場白', wide: true, del: true,
         spec: [['name', '話題名稱', 'text'], ['signal', '什麼時候提', 'select', Object.entries(sigs)], ['priority', '優先序', 'number', null, '數字越大越先列；一次最多列 3 則＋1 則市場話題'], ['enabled', '狀態', 'bool', '啟用'],
-          ['when', '另外的條件（可空白）', 'expr', null, '可用 f（客戶特徵），例如 \'旅遊族\' in f.personas'], ['topics', '市場話題的主題', 'tags', null, '只有「市場話題」用得到：JP、KR、FX、ALL'],
-          ['text', '行員看到的重點', 'textarea', 2, '可用 {s.…} 帶入這個訊號查到的資料，例如 {s.name}、{s.end|md}、{s.amount|nt}'], ['say', '建議開場白', 'textarea', 2, '給行員參考，不會自動送給客戶'], ['offer', '相關的推薦內容（可空白）', 'select', () => [['', '—']].concat(D.offers.map(o => [o.id, o.name]))]],
-        cols: [['優先', r => `<b>${esc(r.priority)}</b>`], ['話題', r => `<b>${esc(r.name)}</b>${r.offer ? `<div class="mut sm">相關推薦：${esc((D.offers.find(o => o.id === r.offer) || {}).name || r.offer)}</div>` : ''}`], ['什麼時候提', r => `<span class="tag">${esc(sigs[r.signal] || r.signal)}</span>`], ['狀態', r => r.enabled ? '<span class="tag ok">啟用</span>' : '<span class="tag">停用</span>']],
+          ['when', '另外的條件（可空白）', 'expr', null, '可用 f（客戶特徵，例如 \'旅遊族\' in f.personas、f.segment == \'高資產\'）與 s（這個訊號查到的資料，例如 s.points >= 1000）'], ['topics', '市場話題的主題', 'tags', null, '只有「市場話題」用得到：JP、KR、FX、ALL'],
+          ['text', '行員看到的重點', 'textarea', 2, '可用 {s.…} 帶入這個訊號查到的資料（例如活動快到期有 {s.name}、{s.end|md}；點數快到期有 {s.points|num}），寫到這個訊號沒有的欄位時，存檔會列出可用的欄位；存檔前會拿三位示範客戶試算'], ['say', '建議開場白', 'textarea', 2, '給行員參考，不會自動送給客戶'], ['offer', '相關的推薦內容（可空白）', 'select', () => [['', '—']].concat(D.offers.map(o => [o.id, o.name]))]],
+        sort: (a, b) => (b.priority || 0) - (a.priority || 0),
+        cols: [['優先', r => `<b>${esc(r.priority)}</b>`], ['話題', r => `<b>${esc(r.name)}</b>${r.offer ? `<div class="mut sm">相關推薦：${esc((D.offers.find(o => o.id === r.offer) || {}).name || r.offer)}</div>` : ''}`], ['什麼時候提', r => `<span class="tag">${esc(sigs[r.signal] || r.signal)}</span>${r.when ? `<div class="mut sm mono">而且 ${esc(r.when)}</div>` : ''}`], ['狀態', r => r.enabled ? '<span class="tag ok">啟用</span>' : '<span class="tag">停用</span>']],
         blank: {name: '', signal: 'camp_ending', priority: 50, enabled: true, when: '', topics: [], text: '', say: '', offer: ''},
         top: () => `<div class="card dt"><div class="h2">試看：行員打開這位客戶會看到<span class="r"><div class="seg2">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.sel('tk','${k.id}')">${esc(k.name)}</button>`).join('')}</div></span></div>${talkHtml(pv.talk) || '<div class="mut sm">這位客戶目前沒有符合的話題。</div>'}</div>`});
       return page.replace('</div><div class="sp"></div>', '</div><div class="sp"></div>' + tabs);

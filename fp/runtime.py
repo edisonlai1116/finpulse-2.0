@@ -618,12 +618,16 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             mk.sort(key=lambda m: (topic in m["topics"], m["date"]), reverse=True)
             from . import talk as _talk
             tk = soft({"items": [], "market": None, "partial": []}, _talk.points, cfg, bank, cid, f)
-            if tk["market"] and not U["region"]:  # 依 Persona 挑的市場話題（話題規則設定）；問題提到地區時照原本挑那個地區的
-                mk = [dict(tk["market"], body="")] + mk
+            if not U["region"]:  # 沒提到地區：市場話題完全跟話題規則走（依 Persona 挑，沒挑到就不列）；提到地區時照原本挑那個地區的
+                mk = [dict(tk["market"], body="")] if tk["market"] else []
+            if session.get("quiet"):  # 客訴、盜刷等安靜模式：市場話題也不列
+                mk = []
+            first_talk = not session.get("talk_shown")  # 同一段對話只在第一則列出「最近該聊什麼」，後面不重複
+            session["talk_shown"] = True
             insight = {"segment": f["segment"], "personas": f["personas"], "aum": expr.fmt_wan(f["aum"]),
                        "partial": [connectors.SYSTEMS.get(k, {}).get("name", k) for k in (rec.get("missing") or [])],  # 有系統查不到：客群標籤可能少了幾個
                        "top": [] if session.get("quiet") else [{"offer": r["offer"], "why": r["why"]} for r in all_rec["list"][:3]],
-                       "talk": [] if session.get("quiet") else tk["items"],  # 這位客戶最近該聊什麼（客訴、盜刷等安靜模式不列）
+                       "talk": [] if session.get("quiet") or not first_talk else tk["items"],  # 這位客戶最近該聊什麼（客訴、盜刷等安靜模式不列）
                        "market": mk[0] if mk else None}
         span("personalize.nbo", "reco", ts, picked=proactive and proactive["offer_id"], excluded=len(trace["reco"]["excluded"]))
 
