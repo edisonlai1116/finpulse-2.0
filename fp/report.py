@@ -193,7 +193,8 @@ def _plan_stats(plans, n):
     out = {"tried": t, "used": len(used), "errors": sum(1 for p in plans if p.get("error")), "trigger_rate": round(t / n * 100, 1) if n else 0,
            "adoption": round(len(used) / t * 100, 1) if t else None, "p95_ms": ms[max(0, int(len(ms) * 0.95) - 1)] if ms else None,
            "avg_tokens": round(sum(p.get("tokens", 0) for p in used) / len(used)) if used else 0, "avg_steps": round(sum(p.get("steps", 0) for p in used) / len(used), 1) if used else 0,
-           "reasons": sorted(([k, v] for k, v in why.items()), key=lambda x: -x[1])[:5], "min": PLAN_MIN}
+           "reasons": sorted(([k, v] for k, v in why.items()), key=lambda x: -x[1])[:5], "min": PLAN_MIN,
+           "retried": sum(1 for p in plans if p.get("retried")), "retry_ok": sum(1 for p in plans if p.get("retry_ok"))}  # 第一次被退回、讓模型改一次的題數與改好的題數
     out["state"] = "尚無資料" if not t else ("樣本不足" if t < PLAN_MIN else "可判讀")
     return out
 
@@ -208,6 +209,7 @@ def _plan_line(p):
     s = f"交給模型 {p['tried']} 題（占 {p['trigger_rate']}%），採用 {p['used']} 題"
     if p["adoption"] is not None:
         s += f"（{p['adoption']}%）"
+    s += (f"（其中 {p['retry_ok']} 題是第一次被退回、讓模型改一次後才採用；改了仍不行 {p['retried'] - p['retry_ok']} 題）" if p.get("retried") else "")
     s += f"、模型失敗 {p['errors']} 題；等待時間 p95 {p['p95_ms'] or 0:,} 毫秒；採用的平均 {p['avg_tokens']:,} tokens、查 {p['avg_steps']} 次。"
     if p["reasons"]:
         s += "沒採用的原因：" + "、".join(f"{k} {v}" for k, v in p["reasons"]) + "。"

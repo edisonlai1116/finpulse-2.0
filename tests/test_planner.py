@@ -82,6 +82,26 @@ class PlannerTest(unittest.TestCase):
         self.assertNotIn("9.9", runtime.reply_text(r))
         self.assertTrue(any("模型規劃的回答未採用" in g for g in r["trace"]["guards"]))
 
+    def test_rejected_answer_gets_one_fix(self):
+        """雷達 2026-12-07（Pydantic AI 的驗證重試）：第一次編了數字被退回，把原因告訴模型改一次，改好才採用；關掉就不改。"""
+        self.model("fixable")
+        r = self.ask(TOKYO)
+        P = r["trace"]["planner"]
+        self.assertTrue(P["used"], P.get("why_not"))
+        self.assertIn("9.9", P["retry"]["first_why"])
+        self.assertTrue(P["retry"]["ok"])
+        self.assertNotIn("9.9", runtime.reply_text(r))
+        self.model("bad")  # 改了還是編：仍不採用，用規則模式
+        P = self.ask(TOKYO)["trace"]["planner"]
+        self.assertFalse(P["used"])
+        self.assertFalse(P["retry"]["ok"])
+        self.model("fixable")
+        pl = dict(self.s.snapshot()["settings"]["planner"], retry=False)
+        self.s.put("settings", "planner", pl, "測試")
+        P = self.ask(TOKYO)["trace"]["planner"]
+        self.assertFalse(P["used"])
+        self.assertFalse(P.get("retry"))
+
     def test_answer_without_looking_is_rejected(self):
         self.model("notool")
         r = self.ask(TOKYO)

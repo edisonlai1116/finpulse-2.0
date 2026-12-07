@@ -698,7 +698,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             out["guards"].append(f"模型規劃無法使用（{str(e)[:60]}）→ 用規則模式的回覆")
             if log and not isinstance(e, llm.RateLimited):
                 llm.CONN.health = {"ok": False, "at": now(), "source": p_plan.source, "model": p_plan.model, "error": str(e)[:160]}
-        trace["planner"] = {k: planned.get(k) for k in ("reason", "steps", "why_not", "error", "ms", "tokens", "rounds", "label", "model", "rule_reply", "tools", "reused", "dropped")}
+        trace["planner"] = {k: planned.get(k) for k in ("reason", "steps", "why_not", "error", "ms", "tokens", "rounds", "label", "model", "rule_reply", "tools", "reused", "dropped", "retry")}
         trace["planner"]["used"] = bool(planned.get("answer"))
         span("planner.plan", "llm", tp, provider=p_plan.source, steps=len(planned.get("steps") or []), used=bool(planned.get("answer")))
     # 有接模型時，只把一般段落交給模型潤飾語氣；備註、合規說明、推薦文案與高風險情境一律不改寫。
@@ -904,7 +904,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         if trace.get("planner"):  # 模型規劃的結果：成效報告算觸發率、採用率、等待時間與 tokens（不另存全文）
             P = trace["planner"]
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "planner", json.dumps(
-                {"used": P["used"], "error": bool(P.get("error")), "ms": P.get("ms") or 0, "tokens": P.get("tokens") or 0, "steps": len(P.get("steps") or []),
+                {"used": P["used"], "error": bool(P.get("error")), "ms": P.get("ms") or 0, "retried": bool(P.get("retry")), "retry_ok": bool((P.get("retry") or {}).get("ok")), "tokens": P.get("tokens") or 0, "steps": len(P.get("steps") or []),
                  "why": (P.get("why_not") or ("模型無法使用" if P.get("error") else ""))[:40]}, ensure_ascii=False)))
         if proactive:
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "reco_shown", json.dumps({"offer": proactive["offer"], "rule": proactive["rule"]}, ensure_ascii=False)))

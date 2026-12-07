@@ -33,7 +33,7 @@ def embed(text):
 def plan_reply(body, mode):
     """假的工具呼叫：依問題的字眼決定查哪些工具（第一輪一次全部送出），拿到結果後照抄「查到」的重點回答。
     good＝正常；bad＝回答偷加一個數字（要被擋下）；rogue＝另外想直接呼叫寫入類工具 set_ebill（要被拒絕）；notool＝不查資料直接回答；
-    slow＝每次等 1.5 秒；flood＝一次送 40 個呼叫。"""
+    slow＝每次等 1.5 秒；flood＝一次送 40 個呼叫；fixable＝第一次偷加數字，被退回後改好。"""
     msgs = body["messages"]
     q = next(m["content"] for m in msgs if m["role"] == "user").split("\n\n系統已查到的資料")[0]  # 只看客戶的問題，不看附上的資料
     names = {t["function"]["name"] for t in body["tools"]}
@@ -78,7 +78,7 @@ def plan_reply(body, mode):
         except ValueError:
             pass
     ans = "幫您整理好了，照順序做：\n" + "\n".join(f"{i + 1}. {l}" for i, l in enumerate(lines[:9]))
-    if mode == "bad":
+    if mode == "bad" or (mode == "fixable" and msgs[-1]["role"] != "user"):  # fixable：第一次偷加數字，被退回（最後一則是退回說明）後改好
         ans += "\n另外再加碼 9.9%。"
     return msg(ans)
 

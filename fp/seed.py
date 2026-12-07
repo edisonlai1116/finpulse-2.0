@@ -86,7 +86,7 @@ SETTINGS = [
         "使用臺灣的繁體中文與用語，語氣有禮貌"]},
     # 模型規劃模式：接上模型時，客戶要「先後步驟」的問題由模型自己決定還要查哪些資料；when＝complex 或 always；max_calls 最多查幾次；
     # budget_s 整題時間上限（秒）；multi＝同時問兩件以上（不含知識問答）也交給模型（預設關：成本與延遲）
-    {"id": "planner", "enabled": True, "when": "complex", "max_calls": 6, "max_rounds": 4, "budget_s": 15, "multi": False,
+    {"id": "planner", "enabled": True, "when": "complex", "max_calls": 6, "max_rounds": 4, "budget_s": 15, "multi": False, "retry": True,
      "words": ["要先", "先做", "該怎麼", "怎麼安排", "怎麼準備", "要準備", "要做什麼", "要注意什麼", "哪些步驟", "步驟"]},
     {"id": "learning", "enabled": True, "auto_apply": True, "auto_min_count": 3, "min_count": 2, "review_cap": 10, "every_n": 20},
 ]
