@@ -2,6 +2,22 @@
 
 每三天由排程檢視一次（也可隨時手動補充）。每條寫：看到什麼、對 FinPulse 的意義、建議（採用／觀望／不適用）、來源。最新的在最上面；超過五期的舊段落濃縮成摘要。
 
+## 2026-12-07 補充：四個開源 Agent 框架對照（使用者提供的文章）
+
+- **看到什麼**：Goose（Block，已轉入 Linux Foundation 的 AAIF；本機開發／維運代理，MCP 是唯一的擴充方式，任務中可切換模型）、Mastra（TypeScript；確定性工作流＋長期記憶／RAG＋內建評測＋MCP Client）、smolagents（Hugging Face；CodeAgent 讓模型直接寫 Python 在沙盒跑）、Pydantic AI（型別驗證結構化輸出，不合格把錯誤回給模型重試；類似 FastAPI 的依賴注入；Logfire 可觀測性）。文章的三個常見誤區：過度迷信多 Agent、MCP 權限沒做最小授權、換模型前沒有固定題庫。星數與 AAIF 治理的說法來自文章，尚未逐一查證。來源（2026-12-07）：https://www.aiposthub.com/goose-vs-mastra-vs-smolagents-vs-pydantic-ai-framework-guide-20261207/
+- **對 FinPulse 的意義（逐項對照現況）**：
+  - 三個誤區 FinPulse 都已避開：單一 Host 路由＋宣告式情境（確定性）＋只在需要時交接的多 Agent；MCP 端點只開查詢類工具、用戶端要勾選協定、參數一律檢查；換模型前有「上場前檢查」與題庫基準（CI 擋退步）。這三點可以直接放進給 IT 的簡報。
+  - Pydantic AI 的「驗證不過就把錯誤回給模型重試」：工具參數已經這樣做（`planner._apply` 回白話錯誤給模型改），但**最後的回答**被 `vet()` 退回時是直接改用規則模式的答案，沒有給模型一次修正機會 → 接上模型時，模型回答的採用率可以再提高。
+  - Mastra 的長期記憶：FinPulse 只有同一段對話三句內的脈絡（`carry`），沒有跨對話的客戶偏好（「不要再提醒這類事」「我習慣簡短回答」）。
+  - Goose「MCP 是一等擴充」：FinPulse 目前是 MCP **伺服器**（對內開放查詢），還不能當 MCP **用戶端**去接行內其他團隊用 MCP 開出來的工具；新資料來源仍要寫連接器程式。
+  - 工具參數的定義分兩處（`planner.HINTS` 給模型看的說明、`_apply` 的檢查），MCP 的 inputSchema 由前者產生；新增參數種類時兩處都要改。
+  - smolagents 的 CodeAgent（模型寫程式直接執行）：不適用——對客、金融資料、離線行內環境，執行模型產生的程式是不能接受的風險；FinPulse 的「規劃模式一輪可同時查多項」已能減少來回次數。
+  - Logfire：FinPulse 已用 OpenTelemetry GenAI 慣例輸出，接 Datadog／Azure／GCP 不綁廠商，比綁單一平台更適合行內。
+- **建議**：
+  - 採用（做法，不引入套件）：①模型回答被退回時，把退回原因回給模型修正一次（時間上限內、仍要再過 `vet()`）；②客戶跨對話的偏好記憶，從「不要再提醒這類事」開始（併 00-0 主動提醒）；③工具參數改成單一份宣告（型別、範圍、白話說明），模型說明、MCP inputSchema、參數檢查都由它產生。
+  - 觀望：MCP 用戶端連接器（行內有團隊開出 MCP 工具時再做，必須經工具閘道、逐工具授權、斷線影響範圍與 G14）。
+  - 不適用：CodeAgent；直接改用 Pydantic AI／Mastra 框架（違反「後端只用標準函式庫、行內離線不能裝套件」；正式環境若 IT 允許 Python 套件，Pydantic AI 是最接近現有設計的選項，屬使用者決定）。
+
 ## 2026-12-01 雷達（第二期）
 
 ### 監理
