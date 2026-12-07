@@ -336,31 +336,51 @@ class MuteTest(unittest.TestCase):
         return a, actions.perform(self.s, self.s.snapshot(), self.u, cid, name, conv_id=r["conv_id"], token=a["token"])
 
     def test_mute_last_nudge_topic_then_blocked_then_restore(self):
-        self.assertEqual(self.fire("C001", "due_soon")["status"], "已送出")
+        self.assertEqual(self.fire("C001", "travel_booking")["status"], "已送出")
         r, t = self.say("C001", "不要再提醒這類事", "m1")
-        self.assertIn("帳單與繳款", t)
+        self.assertIn("活動與加碼", t)
         self.assertEqual(r["reply"]["actions"], ["不要再提醒這類事"])
         self.assertEqual(proactive.muted(self.s, "C001"), {})  # 還沒按同意：什麼都沒記
         a, d = self.agree("C001", r, "不要再提醒這類事")
-        self.assertIn("帳單與繳款", a["confirm"])
+        self.assertIn("活動與加碼", a["confirm"])
+        self.assertIn("服務通知", a["confirm"])
         self.assertIn("不會再主動提醒", d["done"])
-        self.assertEqual(list(proactive.muted(self.s, "C001")), ["bill"])
-        b = self.fire("C001", "bill_issued")
+        self.assertEqual(list(proactive.muted(self.s, "C001")), ["campaign"])
+        b = self.fire("C001", "campaign_ending")
         self.assertEqual((b["status"], b["reason"].split("：")[0]), ("被擋下", "客戶說過不要"))
-        self.assertEqual(self.fire("C001", "campaign_ending")["status"], "已送出")  # 別類照常
+        self.assertEqual(self.fire("C001", "due_soon")["status"], "已送出")  # 別類照常
         self.assertTrue(self.s.q("SELECT 1 FROM consents WHERE customer_id='C001' AND tool='mute_nudges'"))
-        _, t = self.say("C001", "不要再提醒繳款", "m2")  # 新的一段對話也記得
+        _, t = self.say("C001", "不要再提醒活動", "m2")  # 新的一段對話也記得
         self.assertIn("之前已經說過", t)
+        r, t = self.say("C001", "不要繼續提醒我活動", "m2b")  # 「不要繼續」不是恢復
+        self.assertNotIn("恢復這類提醒", r["reply"]["actions"])
         r, t = self.say("C001", "恢復提醒", "m3")
         self.assertEqual(r["reply"]["actions"], ["恢復這類提醒"])
         self.agree("C001", r, "恢復這類提醒")
         self.assertEqual(proactive.muted(self.s, "C001"), {})
-        self.assertEqual(self.fire("C001", "due_soon")["reason"].split("：")[0], "同一件事不重複")  # 恢復後回到一般檢查
+
+    def test_service_notices_cannot_be_muted(self):
+        self.assertEqual(self.fire("C001", "due_soon")["status"], "已送出")
+        r, t = self.say("C001", "不要再提醒這類事", "s1")
+        self.assertIn("服務通知", t)
+        self.assertNotIn("不要再提醒這類事", r["reply"]["actions"])
+        self.assertIn("設定自動扣繳", r["reply"]["actions"])
+        _, t = self.say("C001", "不要再提醒我繳款", "s2")
+        self.assertIn("服務通知", t)
+        _, t = self.say("C001", "刷卡通知可以關嗎", "s3")
+        self.assertIn("交易安全通知", t)
+        r, _ = self.say("C001", "全部都不要提醒", "s4")
+        self.agree("C001", r, "不要再提醒這類事")
+        self.assertEqual(self.fire("C001", "limit_high")["status"], "已送出")  # 額度通知照常
+        self.assertEqual(self.fire("C001", "bill_issued")["reason"].split("：")[0], "客戶說過不要")  # 分期建議是行銷
 
     def test_named_topic_all_and_ask(self):
         r, t = self.say("C002", "不要再提醒了", "a1")
         self.assertIn("想停掉哪一類", t)
         self.assertEqual(r["reply"]["actions"], [])
+        r, t = self.say("C002", "點數的", "a1")  # 接著回答哪一類
+        self.assertIn("點數", t)
+        self.assertEqual(r["reply"]["actions"], ["不要再提醒這類事"])
         r, t = self.say("C002", "可以不要再推播活動嗎", "a2")
         self.assertIn("活動與加碼", t)
         r, t = self.say("C002", "全部都不要提醒", "a3")
@@ -369,11 +389,14 @@ class MuteTest(unittest.TestCase):
         _, t = self.say("C002", "恢復提醒", "a4")
         self.assertIn("活動與加碼", t)
 
-    def test_not_card_stop_or_bill(self):
+    def test_other_needs_in_same_sentence_still_handled(self):
+        r, t = self.say("C001", "這筆不是我刷的，以後不要再通知我活動", "b0")
+        self.assertIn("暫停", t + " ".join(r["reply"]["actions"]))  # 盜刷止血照常
         _, t = self.say("C001", "不要再提醒繳款", "b1")
         self.assertNotIn("應繳", t)
-        self.assertNotIn("暫停", t)
         r, _ = self.say("C001", "我要停卡", "b2")
+        self.assertNotIn("不要再提醒這類事", r["reply"]["actions"])
+        r, _ = self.say("C001", "不要再傳紙本帳單給我", "b3")
         self.assertNotIn("不要再提醒這類事", r["reply"]["actions"])
 
     def test_cannot_agree_without_topic(self):

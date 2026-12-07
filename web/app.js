@@ -625,7 +625,7 @@ function renderFront() {
       ${p.limited ? '<div class="r"><label>說明</label><span class="mut sm">試用帳號只看得到輪廓摘要（資產、額度、交易不顯示）</span></div>' : `<div class="r"><label>往來</label><span>${p.profile.years} 年${p.profile.salary ? '・薪轉' : ''}${p.profile.fx_account ? '・外幣帳戶' : ''}${p.profile.rm ? '・理專 ' + esc(p.profile.rm) : ''}</span></div>`}
       <div class="r"><label>偏好</label><span>${p.profile.interests.join('、')}｜語氣${esc(p.profile.tone)}</span></div>
       <div class="r"><label>行銷同意</label><span>${p.profile.consent ? '<span class="tag ok">已同意</span>' : '<span class="tag bad">未同意</span>'}</span></div>
-      ${(p.nudge_off || []).length ? `<div class="r"><label>不要提醒</label><span>${p.nudge_off.map(x => `<span class="tag">${esc(x.name)}</span>`).join(' ')}<div class="mut sm">客戶說過不要再主動提醒這幾類（${esc(p.nudge_off[0].at.slice(5, 10).replace('-', '/'))}・${esc(p.nudge_off[0].via || '')}），系統會擋下</div></span></div>` : ''}
+      ${(p.nudge_off || []).length ? `<div class="r"><label>不要提醒</label><span>${p.nudge_off.map(x => `<span class="tag" title="${esc(x.via || '')}">${esc(x.name)}・${esc(x.at.slice(5, 10).replace('-', '/'))}</span>`).join(' ')}<div class="mut sm">客戶說過不要再主動提醒這幾類，系統會擋下（服務通知照常）</div></span></div>` : ''}
       ${frontOnly() ? '' : `<button class="b l" data-fp="${ONK}" data-onclick="A.open('c360')">到後台看客戶 360 ›</button>`}
     </div>
     ${demoMode() && !frontOnly() && !staff && S.boot.customers.some(k => k.id === S.cust) ? `<div class="card pf evsim"><div class="h2">模擬事件<small>客戶還沒開口，App 會不會先提醒？</small></div>
@@ -1245,11 +1245,12 @@ const DEMOS = [
         const last = [...S.msgs].reverse().find(m => m.a); if (last && last.a.reply.actions.includes('幫我改成電子帳單')) { await A.actAsk(last.a.conv_id, '幫我改成電子帳單');
           const txt = last.a.reply.blocks.map(b => b.text).join(' '), miss = [...new Set((txt.match(/[✗×]\s*[^✗×✓　；;。\n]+/g) || []).map(x => x.replace(/^[✗×]\s*/, '').trim()))];
           say(`任務還差 ${miss.length} 項（${miss.join('、')}）。其中電子帳單 App 可以代辦，但要林先生按「同意，幫我辦」才執行，同意內容與時間留紀錄${miss.length > 1 ? '；其他項目要本人到網銀或 App 設定' : ''}。後台在「推薦與文案 → 主動提醒」。`); }
-        return {say: '接著看客戶不想再收到這類提醒時怎麼辦。', btn: '客戶說不要再提醒', fn: async () => { say('林先生：「活動的提醒有點多。」他直接在對話裡說「不要再提醒這類事」'); await askQ('不要再提醒這類事', 1200);
+        return {say: '接著看客戶不想再收到這類提醒時怎麼辦。', btn: '客戶說不要再提醒', fn: async () => { for (let i = 0; i < S.msgs.length; i++) if (S.msgs[i].c && S.msgs[i].c.state === 'ask') await A.actDo(i, false);  // 上一步沒按的確認卡先收起來
+          say('林先生：「活動的提醒有點多。」他直接在對話裡說「不要再提醒這類事」'); await askQ('不要再提醒這類事', 1200);
           const l = [...S.msgs].reverse().find(m => m.a); if (!l || !l.a.reply.actions.includes('不要再提醒這類事')) throw new Error('沒有出現停掉提醒的按鈕');
           await A.actAsk(l.a.conv_id, '不要再提醒這類事'); await wait(1400); say('確認畫面寫清楚停掉哪一類、哪些通知不受影響；林先生按「同意」才記下（同意內容與時間留紀錄）'); await A.actDo(S.msgs.length - 1, true); await wait(1400);
-          say('事件：活動快結束、林先生還沒完成任務 → 這次被「客戶說過不要」擋下'); await A.nudgeSim('campaign_ending'); await wait(1500);
-          return {say: '「不要再提醒」是跨對話記住的：換手機、下次再來都算數，治理檢查擋下這一類，其他類照常。行員助理的客戶輪廓看得到「不要提醒：活動與加碼」；林先生說「恢復提醒」就恢復。後台「推薦與文案 → 主動提醒」看得到每一類有多少客戶說不要。'}; }}; }}; }},
+          say('事件：活動快結束、林先生還沒完成任務 → 這次被「客戶說過不要」擋下（看左邊模擬事件的結果）'); await A.nudgeSim('campaign_ending'); const ev = document.querySelector('.evres'); if (ev) ev.scrollIntoView({block: 'center'}); await wait(1500);
+          return {say: '「不要再提醒」是跨對話記住的：換手機、下次再來都算數，治理檢查擋下這一類，其他類照常；繳款截止前、額度這類服務通知客戶說不要也照常送。行員助理的客戶輪廓看得到「不要提醒：活動與加碼」；林先生說「恢復提醒」就恢復。後台「推薦與文案 → 主動提醒」看得到每一類有多少客戶說不要。'}; }}; }}; }},
   {t: '新文案先給 10% 客戶試用，看數字再全面上線', d: '陳專員把「帳單分期試算」的推薦文案改成生活化說法，先給 10% 的客戶 → 黃經理核准 → 模擬 5,000 位客戶來訪，比較新舊兩版 → 全面上線。', done: '全面上線後，所有客戶都看到新版；原本的文案留在版本紀錄，可以復原。出問題時按「改回原版」立即生效；新版讓服務明顯變差時，系統也會自動改回。',
     run: async () => { const show = async () => { S.tab.reco = 'g'; await toPage('reco', 'u_pm'); };
       const NEW = [{'簡潔': '這期帳單 {bill}，想讓每月負擔輕一點，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。', '親切': '{name}，這期帳單 {bill}，想讓每個月輕鬆一點的話，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。'},
@@ -2002,7 +2003,7 @@ const P = {
         blank: {name: '', event: 'travel_booking', status: '草稿', risk: '低', priority: 50, desc: '', when: '', copy: {'簡潔': '', '親切': ''}, ask: '', cta: ''},
         top: () => `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${st.sent}</b><span>已送出</span></div><div class="card kpi"><b>${st.opened}</b><span>客戶點開</span><i>點開率 ${st.open_rate}%</i></div><div class="card kpi"><b>${st.blocked}</b><span>被治理擋下</span></div>
           <div class="card kpi"><b>${cfg.weekly_cap}</b><span>每人每週上限</span><i>${cfg.quiet_start}:00–${cfg.quiet_end}:00 不推・同一件事 ${cfg.dedupe_days} 天不重複</i></div></div>
-          <div class="card dt"><div class="h2">客戶說不要再提醒<small>跨對話記住；這幾類提醒會被治理檢查擋下</small></div><div class="kv2 sm">${st.muted.map(m => `<span>${esc(m.name)} <b>${m.n.toLocaleString()}</b> 人</span>`).join('　')}</div><div class="mut sm">客戶在 App 說「不要再提醒這類事」並按同意才記下；說「恢復提醒」就恢復。某一類人數變多，代表這類提醒太頻繁或說法讓人反感，可以調整條件或文案。</div></div>`,
+          <div class="card dt"><div class="h2">客戶說不要再提醒<small>跨對話記住；這幾類提醒會被治理檢查擋下</small></div>${st.muted.demo ? '<span class="tag m">示範資料</span> ' : ''}<div class="kv2 sm">${st.muted.items.map(m => `<span>${esc(m.name)} <b>${m.n.toLocaleString()}</b> 人${m.got ? `<span class="mut">／收到過 ${m.got.toLocaleString()} 人</span>` : ''}</span>`).join('　')}</div><div class="mut sm">客戶在 App 說「不要再提醒這類事」並按同意才記下；說「恢復提醒」就恢復。繳款截止前、額度等服務通知不能關。某一類「說不要」占「收到過」的比例變高，代表這類提醒太頻繁或說法讓人反感，可以調整條件或文案。${st.muted.demo ? '目前都是示範客戶的操作，不能當成果。' : ''}</div></div>`,
         bottom: () => `<div class="card"><div class="dt"><div class="h2">最近的決定<small>送出或擋下，都看得到原因</small></div></div><table><tr><th>時間</th><th>客戶</th><th>事件</th><th>規則</th><th>結果</th><th>內容或原因</th></tr>${st.recent.map(r => `<tr><td class="mut sm">${r.at.slice(5, 16)}</td><td>${esc(r.customer_id)}</td><td>${esc(r.event.name || r.event.type)}</td><td class="sm">${esc(r.rule)}</td><td><span class="tag ${sTag[r.status] || ''}">${esc(r.status)}</span></td><td class="sm">${esc(r.status === '被擋下' ? r.reason : r.text)}</td></tr>`).join('') || '<tr><td colspan="6" class="mut">還沒有。到「對話體驗」左側的「模擬事件」試一次。</td></tr>'}</table></div>`});
       return page.replace('</div><div class="sp"></div>', '</div><div class="sp"></div>' + tabs);
     }

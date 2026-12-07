@@ -321,6 +321,11 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             raise EngineError(type(e).__name__) from e
 
 
+def proactive_words():
+    from . import proactive
+    return [w for ws in proactive.TOPIC_WORDS.values() for w in ws] + list(proactive.ALL_WORDS) + list(proactive.SERVICE_WORDS)
+
+
 class EngineError(Exception):
     """對話引擎跑到一半出錯（多半是設定被改壞，例如欄位被拿掉）：一律當伺服器錯誤（500＋錯誤代碼、進監控），
     不能被入口當成「客戶送錯參數」回 400，也不能把內部欄位名稱回給前台（獨立審查）。"""
@@ -473,6 +478,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             if U["card"] is None and not U["ids"] and not U["unknown"] and len(q_text) <= 10 and not asks_new(q_text):
                 U["card"] = "?"  # 短短一句沒認出是哪張（「我不知道」「一張而已」）：回到同一個情境再問一次，不要跑去知識庫
                 # 但像「怎麼升等大戶Plus」這種新的問題（審查 U5）就放掉，交給一般路由
+        if aw and aw.get("slot") == "nudge_topic" and len(q_text) <= 12 and not ({"DISPUTE", "LOST", "COMPLAIN"} & set(U["ids"])) \
+                and any(w in q_text.lower() for w in proactive_words()):
+            U["ids"] = ["NUDGE_OFF"]  # 上一句問「想停掉哪一類提醒」：「繳款的」「活動」是在回答，不是要查帳單或活動（獨立審查）
         if "LOST" not in U["ids"] and session.get("card_ctx") and re.match(r"^(是|要停|停)?哪一?張", q_text.strip()) and session.get("last_skill") == "lost":
             U["ids"] = [i for i in U["ids"] if i != "BEST_CARD"] + ["LOST"]  # 剛談停卡，接著問「是哪一張」：講他的卡，不是比較刷哪張（獨立審查）
         if "LOST" not in U["ids"] and any(v in q_text for v in CARD_VERBS) and "額度" not in q_text and (soft([], tools.named_cards, cfg, bank, cid, q_text) or ((session.get("card_ctx") or "卡" in q_text) and not U["ids"])):
@@ -485,7 +493,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         span("host.route", "router", ts, agents=agents_run, skills=skills_run)
         if plan["resumed"]:
             session.pop("await", None)
-        elif aw and aw.get("slot") == "card":  # 客戶沒回答是哪一張、改問別的事：不再等
+        elif aw and aw.get("slot") in ("card", "nudge_topic"):  # 客戶沒回答是哪一張（哪一類）、改問別的事：不再等
             session.pop("await", None)
         ctx.resumed = plan["resumed"]
         hand, borrow = agent_handoff(cfg, session, plan, U, ctx)  # 多 Agent 交接（主線 8）：換手時把這段對話講過的脈絡帶過去
