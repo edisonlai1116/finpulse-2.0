@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS suggestions(id INTEGER PRIMARY KEY AUTOINCREMENT, kin
 CREATE TABLE IF NOT EXISTS learn_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, conv_max INTEGER, summary TEXT);
 CREATE TABLE IF NOT EXISTS nudges_sent(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, rule_id TEXT, event TEXT, status TEXT, reason TEXT, text TEXT, ask TEXT, cta TEXT,
   opened_at TEXT, simulated INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS cust_prefs(customer_id TEXT, key TEXT, value TEXT, at TEXT, via TEXT, conv_id INTEGER, PRIMARY KEY(customer_id, key));
 CREATE TABLE IF NOT EXISTS consents(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, customer_id TEXT, action TEXT, tool TEXT, shown TEXT, channel TEXT, conv_id INTEGER, by TEXT, result TEXT, asked_at TEXT, ask_id INTEGER, verified TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS consent_asks(id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT UNIQUE, at TEXT, exp REAL, customer_id TEXT, action TEXT, channel TEXT, conv_id INTEGER, by TEXT, shown TEXT, used_at TEXT, target TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS redteam_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, passed INTEGER, total INTEGER, report TEXT);
@@ -66,6 +67,7 @@ CREATE INDEX IF NOT EXISTS events_at ON events(at);
 CREATE INDEX IF NOT EXISTS nudges_at ON nudges_sent(at);
 CREATE INDEX IF NOT EXISTS sessions_upd ON sessions(updated_at);
 CREATE INDEX IF NOT EXISTS consents_at ON consents(at);
+CREATE INDEX IF NOT EXISTS cust_prefs_at ON cust_prefs(at);
 CREATE INDEX IF NOT EXISTS ab_log_at ON ab_log(at);
 CREATE TABLE IF NOT EXISTS sysmeta(k TEXT PRIMARY KEY, v TEXT);
 """
@@ -145,7 +147,7 @@ class Store:
             from . import anchor
             anchor.before_reset(self)  # 清空稽核之前先送一個「重置」錨點：之後拿舊錨點來對，看得出是重置、不是被換掉
         with self.lock:
-            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv", "reco_funnel", "conv_refs", "rollup"] if wipe else [])
+            tables = ["docs", "versions"] + (["changes", "audit", "conversations", "traces", "events", "sessions", "unmatched", "evalruns", "kb_gaps", "suggestions", "learn_runs", "kb_vectors", "judgeruns", "nudges_sent", "cust_prefs", "consents", "consent_asks", "redteam_runs", "ab_log", "ab_conv", "reco_funnel", "conv_refs", "rollup"] if wipe else [])
             for t in tables:
                 self.db.execute(f"DELETE FROM {t}")
             for coll, items in config.items():

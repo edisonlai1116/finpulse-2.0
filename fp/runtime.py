@@ -26,7 +26,7 @@ TRAVEL_CUES = ("去", "出國", "旅", "飛", "出差", "海外", "國外")  # �
 # 執行軌跡與行員助理照舊顯示系統名稱，稽核與追查要用；通路可用 source_names 覆寫或補充。
 CUST_SOURCE_NAMES = {"帳務 T24": "您的帳單與交易", "發卡系統": "您的持卡資料", "客戶 360": "您的往來資料", "商品資料庫": "本行卡片權益與費率",
                      "活動資料庫": "本行活動公告", "活動登錄系統": "您的活動登錄", "權益系統": "您的卡片權益", "回饋系統": "您的回饋紀錄",
-                     "點數系統": "您的點數", "知識庫": "本行公告與說明", "關聯圖": "本行卡片權益與費率", "匯率系統（模擬）": "匯率資訊", "水晶球（模擬）": "市場資訊"}
+                     "點數系統": "您的點數", "知識庫": "本行公告與說明", "關聯圖": "本行卡片權益與費率", "匯率系統（模擬）": "匯率資訊", "水晶球（模擬）": "市場資訊", "提醒設定": "您的提醒設定"}
 
 
 def shown_sources(cfg, channel, raw):
@@ -428,6 +428,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 U["kinds"].append("意圖")
         carried = "沿用上一句的問題：" + "、".join(gl[i]["name"] for i in last_int if i in gl)
     ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
+    ctx.store = store
     span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"], carried=carried, fixed=len(fixed))
     trace["understand"] = {"hits": U["hits"], "amount": U["amount"], "travel_date": ctx.travel_date, "carried": carried, "asked_as": q_text if carried or fixed else "",
                            "fixed": [{"said": a, "as": b} for a, b in fixed]}
@@ -865,6 +866,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     card_acts = [a for a in actions if (cat.get(a) or {}).get("tool") in ("freeze_card", "unfreeze_card")]
     if ctx.action_card and card_acts:
         reply["action_card"] = ctx.action_card  # 代辦時照這張卡辦（確認文字與執行都讀這裡，不再自己猜）
+    if ctx.action_topic and any((cat.get(a) or {}).get("tool") in ("mute_nudges", "unmute_nudges") for a in actions):
+        reply["action_topic"] = ctx.action_topic  # 停掉／恢復哪幾類提醒：確認文字與執行都照這裡
     if yes and typed_consent:
         reply["open_act"] = yes["action"]  # 畫面直接打開確認卡（客戶仍要按「同意」）
     if skills_run:

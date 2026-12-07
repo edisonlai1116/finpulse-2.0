@@ -44,7 +44,11 @@ SETTINGS = [
     # PoC 驗收門檻（示意值，請依 PoC 計畫調整）：成效報告用它判定達標與否
     # 對外 API 的按鈕種類（action_items）：handoff＝轉真人；links＝導到 App 既有功能頁的代號（App 端對應；空的由 App 依按鈕 id 對應）
     {"id": "actions", "handoff": ["轉接專員", "轉接客服"], "links": {"前往掛失": "card.lost", "查看活動入口": "campaign.register", "看兌換商品": "points.redeem", "前往投資理財": "wealth.home"},
-     "items": {"幫我改成電子帳單": {"tool": "set_ebill", "confirm": "要幫您把{card}的帳單改成電子帳單嗎？改了之後不再寄紙本帳單，每期帳單會寄到您的 Email 與 App。",
+     "items": {"不要再提醒這類事": {"tool": "mute_nudges", "confirm": "之後不再用推播主動提醒您「{topic}」這類事嗎？每期帳單、交易與安全相關的通知照常寄送，不受影響。",
+                                  "done": "好了，之後不會再主動提醒您「{topic}」這類事。", "undo": "想恢復時跟我說「恢復提醒」。"},
+               "恢復這類提醒": {"tool": "unmute_nudges", "confirm": "要恢復「{topic}」這類主動提醒嗎？恢復後有符合的事會再用推播提醒您。",
+                                "done": "好了，「{topic}」這類提醒已經恢復。", "undo": "之後不想收到，跟我說「不要再提醒這類事」。"},
+               "幫我改成電子帳單": {"tool": "set_ebill", "confirm": "要幫您把{card}的帳單改成電子帳單嗎？改了之後不再寄紙本帳單，每期帳單會寄到您的 Email 與 App。",
                                                      "done": "好了，{card}的帳單已經改成電子帳單，下一期開始生效。", "undo": "之後想改回紙本，可以在 App「帳單設定」隨時調整。"},
                                 "先暫停這張卡": {"tool": "freeze_card", "confirm": "要幫您先暫停{card}的交易嗎？暫停後這張卡刷不過（含網路與感應支付），已設定的自動扣款也可能扣不到；已經發生的交易不受影響，有疑問的交易仍由專員協助處理。之後確認沒問題，可以再恢復。",
                                              "done": "已暫停{card}的交易，現在這張卡刷不過了。接著請按「轉接專員」，由專員協助處理有疑問的交易或掛失補發。", "undo": "要恢復時跟我說「恢復這張卡」，或請專員協助。"},
@@ -57,7 +61,7 @@ SETTINGS = [
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
     # 個資保存期限（fp/retention.py）：對話內容到期先去識別化、統計列再過更久才刪；天數是示意值，正式上線前由法遵核定。改這份屬高風險（縮短＝提早刪資料，不可復原）
     {"id": "retention", "name": "資料保存期限", "enabled": True, "run_hour": 3,
-     "days": {"conv_content": 180, "conv_row": 1825, "sessions": 1, "events": 365, "nudges": 365, "gaps": 180, "ab": 365, "funnel": 365, "consents": 1825, "consent_asks": 7},
+     "days": {"conv_content": 180, "conv_row": 1825, "sessions": 1, "events": 365, "nudges": 365, "gaps": 180, "ab": 365, "funnel": 365, "prefs": 1825, "consents": 1825, "consent_asks": 7},
      "note": "天數為示意值，正式上線前由法遵依行內個資保存規範核定"},
     # 保全名單（legal hold）：訴訟、爭議、主管機關調閱中的客戶，保存期限到了也不動；各環境自己的（不跟著環境搬遷）
     {"id": "legal_hold", "name": "保全名單", "customers": [], "note": ""},
@@ -106,13 +110,13 @@ CHANNELS = [
 
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"
 
-BANK_TOOLS = ["set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
+BANK_TOOLS = ["nudge_settings", "mute_nudges", "unmute_nudges", "set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
               "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge", "apply_info", "fx_fee_info"]
 
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["complaint", "invest_redirect", "overseas", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "kb"],
+     "skills": ["complaint", "invest_redirect", "overseas", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "nudge_pref", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -283,6 +287,20 @@ SKILLS = [
          {"when": "(" + CARD_DECLINED + " or '為什麼' in x.text) and not " + CARD_CHARGED + " and not c.show_frozen > 0", "action": "轉接客服", "text": "如果卡片正常、額度也夠還是刷不過，可能和特店或網路交易驗證有關，請撥信用卡 24 小時客服專線 02-2528-7776，或按「轉接客服」由專員確認。"}]},
     # 官網〈繳款/費/稅服務〉（knowledge/制度/繳款／費／稅服務.md，2026-11-29 查核）：餘額不足先扣全部餘額、次一營業日扣第二次；
     # 扣不到不再補扣、要自行繳款；連續三期失敗暫停自動轉帳約定，恢復洽 (02)2528-7776；超商每期一次、上限 2 萬；入帳約一至二個營業日
+    {"id": "nudge_pref", "name": "提醒設定（不要再提醒這類事）", "risk": "低", "no_reco": True, "order": 2, "triggers": ["NUDGE_OFF"], "exclusive": True, "no_kb": True,
+     "examples": ["不要再提醒這類事", "恢復提醒"], "rule": "客戶說不要再提醒：停掉他說的那一類（沒說就是最近收到的那則的類別；都沒有就問哪一類），按同意後跨對話記住、治理檢查會擋下這類提醒；說恢復就恢復。安全相關通知不受影響",
+     "action_note": "停掉或恢復某類主動提醒（客戶按同意後才記）",
+     "steps": [{"tool": "nudge_settings", "as": "ns"}],
+     "reply": [
+         {"when": "ns.need_ask and not ns.restore", "text": "想停掉哪一類提醒呢？目前會主動提醒的有：{ns.all_names}。可以直接說「不要再提醒繳款」「不要再提醒活動」，或「全部都不要提醒」。"},
+         {"when": "ns.need_ask and ns.restore", "text": "目前沒有停掉任何主動提醒，符合的事都會照常提醒您。"},
+         {"when": "ns.done_already and not ns.restore", "text": "您之前已經說過不要再提醒「{ns.already}」這類事，目前不會再用推播提醒您這類事。"},
+         {"when": "ns.done_already and ns.restore", "text": "「{ns.req}」這類提醒目前沒有停掉，會照常提醒您。"},
+         {"when": "ns.todo and not ns.restore", "action": "不要再提醒這類事",
+          "text": "{'剛才那則是「' + ns.last_event + '」的提醒。' if ns.from_last else ''}要停掉「{ns.names}」這類主動提醒嗎？按下方按鈕確認後，之後就不會再用推播提醒您這類事，換手機或下次再來也記得。"},
+         {"when": "ns.todo and ns.restore", "action": "恢復這類提醒", "text": "要恢復「{ns.names}」這類主動提醒嗎？按下方按鈕確認後就會恢復。"},
+         {"when": "ns.todo and not ns.restore", "kind": "note", "text": "每期帳單、交易與安全相關的通知照常寄送，不受影響；之後想恢復，跟我說「恢復提醒」。"},
+         {"when": "ns.has_muted and not ns.todo and not ns.done_already", "kind": "note", "text": "目前停掉的提醒：{ns.muted}。"}]},
     {"id": "autopay_fail", "name": "卡費扣款失敗", "risk": "中", "no_reco": True, "order": 3, "triggers": ["AUTOPAY_FAIL"], "suppress": ["bill", "pay_help"], "unless_words": NOT_CARD_BILL,
      "examples": ["卡費扣款失敗怎麼辦？"], "rule": "照官網說明自動扣繳失敗會怎樣（次一營業日扣第二次、之後不再補扣、連續三期失敗暫停約定）；講本期應繳、最低應繳、截止日與已入帳；給其他繳款方式。不承諾不收利息或違約金",
      "action_note": "說明＋導向繳款",
@@ -505,6 +523,9 @@ TOOLS = [
     {"id": "compare_domestic", "title": "比較國內通路回饋", "source": "商品資料庫", "kind": "計算", "permission": "唯讀"},
     {"id": "installment_quote", "title": "分期試算", "source": "帳務 T24＋商品資料庫", "kind": "計算", "permission": "唯讀"},
     {"id": "fee_status", "title": "查年費進度", "source": "商品資料庫＋帳務 T24", "kind": "查詢", "permission": "唯讀"},
+    {"id": "nudge_settings", "title": "查提醒設定", "source": "提醒設定", "kind": "查詢", "permission": "唯讀"},
+    {"id": "mute_nudges", "title": "停掉某類主動提醒（客戶說不要再提醒）", "source": "提醒設定", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 1},
+    {"id": "unmute_nudges", "title": "恢復某類主動提醒", "source": "提醒設定", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 1},
     {"id": "set_ebill", "title": "改為電子帳單（代客戶辦理）", "source": "帳務系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 2},
     {"id": "card_status", "title": "查卡片狀態", "source": "發卡系統", "kind": "查詢", "permission": "唯讀"},
     {"id": "freeze_card", "title": "暫停卡片交易（代客戶辦理）", "source": "發卡系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 3},
@@ -549,6 +570,10 @@ GLOSSARY = [
                                         "卡片狀態", "卡的狀態", "被停用", "被停卡", "被停掉", "停用了嗎", "停卡了嗎", "停掉了嗎", "被鎖了嗎", "被鎖住了嗎", "被凍結了嗎", "被凍結了", "是不是被凍結", "是不是被停", "是不是被鎖",
                                         "不能用了", "不能刷了", "不能刷", "突然不能", "刷卡沒成功", "沒刷成功", "交易失敗", "交易沒成功", "刷不過", "刷卡被拒", "被拒刷", "刷卡失敗", "刷不了", "卡還能用嗎", "卡能不能用", "卡還可以用嗎", "卡被鎖", "一直刷失敗", "刷卡一直失敗"], "發卡系統.卡片狀態／帳務 T24.可用額度"),
     _g("AUTOPAY_FAIL", "卡費扣款失敗", "意圖", ["扣款失敗", "扣繳失敗", "扣款沒成功", "扣款不成功", "沒扣成功", "扣不到", "沒扣到款", "扣款餘額不足", "帳戶餘額不足", "餘額不夠扣", "自動扣繳沒扣", "沒有扣到卡費", "卡費沒扣到", "卡費沒有扣"], "帳務 T24.本期應繳＋自動扣繳狀態"),
+    _g("NUDGE_OFF", "提醒設定", "意圖", ["不要再提醒", "別再提醒", "不用再提醒", "不要提醒", "別提醒", "不需要提醒", "不想被提醒", "不要一直提醒", "一直提醒",
+                                      "不要再通知", "別再通知", "不要通知我", "不想收到通知", "不要再推播", "不要推播", "別再推播", "一直推播", "停止推播", "關掉推播", "關閉推播", "取消推播", "不想收到推播",
+                                      "關掉提醒", "關閉提醒", "取消提醒", "停止提醒", "不想收到提醒", "不要再傳", "恢復提醒", "恢復推播", "恢復通知", "打開提醒", "開啟提醒", "打開推播", "開啟推播",
+                                      "重新提醒", "繼續提醒", "提醒設定", "推播設定", "通知設定", "通知可以關", "推播可以關", "提醒可以關", "通知關掉", "推播關掉", "提醒關掉", "關掉通知", "關閉通知", "取消通知"], "主動提醒偏好（客戶說過不要再提醒哪類事，跨對話記住）"),
     _g("MY_CARDS", "持卡查詢", "意圖", ["幾張卡", "哪幾張卡", "有哪些卡", "我的卡有哪些", "我有什麼卡", "持有哪些卡", "持有什麼卡", "名下的卡", "名下有幾張"], "發卡系統.客戶持卡"),
     _g("INSTALL", "帳單分期", "意圖", ["分期", "分 6 期", "分6期"], "帳務 T24.本期應繳＋商品資料庫.分期費率"),
     _g("FEE", "年費", "意圖", ["年費"], "商品資料庫.年費＋帳務.減免進度"),
@@ -1086,6 +1111,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r126", "customer": "C001", "turns": ["Netflix 扣款失敗"], "expect_not": ["本期應繳"], "source": "商家扣款失敗不是卡費扣款失敗"},
     {"id": "r127", "customer": "C001", "turns": ["刷卡沒成功但是有扣款"], "expect_skills": ["card_status"], "expect_contains": ["爭議款調查"], "source": "刷卡沒成功卻有扣款"},
     {"id": "r128", "customer": "C001", "turns": ["我的卡是不是被凍結了"], "expect_skills": ["card_status"], "expect_contains": ["正常"], "expect_not": ["哪一張"], "source": "問是不是被凍結是問狀態"},
+    {"id": "r129", "customer": "C002", "turns": ["可以不要再推播活動嗎"], "expect_skills": ["nudge_pref"], "expect_contains": ["活動與加碼", "按下方按鈕確認"], "expect_not": ["暫停", "登錄"], "source": "客戶說不要再提醒某一類：先確認、按同意才記（ROADMAP 00-0 主動提醒）"},
+    {"id": "r130", "customer": "C001", "turns": ["不要再提醒繳款"], "expect_skills": ["nudge_pref"], "expect_contains": ["帳單與繳款"], "expect_not": ["應繳", "暫停"], "source": "「不要再提醒繳款」是提醒設定，不是查帳單"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
     {"id": "r04", "customer": "C001", "turns": ["蝦皮買東西刷哪張"], "expect_skills": ["domestic"], "expect_contains": ["網購", "DAWHO 卡"], "expect_not": ["海外", "東京"], "source": "國內網購不是海外消費"},

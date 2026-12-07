@@ -34,6 +34,7 @@ TABLES = [
     ("kb_gaps", "1=1"),
     ("unmatched", "1=1"),
     ("consents", "1=1"),
+    ("cust_prefs", "1=1"),
     ("reco_funnel", "simulated=0"),
     ("evalruns", "id IN (SELECT id FROM evalruns ORDER BY id DESC LIMIT 20)"),
 ]

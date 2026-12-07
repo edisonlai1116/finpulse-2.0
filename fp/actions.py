@@ -34,6 +34,23 @@ def catalog(cfg):
 
 
 CARD_TOOLS = ("freeze_card", "unfreeze_card")  # 對象是單一張卡（最近一筆交易的卡），不是帳單
+NUDGE_TOOLS = ("mute_nudges", "unmute_nudges")  # 對象是幾類主動提醒（提出這個動作的那則回覆記下的 action_topic）；寫平台自己的偏好表，不是行內系統
+
+
+def _topics(store, conv_id):
+    """停掉／恢復哪幾類提醒：照提出這個動作的那則回覆記下的類別（排序好的代號清單）。"""
+    from . import proactive
+    row = store.q("SELECT reply FROM conversations WHERE id=?", (conv_id,)) if conv_id not in (None, "") else []
+    try:
+        raw = json.loads(row[0]["reply"] or "{}").get("action_topic") if row else ""
+    except ValueError:
+        raw = ""
+    return sorted(t for t in str(raw or "").split(",") if t in proactive.TOPICS)
+
+
+def _topic_names(topics):
+    from . import proactive
+    return "、".join(proactive.TOPICS[t][0] for t in topics) or "這類提醒"
 
 
 _LOCAL = threading.local()
@@ -96,11 +113,13 @@ def _age_s(at):
         return 1e9
 
 
-def preview(cfg, cid, name, card=None):
+def preview(cfg, cid, name, card=None, topics=None):
     """顯示給客戶確認的文字（還沒執行）。"""
     a = catalog(cfg).get(name)
     if not a:
         raise ActionError(f"沒有這個動作：{name}")
+    if a.get("tool") in NUDGE_TOOLS:
+        return {"action": name, "confirm": a["confirm"].replace("{topic}", _topic_names(topics or [])), "undo": a.get("undo", "")}
     card = _card(cfg, cid, a.get("tool"), card)
     return {"action": name, "confirm": a["confirm"].replace("{card}", card), "undo": a.get("undo", "")}
 
@@ -113,7 +132,10 @@ def ask(store, cfg, user, cid, name, channel="cust", conv_id=None):
         conv_id = int(conv_id)
     except (TypeError, ValueError):
         raise ActionError("要從對話裡的按鈕發起，才能代為辦理")
-    shown = preview(cfg, cid, name, _target(store, cfg, cid, conv_id) if (catalog(cfg).get(name) or {}).get("tool") in CARD_TOOLS else None)
+    tool_ = (catalog(cfg).get(name) or {}).get("tool")
+    if tool_ in NUDGE_TOOLS and not _topics(store, conv_id):
+        raise ActionError("不確定要設定哪一類提醒，請再跟我說一次是哪一類")
+    shown = preview(cfg, cid, name, _target(store, cfg, cid, conv_id) if tool_ in CARD_TOOLS else None, _topics(store, conv_id) if tool_ in NUDGE_TOOLS else None)
     row = store.q("SELECT customer_id, channel, reply, at FROM conversations WHERE id=?", (conv_id,))
     if not row or row[0]["customer_id"] != cid or row[0]["channel"] != channel:
         raise ActionError("這段對話不是這位客戶的，不能代為辦理")
@@ -136,7 +158,9 @@ def ask(store, cfg, user, cid, name, channel="cust", conv_id=None):
 
 
 def _targets(store, cfg, cid, conv_id, tool):
-    """這次實際會動到哪幾張卡（排序好的代號清單）；不是卡片類動作回 None。"""
+    """這次實際會動到哪幾張卡（排序好的代號清單）或哪幾類提醒；都不是回 None。"""
+    if tool in NUDGE_TOOLS:
+        return _topics(store, conv_id)
     if tool not in CARD_TOOLS:
         return None
     card = _target(store, cfg, cid, conv_id)
@@ -238,6 +262,8 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
     a, asked, tgt, lv, amr, agents, c = _authorize(store, cfg, user, cid, name, channel, conv_id, token, step_up)
     asked["verified"] = (stepup.LEVELS[lv]["name"] + "（" + "、".join(amr) + "）") if lv else ("行員依作業程序核對客戶身分" if a.get("verify") else "")
     asked["targets"] = tgt
+    if a["tool"] in NUDGE_TOOLS:  # 主動提醒偏好是平台自己的設定（不是行內系統）：照確認時定好的類別記下
+        return _perform_pref(store, cfg, user, cid, name, channel, a, asked, agents, tgt or [])
     bank = _bank(cfg)
     if bank.remote:  # 設了 FP_CORE_URL：照介面規格呼叫行內系統辦理，狀態以行內系統為準
         return _perform_remote(store, cfg, user, cid, name, channel, a, asked, agents, bank)
@@ -280,6 +306,23 @@ def perform(store, cfg, user, cid, name, channel="cust", conv_id=None, token=Non
                 f"客戶當下同意（{channel}，對話 #{asked['conv_id']}）；顯示確認 {asked['at']}、按同意 {now()}；確認文字：{asked['shown']}"
                 + (f"；交易驗證：{asked['verified']}" if asked["verified"] else "") + "；結果：完成")
     return {"done": done, "undo": a.get("undo", ""), "agent": agents[0]["name"], "changed": {k: after[k] for k in after if before.get(k) != after.get(k)}}
+
+
+def _perform_pref(store, cfg, user, cid, name, channel, a, asked, agents, topics):
+    """客戶說不要再提醒（或恢復）：記進 cust_prefs（跨對話記住），之後主動提醒的治理檢查會擋下這幾類。同意與稽核和其他代辦一樣留。"""
+    from . import proactive
+    if not topics:
+        raise ActionError("不確定要設定哪一類提醒，請再跟我說一次是哪一類")
+    if not _consume(store, asked["id"]):
+        store.audit(user, "代辦同意驗證失敗", f"{cid}：{name}", "已經用過（同時送出）")
+        raise ActionError(BAD)
+    on = a["tool"] == "mute_nudges"
+    proactive.set_mute(store, cid, topics, on, via={"cust": "客戶在 App 說", "staff": "行員代為設定"}.get(channel, channel), conv_id=asked["conv_id"])
+    names = _topic_names(topics)
+    store.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (now(), cid, name, a["tool"], asked["shown"], channel, asked["conv_id"], user.get("id", ""), "完成", asked["at"], asked["id"], ""))
+    store.audit(user, "代客戶辦理", f"{cid}：{name}", f"客戶當下同意（{channel}，對話 #{asked['conv_id']}）；確認文字：{asked['shown']}；類別：{names}；結果：完成")
+    return {"done": a["done"].replace("{topic}", names), "undo": a.get("undo", ""), "agent": agents[0]["name"], "changed": {"nudge_off" if on else "nudge_on": topics}}
 
 
 def _perform_remote(store, cfg, user, cid, name, channel, a, asked, agents, bank):

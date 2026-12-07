@@ -24,6 +24,56 @@ EVENTS = {  # 事件種類：代號 → 白話名稱（模擬事件按鈕與規�
     "due_soon": "繳款截止前 3 天",
 }
 DUE_DAYS = 3  # 「繳款截止前 3 天」：正式環境由帳務批次在截止日前 3 天送事件
+# 客戶可以說「不要再提醒這類事」的類別（跨對話記住，cust_prefs 表）。疑似異常交易等安全事項不在這裡：本來就不由主動提醒推送，也不能被關掉
+TOPICS = {
+    "campaign": ("活動與加碼", ("travel_booking", "campaign_ending")),
+    "bill": ("帳單與繳款", ("bill_issued", "due_soon")),
+    "limit": ("額度", ("limit_high",)),
+    "points": ("點數", ("points_expiring",)),
+    "benefit": ("權益", ("benefit_unused",)),
+}
+TOPIC_WORDS = {  # 客戶怎麼說這一類（「不要再提醒繳款」）
+    "campaign": ("活動", "加碼", "優惠", "任務", "登錄", "機票"),
+    "bill": ("繳款", "繳費", "卡費", "帳單", "截止", "扣繳", "分期"),
+    "limit": ("額度",),
+    "points": ("點數", "紅利"),
+    "benefit": ("權益", "貴賓室"),
+}
+ALL_WORDS = ("全部", "所有", "任何", "都不要", "通通", "一律", "什麼都")
+PREF_KEY = "mute:"  # cust_prefs.key：mute:bill＝客戶說過不要再提醒帳單與繳款
+
+
+def topic_of(event_type):
+    return next((k for k, (_, evs) in TOPICS.items() if event_type in evs), "")
+
+
+def muted(store, cid):
+    """這位客戶目前說過不要再提醒的類別：{topic: {name, at, via}}。"""
+    out = {}
+    for r in store.q("SELECT key, value, at, via FROM cust_prefs WHERE customer_id=? AND key LIKE 'mute:%'", (cid,)):
+        t = r["key"][len(PREF_KEY):]
+        if r["value"] == "1" and t in TOPICS:
+            out[t] = {"name": TOPICS[t][0], "at": r["at"], "via": r["via"]}
+    return out
+
+
+def set_mute(store, cid, topics, on, via="", conv_id=None):
+    """記下（on=True）或取消（on=False）客戶的「不要再提醒」；同一類只留最新一筆（改回來時留著時間，看得到客戶什麼時候恢復）。"""
+    for t in topics:
+        if t not in TOPICS:
+            continue
+        store.x("INSERT OR REPLACE INTO cust_prefs(customer_id, key, value, at, via, conv_id) VALUES(?,?,?,?,?,?)",
+                (cid, PREF_KEY + t, "1" if on else "0", now(), via, conv_id))
+    return muted(store, cid)
+
+
+def mute_summary(store):
+    """「推薦與文案 → 主動提醒」：各類別有多少位客戶說過不要再提醒（PM 看得到哪一類最惹人煩）。"""
+    rows = store.q("SELECT key, COUNT(*) n FROM cust_prefs WHERE key LIKE 'mute:%' AND value='1' GROUP BY key")
+    by = {r["key"][len(PREF_KEY):]: r["n"] for r in rows}
+    return [{"topic": k, "name": v[0], "n": by.get(k, 0)} for k, v in TOPICS.items()]
+
+
 DEFAULTS = {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7}
 
 
@@ -101,6 +151,7 @@ def fire(store, cfg, cid, event, simulated=True):
     week_ago = (datetime.datetime.strptime(now_s, "%Y-%m-%d %H:%M:%S") - datetime.timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
     rules = sorted((r for r in cfg.get("nudges", {}).values() if r.get("event") == event["type"]), key=lambda r: -r.get("priority", 0))
     out, sent_one = [], False
+    mutes = muted(store, cid)
     for r in rules:
         env = {"e": event, "f": f, "p": cfg["settings"]["business"]["params"]}
         checks = []
@@ -121,8 +172,11 @@ def fire(store, cfg, cid, event, simulated=True):
         hour = int(event.get("hour", 10))
         quiet = hour >= st["quiet_start"] or hour < st["quiet_end"]
         dedupe_since = (datetime.datetime.strptime(now_s, "%Y-%m-%d %H:%M:%S") - datetime.timedelta(days=st["dedupe_days"])).strftime("%Y-%m-%d %H:%M:%S")
+        topic = topic_of(event["type"])
+        off = mutes.get(topic)
         checks = [
             ("風險等級", r.get("risk") != "高", "高風險事項不由主動提醒處理，交給專責單位與真人"),
+            ("客戶說過不要", not off, f"客戶 {off['at'][5:10].replace('-', '/')} 說過不要再提醒「{off['name']}」這類事" if off else ""),
             ("行銷同意", f["consent"] or r.get("service_only"), "客戶未同意接收行銷訊息"),
             ("夜間不推", not quiet, f"{st['quiet_start']}:00–{st['quiet_end']}:00 不推播"),
             ("同一件事不重複", _sent(store, cid, dedupe_since, _same(cfg, r)) == 0, f"{st['dedupe_days']} 天內已提醒過同一件事"),
@@ -186,4 +240,4 @@ def stats(store, cfg, limit=30):
         r["rule"] = names.get(r["rule_id"], r["rule_id"])
     sent = by.get("已送出", 0) + by.get("已點開", 0)
     return {"sent": sent, "opened": by.get("已點開", 0), "blocked": by.get("被擋下", 0), "open_rate": round(by.get("已點開", 0) / sent * 100, 1) if sent else 0,
-            "by_rule": list(per.values()), "recent": recent, "settings": settings(cfg), "events": EVENTS}
+            "by_rule": list(per.values()), "recent": recent, "settings": settings(cfg), "events": EVENTS, "muted": mute_summary(store)}

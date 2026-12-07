@@ -515,7 +515,7 @@ async function listen() {
 async function loadFront() {
   if (!chanOk(S.chan)) { S.chan = 'cust'; S.sid = null; S.msgs = []; }  // 通路由身分決定（試用同仁只有客戶 App）
   if (frontOnly() && !S.boot.customers.some(k => k.id === S.cust)) S.cust = (S.boot.customers[0] || {}).id || S.cust;
-  [S.home, S.prof, S.inbox] = await Promise.all([api('GET', `/api/home?customer=${S.cust}&channel=${S.chan}`), api('GET', '/api/customer/' + S.cust), api('GET', '/api/nudges?customer=' + S.cust).then(r => r.items).catch(() => [])]);
+  [S.home, S.prof, S.inbox] = await Promise.all([api('GET', `/api/home?customer=${S.cust}&channel=${S.chan}`), api('GET', '/api/customer/' + S.cust), api('GET', '/api/nudges?customer=' + S.cust).then(r => { S.nmute = r.muted || []; return r.items; }).catch(() => [])]);
 }
 async function send(t) {
   t = (t || $('q').value).trim();
@@ -625,6 +625,7 @@ function renderFront() {
       ${p.limited ? '<div class="r"><label>說明</label><span class="mut sm">試用帳號只看得到輪廓摘要（資產、額度、交易不顯示）</span></div>' : `<div class="r"><label>往來</label><span>${p.profile.years} 年${p.profile.salary ? '・薪轉' : ''}${p.profile.fx_account ? '・外幣帳戶' : ''}${p.profile.rm ? '・理專 ' + esc(p.profile.rm) : ''}</span></div>`}
       <div class="r"><label>偏好</label><span>${p.profile.interests.join('、')}｜語氣${esc(p.profile.tone)}</span></div>
       <div class="r"><label>行銷同意</label><span>${p.profile.consent ? '<span class="tag ok">已同意</span>' : '<span class="tag bad">未同意</span>'}</span></div>
+      ${(p.nudge_off || []).length ? `<div class="r"><label>不要提醒</label><span>${p.nudge_off.map(x => `<span class="tag">${esc(x.name)}</span>`).join(' ')}<div class="mut sm">客戶說過不要再主動提醒這幾類（${esc(p.nudge_off[0].at.slice(5, 10).replace('-', '/'))}・${esc(p.nudge_off[0].via || '')}），系統會擋下</div></span></div>` : ''}
       ${frontOnly() ? '' : `<button class="b l" data-fp="${ONK}" data-onclick="A.open('c360')">到後台看客戶 360 ›</button>`}
     </div>
     ${demoMode() && !frontOnly() && !staff && S.boot.customers.some(k => k.id === S.cust) ? `<div class="card pf evsim"><div class="h2">模擬事件<small>客戶還沒開口，App 會不會先提醒？</small></div>
@@ -1243,7 +1244,12 @@ const DEMOS = [
       return {btn: '點開提醒', fn: async () => { const n = (S.inbox || []).find(x => x.status === '已送出'); if (n) await A.nudgeOpen(n.id); await wait(1500);
         const last = [...S.msgs].reverse().find(m => m.a); if (last && last.a.reply.actions.includes('幫我改成電子帳單')) { await A.actAsk(last.a.conv_id, '幫我改成電子帳單');
           const txt = last.a.reply.blocks.map(b => b.text).join(' '), miss = [...new Set((txt.match(/[✗×]\s*[^✗×✓　；;。\n]+/g) || []).map(x => x.replace(/^[✗×]\s*/, '').trim()))];
-          say(`任務還差 ${miss.length} 項（${miss.join('、')}）。其中電子帳單 App 可以代辦，但要林先生按「同意，幫我辦」才執行，同意內容與時間留紀錄${miss.length > 1 ? '；其他項目要本人到網銀或 App 設定' : ''}。後台在「推薦與文案 → 主動提醒」。`); } }}; }},
+          say(`任務還差 ${miss.length} 項（${miss.join('、')}）。其中電子帳單 App 可以代辦，但要林先生按「同意，幫我辦」才執行，同意內容與時間留紀錄${miss.length > 1 ? '；其他項目要本人到網銀或 App 設定' : ''}。後台在「推薦與文案 → 主動提醒」。`); }
+        return {say: '接著看客戶不想再收到這類提醒時怎麼辦。', btn: '客戶說不要再提醒', fn: async () => { say('林先生：「活動的提醒有點多。」他直接在對話裡說「不要再提醒這類事」'); await askQ('不要再提醒這類事', 1200);
+          const l = [...S.msgs].reverse().find(m => m.a); if (!l || !l.a.reply.actions.includes('不要再提醒這類事')) throw new Error('沒有出現停掉提醒的按鈕');
+          await A.actAsk(l.a.conv_id, '不要再提醒這類事'); await wait(1400); say('確認畫面寫清楚停掉哪一類、哪些通知不受影響；林先生按「同意」才記下（同意內容與時間留紀錄）'); await A.actDo(S.msgs.length - 1, true); await wait(1400);
+          say('事件：活動快結束、林先生還沒完成任務 → 這次被「客戶說過不要」擋下'); await A.nudgeSim('campaign_ending'); await wait(1500);
+          return {say: '「不要再提醒」是跨對話記住的：換手機、下次再來都算數，治理檢查擋下這一類，其他類照常。行員助理的客戶輪廓看得到「不要提醒：活動與加碼」；林先生說「恢復提醒」就恢復。後台「推薦與文案 → 主動提醒」看得到每一類有多少客戶說不要。'}; }}; }}; }},
   {t: '新文案先給 10% 客戶試用，看數字再全面上線', d: '陳專員把「帳單分期試算」的推薦文案改成生活化說法，先給 10% 的客戶 → 黃經理核准 → 模擬 5,000 位客戶來訪，比較新舊兩版 → 全面上線。', done: '全面上線後，所有客戶都看到新版；原本的文案留在版本紀錄，可以復原。出問題時按「改回原版」立即生效；新版讓服務明顯變差時，系統也會自動改回。',
     run: async () => { const show = async () => { S.tab.reco = 'g'; await toPage('reco', 'u_pm'); };
       const NEW = [{'簡潔': '這期帳單 {bill}，想讓每月負擔輕一點，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。', '親切': '{name}，這期帳單 {bill}，想讓每個月輕鬆一點的話，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。'},
@@ -1995,7 +2001,8 @@ const P = {
         cols: [['優先', r => `<b>${esc(r.priority)}</b>`], ['規則', r => `<b>${esc(r.name)}</b><div class="mut sm">${esc(r.desc || '')}</div>`], ['事件', r => `<span class="tag">${esc(st.events[r.event] || r.event)}</span>`], ['風險', r => riskTag(r.risk)], ['類型', r => r.service_only ? '<span class="tag b">服務通知</span>' : '<span class="tag g">行銷</span>'], ['成效', r => { const x = st.by_rule.find(y => y.id === r.id); return x ? `<span class="sm">送出 ${x['已送出'] + x['已點開']}・點開 ${x['已點開']}${x['被擋下'] ? '・擋下 ' + x['被擋下'] : ''}</span>` : '<span class="mut sm">還沒觸發</span>'; }], ['狀態', r => stTag(r.status)]],
         blank: {name: '', event: 'travel_booking', status: '草稿', risk: '低', priority: 50, desc: '', when: '', copy: {'簡潔': '', '親切': ''}, ask: '', cta: ''},
         top: () => `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${st.sent}</b><span>已送出</span></div><div class="card kpi"><b>${st.opened}</b><span>客戶點開</span><i>點開率 ${st.open_rate}%</i></div><div class="card kpi"><b>${st.blocked}</b><span>被治理擋下</span></div>
-          <div class="card kpi"><b>${cfg.weekly_cap}</b><span>每人每週上限</span><i>${cfg.quiet_start}:00–${cfg.quiet_end}:00 不推・同一件事 ${cfg.dedupe_days} 天不重複</i></div></div>`,
+          <div class="card kpi"><b>${cfg.weekly_cap}</b><span>每人每週上限</span><i>${cfg.quiet_start}:00–${cfg.quiet_end}:00 不推・同一件事 ${cfg.dedupe_days} 天不重複</i></div></div>
+          <div class="card dt"><div class="h2">客戶說不要再提醒<small>跨對話記住；這幾類提醒會被治理檢查擋下</small></div><div class="kv2 sm">${st.muted.map(m => `<span>${esc(m.name)} <b>${m.n.toLocaleString()}</b> 人</span>`).join('　')}</div><div class="mut sm">客戶在 App 說「不要再提醒這類事」並按同意才記下；說「恢復提醒」就恢復。某一類人數變多，代表這類提醒太頻繁或說法讓人反感，可以調整條件或文案。</div></div>`,
         bottom: () => `<div class="card"><div class="dt"><div class="h2">最近的決定<small>送出或擋下，都看得到原因</small></div></div><table><tr><th>時間</th><th>客戶</th><th>事件</th><th>規則</th><th>結果</th><th>內容或原因</th></tr>${st.recent.map(r => `<tr><td class="mut sm">${r.at.slice(5, 16)}</td><td>${esc(r.customer_id)}</td><td>${esc(r.event.name || r.event.type)}</td><td class="sm">${esc(r.rule)}</td><td><span class="tag ${sTag[r.status] || ''}">${esc(r.status)}</span></td><td class="sm">${esc(r.status === '被擋下' ? r.reason : r.text)}</td></tr>`).join('') || '<tr><td colspan="6" class="mut">還沒有。到「對話體驗」左側的「模擬事件」試一次。</td></tr>'}</table></div>`});
       return page.replace('</div><div class="sp"></div>', '</div><div class="sp"></div>' + tabs);
     }
@@ -2559,7 +2566,8 @@ const A = {
   async nudgeReset() { await guard(async () => { const r = await api('POST', '/api/nudge-reset', {customer: S.cust}); S.simRes = null; toast(`✓ 已清除 ${r.cleared} 則示範提醒紀錄`); await loadFront(); renderFront(); }); },
   async nudgeOpen(id) { await guard(async () => { const n = (S.inbox || []).find(x => x.id === id), r = await api('POST', `/api/nudges/${id}/open`, {customer: S.cust});
     S.pushHidden = 0; $('drawer').classList.remove('on'); S.msgs.push({n: n || r.nudge}); S.nudgeCtx = id; await loadFront(); renderFront(); await send(r.nudge.ask); }); },
-  nudgeList() { const items = S.inbox || []; drawer(closeBtn('通知') + (items.map(n => `<div class="card dt nl${n.status === '已送出' ? ' un' : ''}"><div class="kv2 sm"><b class="navy">${esc(n.event.name || '')}</b><span class="mut">${n.at.slice(5, 16)}</span>${n.status === '已點開' ? '<span class="tag">已讀</span>' : '<span class="tag ok">新</span>'}</div><p>${esc(n.text)}</p><button class="b s" data-fp="${ONK}" data-onclick="A.nudgeOpen(${n.id})">${esc(n.cta || '看看怎麼辦')}</button></div>`).join('') || '<div class="mut">目前沒有通知。</div>')); },
+  nudgeList() { const items = S.inbox || []; drawer(closeBtn('通知') + (items.map(n => `<div class="card dt nl${n.status === '已送出' ? ' un' : ''}"><div class="kv2 sm"><b class="navy">${esc(n.event.name || '')}</b><span class="mut">${n.at.slice(5, 16)}</span>${n.status === '已點開' ? '<span class="tag">已讀</span>' : '<span class="tag ok">新</span>'}</div><p>${esc(n.text)}</p><button class="b s" data-fp="${ONK}" data-onclick="A.nudgeOpen(${n.id})">${esc(n.cta || '看看怎麼辦')}</button></div>`).join('') || '<div class="mut">目前沒有通知。</div>')
+    + `<div class="card dt"><div class="h2">提醒設定<small>跨對話記住</small></div>${(S.nmute || []).length ? `<p class="sm">您說過不要再提醒：${S.nmute.map(x => `<span class="tag">${esc(x.name)}</span>`).join(' ')}</p><p class="mut sm">想恢復時在對話裡說「恢復提醒」。</p>` : '<p class="mut sm">不想收到某一類提醒，在對話裡說「不要再提醒這類事」就好。帳單、交易與安全相關的通知不受影響。</p>'}</div>`); },
   kbNew(q) { S.tab.kbnew = q; delete S.tab.kbimport; S.sel.notes = '__new'; delete S.draft.notes; guard(renderBack); },
   kbImport(input) { const f = input.files[0]; if (!f) return; if (f.size > 3 * 1024 * 1024) return toast('檔案超過 3 MB，請拆成幾份再匯入', 'r');
     const rd = new FileReader(); rd.onload = () => guard(async () => { const b = new Uint8Array(rd.result); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));

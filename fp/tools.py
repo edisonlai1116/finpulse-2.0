@@ -4,6 +4,7 @@
 情境（Skill）只能組合這裡註冊、且在後台啟用並授權給該 Agent 的工具。
 呼叫一律經過 call()：檢查權限、執行、把資料存取寫進執行軌跡。
 """
+import json
 import re
 import time
 
@@ -79,6 +80,8 @@ class Ctx:
         self.skills = []
         self.fx_intent = False
         self.action_card = None  # 暫停／恢復卡片的對象（card_status 決定，代辦時照它辦）
+        self.action_topic = ""  # 停掉／恢復哪幾類主動提醒（nudge_settings 決定，代辦時照它辦）
+        self.store = None  # 平台自己的紀錄（主動提醒偏好）；只有 runtime 對話回合會帶，查行內資料一律走 bank
         self.degraded = []  # 這一回合有查不到、但改用不需要它的說法照常回答的系統（例如申辦時查不到持卡）：執行期記進軌跡
 
     def soft(self, system_default, fn, *a, **k):
@@ -840,6 +843,57 @@ def fx_quote(ctx):
         return {"code": code, "name": FX_NAMES.get(code, code), "rate": "依官網公告", "trend": "目前查不到這個幣別的牌告"}
     ctx.access("匯率系統（模擬）", f"{code} 牌告", f"{q['rate']}（{q['trend']}）")
     return dict(q, code=code, name=FX_NAMES.get(code, code))
+
+
+NUDGE_ON_WORDS = ("恢復", "重新", "打開", "開啟", "再開", "繼續提醒")  # 不放「要提醒」：「不要提醒」也含這兩個字
+
+
+@tool("nudge_settings")
+def nudge_settings(ctx):
+    """客戶的主動提醒偏好（跨對話記住）：要停掉或恢復哪一類。說了是哪一類就照說的；沒說就看最近 7 天收到的那則提醒是哪一類；
+    都沒有就請客戶說是哪一類，不猜。對象記在 ctx.action_topic，客戶按同意後照它辦（fp/actions.py）。"""
+    import datetime
+    from . import proactive
+    st = getattr(ctx, "store", None)
+    if st is None:  # 不在對話回合裡（例如對內標準介面）：不設定，請客戶到對話裡說
+        return {"restore": False, "todo": [], "names": "", "req": "", "need_ask": True, "from_last": False, "last_event": "", "done_already": False,
+                "already": "", "muted": "", "has_muted": False, "all_names": "、".join(v[0] for v in proactive.TOPICS.values())}
+    low = (ctx.text or "").lower()
+    restore = any(w in low for w in NUDGE_ON_WORDS)
+    named = [t for t, ws in proactive.TOPIC_WORDS.items() if any(w in low for w in ws)]
+    every = any(w in low for w in proactive.ALL_WORDS)
+    mutes = proactive.muted(st, ctx.cid)
+    last = None
+    if not named and not every and not restore:
+        since = (datetime.datetime.now() - datetime.timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+        rows = st.q("SELECT event, at FROM nudges_sent WHERE customer_id=? AND status IN ('已送出','已點開') AND at>=? ORDER BY id DESC LIMIT 1", (ctx.cid, since))
+        if rows:
+            try:
+                ev = json.loads(rows[0]["event"])
+            except ValueError:
+                ev = {}
+            t = proactive.topic_of(ev.get("type", ""))
+            if t:
+                last = {"topic": t, "event": ev.get("name", ""), "at": rows[0]["at"]}
+    if every:
+        topics = sorted(mutes) if restore else list(proactive.TOPICS)
+    elif named:
+        topics = named
+    elif restore:
+        topics = sorted(mutes)  # 「恢復提醒」沒說哪一類：停掉的全部恢復
+    elif last:
+        topics = [last["topic"]]
+    else:
+        topics = []
+    todo = [t for t in topics if (t in mutes) == restore]  # 要停的是還沒停的、要恢復的是停掉的
+    names = "、".join(proactive.TOPICS[t][0] for t in todo)
+    ctx.action_topic = ",".join(todo)
+    ctx.access("提醒設定", "客戶說過不要再提醒的類別", "、".join(v["name"] for v in mutes.values()) or "沒有")
+    return {"restore": restore, "todo": todo, "names": names, "need_ask": not topics, "from_last": bool(last) and not named and not every,
+            "last_event": (last or {}).get("event", ""), "done_already": bool(topics) and not todo,
+            "already": "、".join(proactive.TOPICS[t][0] for t in topics if t in mutes), "req": "、".join(proactive.TOPICS[t][0] for t in topics),
+            "muted": "、".join(v["name"] for v in mutes.values()), "has_muted": bool(mutes),
+            "all_names": "、".join(v[0] for v in proactive.TOPICS.values())}
 
 
 FX_NAMES = {"JPY": "日圓", "KRW": "韓元", "EUR": "歐元", "USD": "美元"}

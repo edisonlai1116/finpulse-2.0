@@ -2192,7 +2192,8 @@ def customer(req, cid):
     return {"profile": bank.profile(cid), "features": f, "cards": bank.cards(cid), "tx": list(reversed(c["tx"])), "bill": c["bill"],
             "campaigns": camps, "reco": {"list": rec["list"], "excluded": [e for e in rec["excluded"] if not e.get("silent")]},
             "graph": {"affinity": graph.affinity(cfg, bank, cid, f)[:4], "scorer": graph.SCORER_NAME},
-            "talk": talk.points(cfg, bank, cid, f)}  # 行員助理「最近該聊什麼」（試用同仁的精簡輪廓不給）
+            "talk": talk.points(cfg, bank, cid, f),  # 行員助理「最近該聊什麼」（試用同仁的精簡輪廓不給）
+            "nudge_off": [dict(v, topic=k) for k, v in proactive.muted(STORE, cid).items()]}  # 客戶說過不要再提醒的類別（跨對話記住）
 
 
 @route("POST", "/api/demo/customer/([A-Za-z0-9]+)")
@@ -2513,7 +2514,7 @@ def nudges_inbox(req):
     """App 的通知匣：這位客戶收到的主動提醒（最新在前）。"""
     cid = str(req.query.get("customer", ""))[:20]
     _front_customer(req, cid)
-    return {"items": proactive.inbox(STORE, cid)}
+    return {"items": proactive.inbox(STORE, cid), "muted": [dict(v, topic=k) for k, v in proactive.muted(STORE, cid).items()]}
 
 
 @route("POST", "/api/nudges/(\\d+)/open")
@@ -2582,6 +2583,7 @@ def nudges_reset(req):
         raise Http(400, "只能清除示範客戶的提醒紀錄")
     n = STORE.q("SELECT COUNT(*) n FROM nudges_sent WHERE customer_id=? AND simulated=1", (cid,))[0]["n"]
     STORE.x("DELETE FROM nudges_sent WHERE customer_id=? AND simulated=1", (cid,))  # 只清模擬事件產生的紀錄，讓示範可以重來
+    STORE.x("DELETE FROM cust_prefs WHERE customer_id=? AND key LIKE 'mute:%'", (cid,))  # 示範客戶說過的「不要再提醒」也清掉，示範才能重來
     STORE.audit(req.user, "清除示範提醒紀錄", cid, f"{n} 則")
     return {"cleared": n}
 

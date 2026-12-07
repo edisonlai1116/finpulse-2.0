@@ -313,3 +313,71 @@ class ProactiveApiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MuteTest(unittest.TestCase):
+    """客戶說「不要再提醒這類事」：按同意後跨對話記住，主動提醒的治理檢查擋下這一類；說恢復就恢復。"""
+
+    def setUp(self):
+        self.s = server.make_store(":memory:", reset=True)
+        self.u = {"id": "u_demo"}
+
+    def fire(self, cid, kind):
+        cfg = self.s.snapshot()
+        return first(proactive.fire(self.s, cfg, cid, proactive.sample_event(cfg, cid, kind)))
+
+    def say(self, cid, q, sid):
+        r = runtime.turn(self.s, cid, q, channel="cust", session_id=sid)
+        return r, runtime.reply_text(r)
+
+    def agree(self, cid, r, name):
+        from fp import actions
+        a = actions.ask(self.s, self.s.snapshot(), self.u, cid, name, conv_id=r["conv_id"])
+        return a, actions.perform(self.s, self.s.snapshot(), self.u, cid, name, conv_id=r["conv_id"], token=a["token"])
+
+    def test_mute_last_nudge_topic_then_blocked_then_restore(self):
+        self.assertEqual(self.fire("C001", "due_soon")["status"], "已送出")
+        r, t = self.say("C001", "不要再提醒這類事", "m1")
+        self.assertIn("帳單與繳款", t)
+        self.assertEqual(r["reply"]["actions"], ["不要再提醒這類事"])
+        self.assertEqual(proactive.muted(self.s, "C001"), {})  # 還沒按同意：什麼都沒記
+        a, d = self.agree("C001", r, "不要再提醒這類事")
+        self.assertIn("帳單與繳款", a["confirm"])
+        self.assertIn("不會再主動提醒", d["done"])
+        self.assertEqual(list(proactive.muted(self.s, "C001")), ["bill"])
+        b = self.fire("C001", "bill_issued")
+        self.assertEqual((b["status"], b["reason"].split("：")[0]), ("被擋下", "客戶說過不要"))
+        self.assertEqual(self.fire("C001", "campaign_ending")["status"], "已送出")  # 別類照常
+        self.assertTrue(self.s.q("SELECT 1 FROM consents WHERE customer_id='C001' AND tool='mute_nudges'"))
+        _, t = self.say("C001", "不要再提醒繳款", "m2")  # 新的一段對話也記得
+        self.assertIn("之前已經說過", t)
+        r, t = self.say("C001", "恢復提醒", "m3")
+        self.assertEqual(r["reply"]["actions"], ["恢復這類提醒"])
+        self.agree("C001", r, "恢復這類提醒")
+        self.assertEqual(proactive.muted(self.s, "C001"), {})
+        self.assertEqual(self.fire("C001", "due_soon")["reason"].split("：")[0], "同一件事不重複")  # 恢復後回到一般檢查
+
+    def test_named_topic_all_and_ask(self):
+        r, t = self.say("C002", "不要再提醒了", "a1")
+        self.assertIn("想停掉哪一類", t)
+        self.assertEqual(r["reply"]["actions"], [])
+        r, t = self.say("C002", "可以不要再推播活動嗎", "a2")
+        self.assertIn("活動與加碼", t)
+        r, t = self.say("C002", "全部都不要提醒", "a3")
+        self.agree("C002", r, "不要再提醒這類事")
+        self.assertEqual(set(proactive.muted(self.s, "C002")), set(proactive.TOPICS))
+        _, t = self.say("C002", "恢復提醒", "a4")
+        self.assertIn("活動與加碼", t)
+
+    def test_not_card_stop_or_bill(self):
+        _, t = self.say("C001", "不要再提醒繳款", "b1")
+        self.assertNotIn("應繳", t)
+        self.assertNotIn("暫停", t)
+        r, _ = self.say("C001", "我要停卡", "b2")
+        self.assertNotIn("不要再提醒這類事", r["reply"]["actions"])
+
+    def test_cannot_agree_without_topic(self):
+        from fp import actions
+        r, _ = self.say("C001", "不要再提醒了", "c1")
+        with self.assertRaises(actions.ActionError):
+            actions.ask(self.s, self.s.snapshot(), self.u, "C001", "不要再提醒這類事", conv_id=r["conv_id"])

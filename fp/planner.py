@@ -51,7 +51,8 @@ HINTS = {
     "fx_quote": ("查牌告參考匯率", {"region": _REGION}),
     "search_knowledge": ("查知識庫（商品權益、活動辦法、常見問題）。query 寫要查的重點，例如「幣倍卡 機場貴賓室」", {"query": {"type": "string", "description": "要查的重點，30 字內"}}),
 }
-NOT_FOR_MODEL = {"recommend_card": "辦卡推薦是核准過的文案，由規則與推薦引擎送出"}
+NOT_FOR_MODEL = {"recommend_card": "辦卡推薦是核准過的文案，由規則與推薦引擎送出",
+                 "nudge_settings": "提醒設定要決定停掉哪一類、由客戶按同意，交給「提醒設定」情境處理，不交給模型"}
 
 
 def settings(cfg):
