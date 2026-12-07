@@ -3403,6 +3403,10 @@ def make_store(path, reset=False):
         added = STORE.ensure(seed.CONFIG, ("roles", "users", "policies", "api_clients"))  # 舊資料庫升級：補上新版的系統角色、帳號與政策
         if not STORE.snapshot().get("talks"):  # 行員話題規則：只在整個集合都沒有時補（舊資料庫第一次升級）；PM 刪掉的不會在重啟後長回來
             added += STORE.ensure(seed.CONFIG, ("talks",))
+        # 新版的主動提醒規則：從來沒有過（沒有任何版本紀錄）才補；PM 刪掉的不會在重啟後長回來
+        new_n = [d for d in seed.CONFIG["nudges"] if d["id"] in ("N6", "N7", "N8") and not STORE.q("SELECT 1 FROM versions WHERE coll='nudges' AND id=? LIMIT 1", (d["id"],))]
+        if new_n:
+            added += STORE.ensure({"nudges": new_n}, ("nudges",))
         added += STORE.ensure({"guardrails": [g for g in seed.CONFIG["guardrails"] if g.get("type") == "content_inject"]}, ("guardrails",))  # 間接注入護欄 G14：舊資料庫補上，護欄頁才看得到、改得了
         missing = [d for d in seed.CONFIG["settings"] if d["id"] in ("security", "poc") + (() if prod_env() else ("sso",)) and d["id"] not in STORE.snapshot().get("settings", {})]  # 正式環境不自動補範例群組（要走變更單）
         if missing:

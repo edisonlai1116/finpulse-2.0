@@ -718,6 +718,24 @@ NUDGES = [
     {"id": "N5", "name": "疑似異常交易 → 不由主動提醒處理", "event": "suspicious_txn", "priority": 99, "status": "已上架", "risk": "高",
      "desc": "疑似盜刷屬高風險事項，應由偵測系統與專人處理；保留這條規則示範治理會擋下", "when": "True",
      "copy": {"簡潔": "（不會送出）", "親切": "（不會送出）"}, "ask": "這筆不是我刷的", "cta": "聯絡專人"},
+    # 更多業務場景（ROADMAP 00-0「主動提醒更多業務場景」）：活動快結束還沒完成、權益今年還沒用、繳款截止前還沒繳
+    {"id": "N6", "name": "活動快結束 → 提醒完成任務", "event": "campaign_ending", "priority": 80, "status": "已上架", "risk": "低",
+     "desc": "持有、沒暫停的卡有要登錄或完成任務的活動，一個月內結束而且還沒完成",
+     "when": "e.title and e.days <= 31",
+     "copy": {"簡潔": "「{e.title}」{e.end|md} 結束，您還沒{e.todo}。完成後{e.scope}最高 {e.rate}%（加碼每期上限 {e.cap|nt}）。",
+              "親切": "{name}，「{e.title}」到 {e.end|md} 就結束了，您還沒{e.todo}。完成後{e.scope}最高 {e.rate}%（加碼每期上限 {e.cap|nt}），我可以帶您看還差哪幾項。"},
+     "ask": "加碼任務還差哪幾項？", "cta": "看還差哪幾項", "offer": "O1"},
+    {"id": "N7", "name": "權益今年還沒用完 → 提醒機場貴賓室", "event": "benefit_unused", "priority": 40, "status": "已上架", "risk": "低",
+     "desc": "持有有貴賓室權益的卡（沒暫停），權益系統顯示今年還有次數", "when": "e.lounge >= 1",
+     "copy": {"簡潔": "{e.card|card}的機場貴賓室，今年還有 {e.lounge} 次可以使用；年底前出國別忘了（使用條件依官網公告）。",
+              "親切": "{name}，您{e.card|card}的機場貴賓室今年還有 {e.lounge} 次可以使用，年底前出國記得去休息一下（使用條件依官網公告）。"},
+     "ask": "機場貴賓室怎麼用？", "cta": "看怎麼使用"},
+    {"id": "N8", "name": "繳款截止前 3 天 → 還沒繳清、沒設自動扣繳", "event": "due_soon", "priority": 75, "status": "已上架", "risk": "低", "service_only": True,
+     "desc": "本期還沒繳清而且沒設自動扣繳（已設自動扣繳的會自動扣款，不打擾；服務通知，不需行銷同意）",
+     "when": "not e.autopay and e.paid_known and e.amount > 0 and e.paid < e.amount",
+     "copy": {"簡潔": "{e.card|card}本期帳單 {e.amount|nt}，{e.due|md} 截止，{'目前還沒收到您的繳款' if e.paid == 0 else '目前已入帳 ' + nt(e.paid) + '，還沒繳清'}。設定自動扣繳之後就不怕忘記。",
+              "親切": "{name}，{e.card|card}本期帳單 {e.amount|nt} 在 {e.due|md} 截止，{'目前還沒收到您的繳款' if e.paid == 0 else '目前已入帳 ' + nt(e.paid) + '，還沒繳清'}，提醒您留意。設定自動扣繳之後就不用每期記著。"},
+     "ask": "這期繳了嗎？", "cta": "看繳款方式"},
 ]
 
 RULES = [

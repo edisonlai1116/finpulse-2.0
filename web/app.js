@@ -628,7 +628,7 @@ function renderFront() {
       ${frontOnly() ? '' : `<button class="b l" data-fp="${ONK}" data-onclick="A.open('c360')">到後台看客戶 360 ›</button>`}
     </div>
     ${demoMode() && !frontOnly() && !staff && S.boot.customers.some(k => k.id === S.cust) ? `<div class="card pf evsim"><div class="h2">模擬事件<small>客戶還沒開口，App 會不會先提醒？</small></div>
-      <div class="syn">${[['travel_booking', '✈ 刷了機票'], ['limit_high', '💳 刷卡後額度八成'], ['bill_issued', '🧾 帳單出帳'], ['points_expiring', '⏳ 點數快到期'], ['suspicious_txn', '⚠ 疑似異常交易']].map(([k, v]) => `<button class="b l s" data-fp="${ONK}" data-onclick="A.nudgeSim('${k}')">${v}</button>`).join('')}</div>
+      <div class="syn">${[['travel_booking', '✈ 刷了機票'], ['campaign_ending', '⏰ 活動快結束'], ['due_soon', '📅 繳款前 3 天'], ['benefit_unused', '🛋 權益還沒用'], ['limit_high', '💳 刷卡後額度八成'], ['bill_issued', '🧾 帳單出帳'], ['points_expiring', '⏳ 點數快到期'], ['suspicious_txn', '⚠ 疑似異常交易']].map(([k, v]) => `<button class="b l s" data-fp="${ONK}" data-onclick="A.nudgeSim('${k}')">${v}</button>`).join('')}</div>
       <div class="kv2 sm"><label><input type="checkbox" id="evnight"${S.evNight ? ' checked' : ''} data-fp="${ONK}" data-onchange="S.evNight=this.checked"> 發生在晚上 11 點</label><button class="b l s" data-fp="${ONK}" data-onclick="A.nudgeReset()">清除這位客戶的提醒紀錄</button></div>
       ${S.simRes ? `<div class="evres"><div class="sm"><b>${esc(S.simRes.event.name)}</b>${S.simRes.event.merchant ? '・' + esc(S.simRes.event.merchant) : ''}${S.simRes.event.amount ? ' ' + nt(S.simRes.event.amount) : ''}</div>${S.simRes.results.map(r => `<div class="kv2 sm"><span class="tag ${r.status === '已送出' ? 'ok' : r.status === '被擋下' ? 'bad' : ''}">${esc(r.status)}</span><span>${esc(r.name || '')}${r.reason ? `<span class="mut">　${esc(r.reason)}</span>` : ''}</span></div>${r.checks && r.checks.length ? `<div class="evck">${r.checks.map(c => `<span class="${c.ok ? 'ok' : 'x'}">${c.ok ? '✓' : '✕'} ${esc(c.check)}</span>`).join('')}</div>` : ''}`).join('')}</div>` : ''}</div>` : ''}
   </div>
@@ -1237,7 +1237,7 @@ const DEMOS = [
   {t: '沿著關係回答（知識圖譜）', d: '陳小姐問兩張卡差在哪、大戶Plus 刷 DAWHO 卡回饋多少。這類答案散在不同資料裡，要沿著關係才找得到。', done: '執行軌跡的資料存取有一行「關聯圖：沿著關係找到…」。圖是由商品、活動、筆記等現有資料導出的，改資料圖就跟著變。',
     run: async () => { say('切換到客戶：陳小姐'); await toFront('C002'); await askQ('DAWHO卡和幣倍卡差在哪', 2400); await askQ('大戶Plus刷DAWHO卡回饋多少', 1800);
       return {btn: '看知識圖譜', fn: async () => { S.tab.gcust = 'C002'; S.tab.gsel = 'card:A'; await toPage('graph', 'u_pm'); }}; }},
-  {t: '客戶還沒開口，App 先帶他辦', d: '林先生剛刷了長榮航空的機票。不用等他來問，App 主動提醒他出國前完成幣倍卡的海外加碼任務；點開就帶著脈絡進對話。', done: '左邊「模擬事件」列出每條提醒規則的判斷：送出的那則通過了行銷同意、夜間不推、同一件事不重複、每週上限。按「點開提醒」看 App 怎麼帶他辦；再按一次「刷了機票」會因為 7 天內提醒過而被擋下。',
+  {t: '客戶還沒開口，App 先帶他辦', d: '林先生剛刷了長榮航空的機票。不用等他來問，App 主動提醒他出國前完成幣倍卡的海外加碼任務；點開就帶著脈絡進對話。', done: '左邊「模擬事件」列出每條提醒規則的判斷：送出的那則通過了行銷同意、夜間不推、同一件事不重複、每週上限。按「點開提醒」看 App 怎麼帶他辦；再按一次「刷了機票」會因為 7 天內提醒過而被擋下；按「活動快結束」也一樣（講的是同一檔活動）。「繳款前 3 天」是服務通知：還沒繳、沒設自動扣繳才提醒，已設自動扣繳的陳小姐不會被打擾。',
     run: async () => { say('切換到客戶：林先生（清除之前的示範提醒）'); await toFront('C001'); await api('POST', '/api/nudge-reset', {customer: 'C001'}); S.evNight = false; S.simRes = null; await loadFront(); renderFront();
       say('事件：林先生剛刷了長榮航空機票 NT$32,000'); await wait(900); await A.nudgeSim('travel_booking'); await wait(1600);
       return {btn: '點開提醒', fn: async () => { const n = (S.inbox || []).find(x => x.status === '已送出'); if (n) await A.nudgeOpen(n.id); await wait(1500);
@@ -1992,7 +1992,7 @@ const P = {
       await need('nudges', 'offers'); const st = await api('GET', '/api/nudge-stats'); D.nudgeEvents = st.events;
       const cfg = st.settings, sTag = {'已送出': 'ok', '已點開': 'b', '被擋下': 'bad'};
       const page = await collPage({coll: 'nudges', title: '推薦與文案', desc: '客戶還沒開口，發生事件時先提醒、帶他去辦；每一則都經過治理檢查並留下原因', wide: true, del: true,
-        cols: [['優先', r => `<b>${esc(r.priority)}</b>`], ['規則', r => `<b>${esc(r.name)}</b><div class="mut sm">${esc(r.desc || '')}</div>`], ['事件', r => `<span class="tag">${esc(st.events[r.event] || r.event)}</span>`], ['風險', r => riskTag(r.risk)], ['類型', r => r.service_only ? '<span class="tag b">服務通知</span>' : '<span class="tag g">行銷</span>'], ['狀態', r => stTag(r.status)]],
+        cols: [['優先', r => `<b>${esc(r.priority)}</b>`], ['規則', r => `<b>${esc(r.name)}</b><div class="mut sm">${esc(r.desc || '')}</div>`], ['事件', r => `<span class="tag">${esc(st.events[r.event] || r.event)}</span>`], ['風險', r => riskTag(r.risk)], ['類型', r => r.service_only ? '<span class="tag b">服務通知</span>' : '<span class="tag g">行銷</span>'], ['成效', r => { const x = st.by_rule.find(y => y.id === r.id); return x ? `<span class="sm">送出 ${x['已送出'] + x['已點開']}・點開 ${x['已點開']}${x['被擋下'] ? '・擋下 ' + x['被擋下'] : ''}</span>` : '<span class="mut sm">還沒觸發</span>'; }], ['狀態', r => stTag(r.status)]],
         blank: {name: '', event: 'travel_booking', status: '草稿', risk: '低', priority: 50, desc: '', when: '', copy: {'簡潔': '', '親切': ''}, ask: '', cta: ''},
         top: () => `<div class="grid" style="grid-template-columns:repeat(4,1fr)"><div class="card kpi"><b>${st.sent}</b><span>已送出</span></div><div class="card kpi"><b>${st.opened}</b><span>客戶點開</span><i>點開率 ${st.open_rate}%</i></div><div class="card kpi"><b>${st.blocked}</b><span>被治理擋下</span></div>
           <div class="card kpi"><b>${cfg.weekly_cap}</b><span>每人每週上限</span><i>${cfg.quiet_start}:00–${cfg.quiet_end}:00 不推・同一件事 ${cfg.dedupe_days} 天不重複</i></div></div>`,

@@ -19,7 +19,11 @@ EVENTS = {  # 事件種類：代號 → 白話名稱（模擬事件按鈕與規�
     "limit_high": "刷卡後額度用到八成",
     "points_expiring": "點數快到期",
     "suspicious_txn": "疑似異常交易",
+    "campaign_ending": "活動快結束、還沒完成任務",
+    "benefit_unused": "權益今年還沒用完",
+    "due_soon": "繳款截止前 3 天",
 }
+DUE_DAYS = 3  # 「繳款截止前 3 天」：正式環境由帳務批次在截止日前 3 天送事件
 DEFAULTS = {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7}
 
 
@@ -52,15 +56,38 @@ def sample_event(cfg, cid, kind, hour=10):
         e.update(points=p.get("expiring", 0), expire=today[:8] + "28" if today[8:] < "28" else _add_days(today, 20))
     elif kind == "suspicious_txn":
         e.update(merchant="不明海外網站", amount=25000, card=bank.cards(cid)[0]["id"])
+    elif kind in ("campaign_ending", "benefit_unused"):
+        # 和行員話題同一套算法（fp/talk.py）：持有、沒暫停的卡，活動還沒完成／權益還有剩；沒有就送一個「沒有符合」的事件，規則照樣判斷給人看
+        from . import talk
+        sig = "camp_ending" if kind == "campaign_ending" else "benefit_left"
+        got = talk._signals(cfg, bank, cid, reco.features(cfg, bank, cid), sig, today, cfg["settings"]["business"]["this_month"])
+        if kind == "campaign_ending":
+            k = got[0] if got else {}
+            camp = next((c for c in cfg.get("campaigns", {}).values() if c.get("name") == k.get("name")), {})
+            e.update(campaign=camp.get("id", ""), title=k.get("name", ""), card=k.get("card", ""), end=k.get("end", ""), days=k.get("days", 999),
+                     rate=k.get("rate", 0), cap=k.get("cap", 0), scope=k.get("scope", ""), todo=k.get("todo", ""))
+        else:
+            k = got[0] if got else {}
+            e.update(card=k.get("card", ""), lounge=k.get("lounge", 0))
+    elif kind == "due_soon":
+        b = bank.statement(cid)
+        due = b["due"]
+        e.update(card=b["card"], amount=b["amount"], due=due, autopay=bool(b.get("autopay")), paid=b.get("paid") or 0,
+                 paid_known=b.get("paid") is not None, days=DUE_DAYS, date=_add_days(due, -DUE_DAYS))
     return e
 
 
-def _sent(store, cid, since, rule_id=None):
+def _sent(store, cid, since, rule_ids=None):
     sql, args = "SELECT COUNT(*) n FROM nudges_sent WHERE customer_id=? AND status IN ('已送出','已點開') AND at>=?", [cid, since]
-    if rule_id:
-        sql += " AND rule_id=?"
-        args.append(rule_id)
+    if rule_ids:
+        sql += " AND rule_id IN (" + ",".join("?" * len(rule_ids)) + ")"
+        args += list(rule_ids)
     return store.q(sql, args)[0]["n"]
+
+
+def _same(cfg, r):
+    """「同一件事」：同一條規則，或推同一則內容的規則（例如刷機票與活動快結束都在講同一檔海外加碼，7 天內只講一次）。"""
+    return sorted({r["id"]} | ({k for k, x in cfg.get("nudges", {}).items() if x.get("offer") == r["offer"]} if r.get("offer") else set()))
 
 
 def fire(store, cfg, cid, event, simulated=True):
@@ -98,7 +125,7 @@ def fire(store, cfg, cid, event, simulated=True):
             ("風險等級", r.get("risk") != "高", "高風險事項不由主動提醒處理，交給專責單位與真人"),
             ("行銷同意", f["consent"] or r.get("service_only"), "客戶未同意接收行銷訊息"),
             ("夜間不推", not quiet, f"{st['quiet_start']}:00–{st['quiet_end']}:00 不推播"),
-            ("同一件事不重複", _sent(store, cid, dedupe_since, r["id"]) == 0, f"{st['dedupe_days']} 天內已提醒過同一件事"),
+            ("同一件事不重複", _sent(store, cid, dedupe_since, _same(cfg, r)) == 0, f"{st['dedupe_days']} 天內已提醒過同一件事"),
             ("每週上限", _sent(store, cid, week_ago) < st["weekly_cap"], f"本週已提醒 {st['weekly_cap']} 次"),
             ("一次一則", not sent_one, "同一個事件只推最優先的一則"),
         ]
@@ -151,7 +178,7 @@ def stats(store, cfg, limit=30):
     names = {k: v["name"] for k, v in cfg.get("nudges", {}).items()}
     per = {}
     for r in store.q("SELECT rule_id, status, COUNT(*) n FROM nudges_sent GROUP BY rule_id, status"):
-        d = per.setdefault(r["rule_id"], {"rule": names.get(r["rule_id"], r["rule_id"]), "已送出": 0, "已點開": 0, "被擋下": 0})
+        d = per.setdefault(r["rule_id"], {"id": r["rule_id"], "rule": names.get(r["rule_id"], r["rule_id"]), "已送出": 0, "已點開": 0, "被擋下": 0})
         d[r["status"]] = d.get(r["status"], 0) + r["n"]
     recent = store.q("SELECT id,at,customer_id,rule_id,event,status,reason,text FROM nudges_sent ORDER BY id DESC LIMIT ?", (limit,))
     for r in recent:

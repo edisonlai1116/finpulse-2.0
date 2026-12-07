@@ -241,6 +241,13 @@ async def main():
         await settle()
         assert "已經改成電子帳單" in await pg.inner_text("#ms")
         await shot("proactive_consent")
+        await pg.click(".evsim button:has-text('活動快結束')")  # 和刷機票講同一檔活動：7 天內不再講一次
+        await settle()
+        assert "同一件事不重複" in await pg.inner_text(".evres")
+        await pg.click(".evsim button:has-text('繳款前 3 天')")  # 服務通知：還沒繳、沒設自動扣繳
+        await settle()
+        assert "還沒收到您的繳款" in await pg.inner_text(".push")
+        await shot("proactive_due")
         await pg.evaluate("A.view('back')")
         await settle()
         await open_("evals")  # 紅隊測試 → 合規對照的資安項目跟著變

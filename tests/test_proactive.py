@@ -60,6 +60,45 @@ class ProactiveTest(unittest.TestCase):
     def test_high_asset_is_not_offered_installments(self):
         self.assertEqual(first(self.fire("C003", "bill_issued"))["status"], "不適用")
 
+    def test_more_business_events(self):
+        """活動快結束、權益還沒用、繳款前 3 天：符合的客戶送出，不符合的照實說原因；點開代問的那句答得出來。"""
+        r = first(self.fire("C001", "campaign_ending"))
+        self.assertEqual(r["status"], "已送出")
+        self.assertIn("幣倍卡精選通路加碼", r["text"])
+        self.assertIn("12/31", r["text"])
+        t = runtime.reply_text(runtime.turn(self.s, "C001", r["ask"], channel="cust"))
+        self.assertIn("電子或行動帳單", t)
+        r = first(self.fire("C001", "benefit_unused"))
+        self.assertEqual(r["status"], "已送出")
+        self.assertIn("還有 4 次", r["text"])
+        r = first(self.fire("C001", "due_soon"))
+        self.assertEqual(r["status"], "已送出")
+        self.assertIn("還沒收到您的繳款", r["text"])
+        self.assertIn("12/23", r["text"])
+        self.assertEqual(first(self.fire("C002", "due_soon"))["status"], "不適用")  # 已設自動扣繳：不打擾
+        self.assertEqual(first(self.fire("C003", "due_soon"))["status"], "不適用")  # 已繳清
+        self.assertEqual(first(self.fire("C002", "benefit_unused"))["status"], "不適用")  # 沒有貴賓室權益
+        self.assertEqual(first(self.fire("C003", "campaign_ending"))["status"], "不適用")  # 沒有適用的活動
+
+    def test_due_soon_is_service_notice_and_partial_payment(self):
+        c = dict(self.s.snapshot()["mock_customers"]["C001"], consent=False)
+        c["bill"] = dict(c["bill"], paid=8000)
+        self.s.put("mock_customers", "C001", c, "test")
+        r = first(self.fire("C001", "due_soon"))
+        self.assertEqual(r["status"], "已送出")  # 繳款提醒是服務通知，不看行銷同意
+        self.assertIn("已入帳 NT$8,000，還沒繳清", r["text"])
+        self.assertEqual(first(self.fire("C001", "campaign_ending"))["reason"].split("：")[0], "行銷同意")
+
+    def test_same_campaign_not_repeated_across_rules(self):
+        self.assertEqual(first(self.fire("C001", "travel_booking"))["status"], "已送出")
+        self.assertEqual(first(self.fire("C001", "campaign_ending"))["reason"].split("：")[0], "同一件事不重複")
+
+    def test_paused_card_campaign_not_nudged(self):
+        c = dict(self.s.snapshot()["mock_customers"]["C001"], frozen=["B"])
+        self.s.put("mock_customers", "C001", c, "test")
+        self.assertEqual(first(self.fire("C001", "campaign_ending"))["status"], "不適用")
+        self.assertEqual(first(self.fire("C001", "benefit_unused"))["status"], "不適用")
+
     def test_rules_are_validated_config(self):
         user = governance.user_of(self.s, "u_pm")
         bad = dict(self.s.snapshot()["nudges"]["N4"], id="N9", event="lottery")
