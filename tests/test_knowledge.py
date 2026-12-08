@@ -187,7 +187,7 @@ class GraphTest(unittest.TestCase):
         cfg = self.s.snapshot()
         for q in ("幣倍卡年費多少", "大戶卡年費多少", "SPORT卡有活動嗎", "保倍卡跟幣倍卡哪張好", "大戶Plus 要怎麼升級", "這期卡費多少"):
             self.assertIsNone(graph.answer(cfg, q), q)
-        self.assertEqual(self.ask("DAWAY卡LINE Pay加碼多少")["trace"]["retrieval"]["via"], "keyword", "檢索找得到就不用圖")
+        self.assertEqual(self.ask("DAWAY卡升級DAWAY GO要什麼條件")["trace"]["retrieval"]["via"], "keyword", "檢索找得到就不用圖")  # 「LINE Pay 加碼多少」0.27.64 起由情境「行動支付優惠」回答
         self.assertEqual(self.ask("DAWAY卡有什麼優惠")["trace"]["retrieval"]["top"], "《永豐DAWAY卡》〈概要〉", "檢索找不到時，圖指回說明這個活動的筆記")
 
     def test_affinity_explains_itself_and_is_available_to_rules(self):

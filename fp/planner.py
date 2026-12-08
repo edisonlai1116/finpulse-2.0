@@ -45,6 +45,7 @@ HINTS = {
     "check_limit": ("查可用額度；給預計消費金額時會算夠不夠、差多少", {"amount": {"type": "integer", "description": "預計消費金額（新臺幣）"}}),
     "installment_quote": ("本期帳單分期試算", {"periods": {"type": "integer", "enum": [3, 6, 12, 24], "description": "分幾期"}}),
     "fee_status": ("查持有的卡的年費、減免條件與客戶自己的減免進度（已刷幾次、多少錢、還差多少；問題點名哪張就只查那張）", {}),
+    "pay_promos": ("查用問題點名的行動支付（Apple Pay、LINE Pay…）刷永豐信用卡有什麼優惠：卡片的行動支付加碼、指定這個支付的活動、官網進行中的支付活動", {}),
     "benefit_status": ("查機場貴賓室或機場接送權益：有沒有、今年還剩幾次", {"kind": {"type": "string", "enum": ["lounge", "pickup"], "description": "lounge＝機場貴賓室、pickup＝機場接送"}}),
     "customer_profile": ("查客群與近兩個月消費結構（只取級距）", {}),
     "market_digest": ("取最新一則市場摘要（僅供參考，不是投資建議）", {"topic": _REGION}),

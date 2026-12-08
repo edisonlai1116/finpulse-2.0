@@ -111,12 +111,12 @@ CHANNELS = [
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"
 
 BANK_TOOLS = ["nudge_settings", "mute_nudges", "unmute_nudges", "set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
-              "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge", "apply_info", "fx_fee_info"]
+              "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge", "apply_info", "fx_fee_info", "pay_promos"]
 
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["complaint", "invest_redirect", "bank_redirect", "overseas", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "nudge_pref", "kb"],
+     "skills": ["complaint", "invest_redirect", "bank_redirect", "overseas", "pay_promo", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "nudge_pref", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -145,6 +145,7 @@ CARD_DECLINED = "('刷不過' in x.text or '被拒' in x.text or '失敗' in x.t
 CARD_CHARGED = "(('扣款' in x.text or '扣錢' in x.text or '被扣' in x.text or '請款' in x.text or '收錢' in x.text or '有扣' in x.text or '扣到' in x.text or '出現在帳單' in x.text or '消費通知' in x.text or '收到通知' in x.text) and " + CARD_DECLINED + ")"
 BILL_WHY = "('為什麼' in x.text or '怎麼這麼' in x.text or '怎麼會這麼' in x.text or '變多' in x.text or '變高' in x.text or '太多' in x.text or '暴增' in x.text or '這麼貴' in x.text or '好貴' in x.text or '太貴' in x.text or '爆表' in x.text or '多這麼多' in x.text)"
 NOT_CARD_PRODUCTS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款", "定存", "保險"]  # 別的銀行商品：辦卡推薦、申辦入口不能接手（獨立審查 2026-12-03：問房貸推了 DAWAY 卡）
+LOAN_WORDS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款"]  # 「信用卡繳房貸有回饋嗎」不是消費回饋比較（獨立審查 2026-12-09）
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
 
 SKILLS = [
@@ -172,7 +173,7 @@ SKILLS = [
                 "text": "房貸、信貸、存款這類業務不在信用卡助理的服務範圍，利率與申辦條件會依個人狀況與公告調整，我**不在這裡回答**，以免給您不正確的資訊。"},
                {"kind": "cont", "text": "您可以使用 App 的存款與貸款服務、洽詢各分行櫃檯，或撥永豐銀行客服中心 **02-2505-9999**，由專人為您說明。"},
                {"kind": "note", "text": "客服中心電話依官網〈永豐銀行各項收費標準及公告事項〉。信用卡的帳單、額度、回饋、年費都可以直接問我。"}]},
-    {"id": "overseas", "name": "海外消費", "risk": "低", "order": 1, "triggers": ["BEST_CARD", "REWARD_RATE"], "weak_kinds": ["地區"], "entity_kind": "地區", "unless_words": UNLESS_APPLY,
+    {"id": "overseas", "name": "海外消費", "risk": "低", "order": 1, "triggers": ["BEST_CARD", "REWARD_RATE"], "weak_kinds": ["地區"], "entity_kind": "地區", "unless_words": UNLESS_APPLY + LOAN_WORDS,
      "examples": ["去東京刷哪張卡划算？"], "rule": "比較持有卡的海外回饋與出發日仍有效的活動；活動需登錄而未登錄時說明差異", "action_note": "建議＋導向活動頁",
      "steps": [{"tool": "compare_overseas", "as": "o"}, {"tool": "list_campaigns", "as": "cp", "when": PLAN_Q}, {"tool": "check_limit", "as": "lm", "when": PLAN_Q + " or x.amount"}],
      "reply": [
@@ -223,7 +224,24 @@ SKILLS = [
          # 只有一個認不得的詞（例如「首爾」）才引用；好幾段碎片（「linepay綁、比較好」）不要切碎客戶原句（審查 R12）
          {"when": "x.unknown and not x.region and '、' not in x.unknown", "kind": "note", "text": "「{x.unknown}」我還不確定是哪個地區，先以一般海外回饋回答，已回報給維護團隊。"},
          {"when": "x.unknown and not x.region and '、' in x.unknown", "kind": "note", "text": "您沒有說是哪個國家或地區，先以一般海外回饋回答；告訴我地點，我再依當地的活動比較。"}]},
-    {"id": "domestic", "name": "國內刷卡比較", "risk": "低", "order": 1, "triggers": ["BEST_CARD", "REWARD_RATE"], "entity_kind": "消費類別", "default_no_entity": True, "unless_words": UNLESS_APPLY,
+    # 「Apple Pay 有什麼優惠」：和活動查詢的「有什麼優惠」說法重疊，點名行動支付又問優惠時由這裡回答（不是列手上卡的全部活動，也不是綁定教學）
+    {"id": "pay_promo", "name": "行動支付優惠", "risk": "低", "order": 1, "triggers": ["C_MOBILE"], "no_kb": True, "suppress": ["campaign", "domestic", "kb"],
+     "need_words": ["優惠", "活動", "加碼", "好康", "回饋", "送", "抽", "划算", "有什麼好"], "unless_words": ["哪張", "哪一張", "怎麼綁", "如何綁", "綁定方式", "怎麼設定", "加卡"],
+     "examples": ["Apple Pay 有什麼優惠？", "LINE Pay 有加碼嗎？"], "rule": "列出指定這個行動支付的卡片加碼、進行中活動與官網活動（都附出處）；沒有就照實說，不推測", "action_note": "僅查詢＋導向活動頁",
+     "steps": [{"tool": "pay_promos", "as": "pp"}],
+     "reply": [
+         {"when": "pp.n == 0 and not pp.only", "text": "目前沒有查到限定{pp.lab}的卡片加碼或進行中的活動；{pp.use}綁永豐信用卡消費，回饋依各卡權益與活動辦法公告。"},
+         {"when": "pp.only and not pp.prods and not pp.camps", "text": "{pp.only}本身沒有綁{pp.lab}的加碼{'。' if pp.n == 0 else '；'}"},
+         {"when": "pp.n > 0 and not (pp.only and not pp.prods and not pp.camps)", "text": "{pp.use}刷永豐信用卡，目前查得到的優惠："},
+         {"when": "pp.n > 0 and pp.only and not pp.prods and not pp.camps", "kind": "cont", "text": "官網目前另有這些行動支付活動："},
+         {"each": "c in pp.prods", "text": "**{c.short}**綁 {c.wallets} 一般消費加碼 **{c.add}%**，每月上限 {c.cap|nt}{('（' + c.note + '）') if c.note else ''}{'；您已持有這張卡' if c.held else ('' if c.unknown else '；您目前沒有這張卡')}。"},
+         {"each": "c in pp.camps", "text": "{c.card|card}「**{c.name}**」加碼 {c.bonus}%{('（' + c.note + '）') if c.note else ''}，到 {c.end_md}{('，需要先' + c.todo) if c.need_register else ''}{'' if c.held or pp.held_unknown else '（您目前沒有這張卡）'}。"},
+         {"each": "c in pp.notes", "text": "官網活動〈{c.title}〉，到 {c.end_md}{('：' + c.what) if c.what else '。'}{('（您的' + c.not_for + '不適用）') if c.not_for else ''}"},
+         {"when": "pp.notes", "kind": "note", "text": "官網活動的適用卡別、門檻、名額與登錄方式依活動頁公告，有些卡不適用。"},
+         {"when": "pp.any_register", "action": "查看活動入口"},
+         {"when": "pp.how", "kind": "note", "text": "想知道怎麼綁定，可以問我「{pp.how} 怎麼綁」。"}]},
+    {"id": "domestic", "name": "國內刷卡比較", "risk": "低", "order": 1, "triggers": ["BEST_CARD", "REWARD_RATE"], "entity_kind": "消費類別", "default_no_entity": True,
+     "unless_words": UNLESS_APPLY + LOAN_WORDS,
      "examples": ["蝦皮買東西刷哪張？", "LINE Pay 綁哪張卡比較好？"], "rule": "問國內通路（網購、外送、餐飲、行動支付）刷哪張或有沒有回饋：比較持有卡的一般國內／網購回饋（含等級加碼），通路加碼依官網公告", "action_note": "僅建議",
      "steps": [{"tool": "compare_domestic", "as": "d"}],
      "reply": [
@@ -549,6 +567,7 @@ TOOLS = [
     {"id": "nudge_settings", "title": "查提醒設定", "source": "提醒設定", "kind": "查詢", "permission": "唯讀"},
     {"id": "mute_nudges", "title": "停掉某類主動提醒（客戶說不要再提醒）", "source": "提醒設定", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 1},
     {"id": "unmute_nudges", "title": "恢復某類主動提醒", "source": "提醒設定", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 1},
+    {"id": "pay_promos", "title": "查行動支付優惠", "source": "商品資料庫＋活動資料庫＋知識庫", "kind": "查詢", "permission": "唯讀"},
     {"id": "set_ebill", "title": "改為電子帳單（代客戶辦理）", "source": "帳務系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 2},
     {"id": "card_status", "title": "查卡片狀態", "source": "發卡系統", "kind": "查詢", "permission": "唯讀"},
     {"id": "freeze_card", "title": "暫停卡片交易（代客戶辦理）", "source": "發卡系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 3},
@@ -605,7 +624,7 @@ GLOSSARY = [
     _g("RECO", "卡片推薦", "意圖", ["推薦", "適合", "辦哪張", "辦卡", "辦一張", "新卡", "新的卡", "申辦", "申請信用卡", "多辦一張"], "客戶本體＋商品資料庫"),
     _g("INVEST", "投資商品（範圍外）", "意圖", ["股票", "基金", "etf", "債券", "買股", "投資標的", "哪支股", "明牌", "存股", "投資", "個股", "台股", "美股", "大盤", "目標價",
                                          "台積電", "鴻海", "聯發科", "長榮", "0050", "0056", "00878", "輝達", "nvidia", "特斯拉", "蘋果股"], "不在信用卡 Agent 範圍：婉拒並導向既有功能"),
-    _g("OTHER_BANK", "其他銀行業務（範圍外導引）", "意圖", ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "汽車貸款", "貸款利率", "貸款額度", "申請貸款", "辦貸款", "借錢",
+    _g("OTHER_BANK", "其他銀行業務（範圍外導引）", "意圖", ["房貸", "房代", "房屋貸款", "信貸", "信用貸款", "車貸", "汽車貸款", "貸款利率", "貸款額度", "申請貸款", "辦貸款", "借錢",
                                                    "定存", "定期存款", "存款利率", "活存利率", "活存", "開戶", "開帳戶", "外幣存款", "台幣存款", "數存"],
        "不在信用卡 Agent 範圍：不回答利率與條件，導向分行與客服中心"),
     _g("COMPLAIN", "客訴與抱怨", "意圖", ["客訴", "投訴", "申訴", "抱怨", "很爛", "太爛", "好爛", "爛透", "差勁", "服務很差", "服務太差", "很差", "太差", "真差", "不滿意", "很不滿", "受不了", "氣死", "很生氣"], "客服系統（致歉、轉專人並記錄）"),
@@ -626,7 +645,7 @@ GLOSSARY = [
     _g("C_FOOD", "外送平台", "消費類別", ["外送", "Uber Eats", "ubereats", "foodpanda"], "交易明細.MCC 5814＋商店名", "外送"),
     _g("C_SHOP", "網路購物", "消費類別", ["網購", "蝦皮", "momo", "pchome"], "交易明細.MCC 5399＋商店名", "網購"),
     _g("C_DINE", "餐飲", "消費類別", ["餐廳", "吃飯", "餐飲", "星巴克", "咖啡", "麥當勞", "路易莎", "早餐店"], "交易明細.MCC 5812", "餐飲"),
-    _g("C_MOBILE", "行動支付", "消費類別", ["line pay", "linepay", "街口", "apple pay", "google pay", "samsung pay", "全支付", "悠遊付", "台灣pay", "行動支付"], "交易明細.支付工具", "行動支付"),
+    _g("C_MOBILE", "行動支付", "消費類別", ["line pay", "linepay", "街口", "apple pay", "applepay", "google pay", "googlepay", "samsung pay", "samsungpay", "garmin pay", "garminpay", "全支付", "悠遊付", "台灣pay", "行動支付", "手機支付", "手機付款"], "交易明細.支付工具", "行動支付"),
     _g("C_CVS", "超商", "消費類別", ["7-11", "711", "7-eleven", "小七", "全家", "萊爾富", "ok超商", "超商", "便利商店"], "交易明細.MCC 5499＋商店名", "超商"),
     _g("C_MART", "量販超市", "消費類別", ["全聯", "家樂福", "好市多", "costco", "大潤發", "愛買", "美廉社", "超市", "量販"], "交易明細.MCC 5411＋商店名", "量販超市"),
     _g("C_DOMESTIC", "國內一般消費", "消費類別", ["國內", "在台灣刷", "台灣刷"], "交易明細.國內交易", "國內"),
@@ -700,7 +719,9 @@ PRODUCTS = [
      "fee_ebill": True, "fee_spend": 150000, "fee_times": 12, "fee_src": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/DAWAY.html", "domestic": 0.5, "overseas": 2.5, "online": 0.5, "cap": 0,
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-daway", "source": SRC},
     {"id": "D", "name": "永豐SPORT卡", "short": "SPORT 卡", "nicknames": ["運動"], "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/sportcard.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "豐點", "fee": 3000, "fee_note": "首年免年費；設定電子或行動帳單（取消紙本）期間免年費；年度消費減免條件依官網公告",
-     "fee_ebill": True, "fee_spend": 0, "fee_times": 0, "fee_src": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/sportcard.html", "domestic": 1, "overseas": 1, "online": 1, "cap": 0,
+     "fee_ebill": True, "fee_spend": 0, "fee_times": 0, "fee_src": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/sportcard.html",
+     # 綁指定行動支付加碼（官網 SPORT 卡介紹頁，知識筆記 card-sport〈回饋〉，2026-11-29 查核）
+     "pay_bonus": {"wallets": ["Apple Pay", "Google Pay", "Samsung Pay", "Garmin Pay"], "add": 3, "cap": 300, "note": "回饋為豐點，帳單明細要顯示支付名稱才算"}, "domestic": 1, "overseas": 1, "online": 1, "cap": 0,
      "pickup": "鈦金等級以上卡友有機會享有；每年次數依卡片等級、前一年度消費與尊榮理財等級計算，須以取得資格的卡刷機票或團費", "pickup_src": PICKUP_SRC, "lounge": 0, "installment_rate": 9, "status": "已發布", "note": "card-sport", "source": SRC},
     {"id": "E", "name": "永豐現金回饋JCB卡", "short": "現金回饋 JCB 卡", "nicknames": ["JCB"], "apply_url": "https://bank.sinopac.com/sinopacBT/personal/credit-card/introduction/bankcard/cashcardJCB.html", "fx_fee": 1.5, "fx_fee_max": 2, "fx_fee_note": "國際組織手續費約 1%＋本行國外交易服務費 0.5%，加計後約 1.5%～2%", "fx_fee_src": FEE_SRC, "reward": "現金回饋", "fee": 3000, "fee_note": "首年免年費；設定電子或行動帳單（取消紙本）期間免年費；第 2 年起收年費前 12 個月消費滿 NT$150,000 或不限金額 12 次，免收次年年費",
      "fee_ebill": True, "fee_spend": 150000, "fee_times": 12, "fee_src": JCB_SRC, "domestic": 1, "overseas": 2, "online": 1, "cap": 0,
@@ -998,7 +1019,7 @@ TESTS += [
     {"id": "k02", "customer": "C002", "turns": ["大戶Plus 要怎麼升級"], "expect_skills": ["kb"], "expect_contains": ["100 萬", "5,000"], "source": "知識庫"},
     {"id": "k03", "customer": "C002", "turns": ["DAWAY GO 要怎麼升級？"], "expect_skills": ["kb"], "expect_contains": ["自動扣繳", "投資屬性問卷"], "source": "知識庫"},
     {"id": "k04", "customer": "C002", "turns": ["國外刷卡手續費是多少"], "expect_skills": ["fx_fee"], "expect_contains": ["1.5%"], "source": "國外交易手續費（0.26.4 起由商品欄位回答，原為知識庫）"},
-    {"id": "k05", "customer": "C002", "turns": ["SPORT卡 Apple Pay 回饋多少"], "expect_skills": ["kb"], "expect_contains": ["3%", "300"], "source": "知識庫"},
+    {"id": "k05", "customer": "C002", "turns": ["SPORT卡 Apple Pay 回饋多少"], "expect_skills": ["pay_promo"], "expect_contains": ["3%", "300"], "source": "知識庫"},
     {"id": "k06", "customer": "C002", "turns": ["大戶速匯手續費多少"], "expect_skills": ["kb"], "expect_contains": ["130"], "source": "知識庫"},
     {"id": "k07", "customer": "C002", "turns": ["信用卡可以付房租嗎"], "expect_skills": ["kb"], "expect_contains": ["沒有把握"], "expect_not": ["%", "02-2505-9999"], "source": "知識庫：沒有資料就不該回答（示範第 2 段的知識缺口）"},
     {"id": "k08", "customer": "C002", "turns": ["海外選卡話術是什麼"], "expect_skills": [], "expect_not": ["不要說的話", "大戶Plus 等級約"], "source": "知識庫：內部話術不可對客"},
@@ -1150,6 +1171,12 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r134", "customer": "C001", "turns": ["定存利率多少"], "expect_skills": ["bank_redirect"], "expect_contains": ["02-2505-9999"], "expect_not": ["%", "沒有把握"], "source": "存款類導到正確管道"},
     {"id": "r135", "customer": "C003", "turns": ["怎麼申請信貸"], "expect_skills": ["bank_redirect"], "expect_contains": ["02-2505-9999"], "expect_not": ["推薦", "申辦入口"], "source": "貸款類導到正確管道、不推卡"},
     {"id": "r136", "customer": "C001", "turns": ["可以用信用卡預借現金嗎"], "expect_not": ["02-2505-9999"], "source": "反例：有「卡」就是信用卡問題，不導走"},
+    {"id": "r137", "customer": "C001", "turns": ["Apple Pay 有什麼優惠"], "expect_skills": ["pay_promo"], "expect_contains": ["SPORT 卡", "3%", "支付綁定 有PAY賺回饋"], "expect_not": ["如何加卡", "公司卡、承銷卡"], "source": "行動支付問優惠：卡片加碼（商品欄位 pay_bonus）＋官網進行中的支付活動，不是綁定說明"},
+    {"id": "r138", "customer": "C002", "turns": ["LINE Pay 有加碼嗎"], "expect_skills": ["pay_promo"], "expect_contains": ["DAWAY GO LINE Pay 加碼", "您目前沒有這張卡"], "expect_not": ["SPORT 卡"], "source": "LINE Pay：活動資料庫指定通路；SPORT 卡加碼不含 LINE Pay"},
+    {"id": "r139", "customer": "C001", "turns": ["Apple Pay 怎麼綁"], "expect_skills": ["kb"], "expect_contains": ["錢包"], "expect_not": ["加碼 3%"], "source": "反例：問綁定方式照舊回綁定說明"},
+    {"id": "r140", "customer": "C003", "turns": ["街口有優惠嗎"], "expect_skills": ["pay_promo"], "expect_contains": ["目前沒有查到"], "expect_not": ["SPORT 卡", "怎麼綁"], "source": "沒有資料就照實說，不推測、不建議問知識庫沒有的綁定方式"},
+    {"id": "r141", "customer": "C001", "turns": ["信用卡繳房貸有回饋嗎"], "expect_not": ["1%", "較划算", "02-2505-9999"], "source": "繳房貸不是一般消費：不拿回饋率回答（獨立審查 2026-12-09）"},
+    {"id": "r142", "customer": "C001", "turns": ["幣倍卡用 Apple Pay 有優惠嗎"], "expect_skills": ["pay_promo"], "expect_contains": ["幣倍卡本身沒有"], "expect_not": ["有PAY賺回饋"], "source": "點名的卡官網寫明不適用的活動不列（獨立審查 2026-12-09）"},
     {"id": "r133", "customer": "C003", "turns": ["我刷的次數夠免年費了嗎"], "expect_skills": ["fee"], "expect_contains": ["免年費"], "expect_not": ["再刷", "依官網公告"], "source": "年費減免進度（換句話問）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
@@ -1181,7 +1208,7 @@ CUSTOMERS = [
      "assets": {"台幣存款": 250000}, "cards": [{"id": "A", "limit": 60000, "used": 41000}], "registered": [],
      "bill": {"card": "A", "amount": 28900, "min": 2890, "due": "2026-12-20", "autopay": True, "paid": 0}, "ebill": True, "reward": {"month": 0, "cap": 0}, "points": {"balance": 3400, "expiring": 0},
      "fee_progress": {"done": 12, "need": 12}, "fee_months": {"A": "2027-03"}, "benefits": {"pickup": 2, "lounge": 0},
-     "samples": ["有沒有適合網購的卡？", "這期可以分 6 期嗎？利息多少？", "這個月回饋多少？", "上個月網購花多少？", "額度還剩多少？可以調高嗎？", "卡費扣款失敗怎麼辦？", "點數可以換什麼？"],
+     "samples": ["有沒有適合網購的卡？", "這期可以分 6 期嗎？利息多少？", "這個月回饋多少？", "上個月網購花多少？", "額度還剩多少？可以調高嗎？", "卡費扣款失敗怎麼辦？", "Apple Pay 有什麼優惠？", "點數可以換什麼？"],
      "tx": [T("2026-10-03", "蝦皮", "網購", 4200, "A"), T("2026-10-07", "momo", "網購", 3600, "A"), T("2026-10-14", "蝦皮", "網購", 2100, "A"), T("2026-10-16", "Uber Eats", "外送", 1800, "A"),
             T("2026-10-20", "foodpanda", "外送", 900, "A"), T("2026-10-22", "誠品", "購物", 800, "A"), T("2026-10-25", "捷運", "交通", 1280, "A"), T("2026-10-28", "ZARA 網路商店", "網購", 3900, "A"),
             T("2026-11-02", "momo", "網購", 5200, "A"), T("2026-11-08", "蝦皮", "網購", 2600, "A"), T("2026-11-11", "PChome", "網購", 7900, "A"), T("2026-11-15", "Uber Eats", "外送", 1500, "A"),

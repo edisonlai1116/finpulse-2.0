@@ -972,3 +972,96 @@ def search_knowledge(ctx):
         if not r["optional"]:
             ctx.kb_miss = near or {}
     return r
+
+
+# 行動支付（ROADMAP 00-0「認不出的常見問法」：Apple Pay 有什麼優惠）：說法 → 對客名稱
+WALLETS = {"applepay": "Apple Pay", "googlepay": "Google Pay", "samsungpay": "Samsung Pay", "garminpay": "Garmin Pay", "linepay": "LINE Pay",
+           "全支付": "全支付", "街口": "街口支付", "悠遊付": "悠遊付", "台灣pay": "台灣 Pay"}
+_PERIOD = re.compile(r"期間[^0-9]{0,12}(\d{4})[/.年](\d{1,2})[/.月](\d{1,2})日?\s*[-~～至到]\s*(?:(\d{4})[/.年])?(\d{1,2})[/.月](\d{1,2})")
+
+
+def _wallets(text):
+    low = (text or "").lower().replace(" ", "")
+    return list(dict.fromkeys(v for k, v in WALLETS.items() if k in low))
+
+
+_CONTENT = re.compile(r"活動內容\s*[|｜:：]\s*([^|\n]+)")
+
+
+def _note_excluded(cfg, text):
+    """官網活動筆記裡寫「不適用」的那幾行點到的本行卡片（「DAWAY卡、永豐SPORT卡、幣倍卡…不適用本活動」）。"""
+    lines = [l.replace(" ", "") for l in (text or "").splitlines() if "不適用" in l or "排除卡別" in l]
+    out = set()
+    for p in cfg["products"].values():
+        names = {(p.get("short") or "").replace(" ", ""), (p.get("name") or "").replace(" ", "")} - {""}
+        if any(n in l for n in names for l in lines):
+            out.add(p["id"])
+    return out
+
+
+def _note_period(text):
+    """官網活動筆記裡第一個「活動期間 2026/10/1-12/31」：回傳 (開始, 結束)；寫法認不出就回 None（不猜）。"""
+    m = _PERIOD.search(text or "")
+    if not m:
+        return None
+    y1, m1, d1, y2, m2, d2 = m.groups()
+    y2 = y2 or y1
+    return "%s-%02d-%02d" % (y1, int(m1), int(d1)), "%s-%02d-%02d" % (y2, int(m2), int(d2))
+
+
+@tool("pay_promos")
+def pay_promos(ctx):
+    """用某個行動支付（Apple Pay、LINE Pay…）有什麼優惠：三個來源都是查得到出處的資料，不自己編。
+    1. 商品欄位 pay_bonus（例如 SPORT 卡綁指定行動支付加碼 3%，官網卡片介紹）；2. 活動資料庫裡指定這個支付的進行中活動（merchants）；
+    3. 官網擷取的活動筆記：內文提到這個支付、而且「活動期間」今天還在進行（期間寫法認不出就不列）。適用卡別、登錄與上限依官網活動頁。"""
+    names = _wallets(ctx.text)
+    label = "、".join(names) or "行動支付"
+    cards, unknown = ctx.soft([], ctx.bank.cards, ctx.cid)
+    held = {k["id"] for k in cards}
+    only = _named_product(ctx)  # 點名某張卡（「SPORT 卡綁 Apple Pay 有加碼嗎」）：卡片加碼與活動只講那張
+    hit = lambda ws: not names or any(n.lower().replace(" ", "") in [w.lower().replace(" ", "") for w in ws] for n in names)  # noqa: E731
+    prods = []
+    for p in ctx.cfg["products"].values():
+        pb = p.get("pay_bonus") or {}
+        if p.get("status", "已發布") == "已發布" and pb.get("add") and hit(pb.get("wallets") or []) and (not only or only["id"] == p["id"]):
+            prods.append({"card": p["id"], "short": p.get("short") or p["name"], "add": pb["add"], "cap": pb.get("cap", 0), "wallets": "、".join(pb.get("wallets") or []),
+                          "note": pb.get("note", ""), "held": p["id"] in held, "unknown": unknown})
+    camps = []
+    for k in ctx.cfg.get("campaigns", {}).values():
+        ws = [WALLETS.get(w.lower().replace(" ", ""), w) for w in k.get("merchants", [])]
+        if k.get("status") == "已發布" and k["start"] <= ctx.today <= k["end"] and ws and hit(ws) and (not only or only["id"] == k["card"]):
+            camps.append({"name": k["name"], "card": k["card"], "bonus": k.get("bonus", 0), "end_md": expr.fmt_md(k["end"]), "held": k["card"] in held,
+                          "need_register": bool(k.get("need_register")), "todo": k.get("todo") or "登錄", "note": k.get("exclusions", "")})
+    notes = []
+    for n in ctx.cfg.get("notes", {}).values():
+        if n.get("type") != "活動" or not knowledge.usable(n, ctx.today, ctx.channel) or guards.doc_inject(ctx.cfg, n):
+            continue
+        txt, title = n.get("text", ""), n.get("title", "")
+        low, tl = txt.lower().replace(" ", ""), title.lower().replace(" ", "")
+        # 標題就是講這個支付（「Apple Pay 捷運任你乘」），或標題講支付綁定、內文列到這個支付（「支付綁定 有PAY賺回饋」）；只是內文順帶提到的通路活動不算
+        about_pay = "支付" in title or "pay" in tl
+        if names and not any(w.lower().replace(" ", "") in tl or (about_pay and w.lower().replace(" ", "") in low) for w in names):
+            continue
+        if not names and not about_pay:
+            continue
+        per = _note_period(txt)
+        if not per or not (per[0] <= ctx.today <= per[1]):
+            continue
+        ex = _note_excluded(ctx.cfg, txt)
+        if only and only["id"] in ex:  # 客戶點名的卡官網寫明不適用：不列（獨立審查 2026-12-09）
+            continue
+        mc = _CONTENT.search(txt)
+        what = re.sub(r"^活動期間[，,]?", "", mc.group(1).strip()) if mc else ""
+        notes.append({"title": n["title"], "end_md": expr.fmt_md(per[1]), "end": per[1], "source": n.get("source", ""),
+                      "what": (what[:70] + "…") if len(what) > 70 else what,
+                      "not_for": "、".join(_nm(ctx, k) for k in sorted(ex & held)) if not only else ""})
+    notes = sorted(notes, key=lambda x: x["end"])[:3]
+    ctx.access("商品資料庫", f"{label}加碼", "、".join(f"{x['short']} +{x['add']}%" for x in prods) or "沒有")
+    ctx.access("活動資料庫", f"指定{label}的活動", "、".join(x["name"] for x in camps) or "沒有")
+    ctx.access("知識庫", f"官網{label}相關活動（今天仍在期間內）", "、".join(f"{x['title']}（到 {x['end_md']}）" for x in notes) or "沒有")
+    if unknown:
+        ctx.access("發卡系統", "客戶持卡", "查不到（只列公開的優惠，不說客戶有沒有這張）")
+    use = ("用 " + label + " ") if names and label[:1].isascii() else "用" + label
+    how = label if names and len(names) == 1 and names[0] in ("Apple Pay", "Google Pay", "Samsung Pay", "Garmin Pay") else ("Apple Pay" if not names else "")  # 知識庫有綁定說明的才建議問
+    return {"only": (only.get("short") or only["name"]) if only else "", "label": label, "lab": (" " + label + " ") if label[:1].isascii() else label, "use": use, "how": how, "named": bool(names), "prods": prods, "camps": camps, "notes": notes, "n": len(prods) + len(camps) + len(notes),
+            "held_unknown": unknown, "any_register": any(c["need_register"] for c in camps) or bool(notes)}
