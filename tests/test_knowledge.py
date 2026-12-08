@@ -52,7 +52,8 @@ class FollowUpTest(unittest.TestCase):
     def test_omitted_subject_is_carried_from_previous_turn(self):
         a, b = self.talk(["幣倍卡機場貴賓室可以用幾次", "那年費呢"])
         self.assertIn("免年費", runtime.reply_text(b))
-        self.assertNotIn("3,000", runtime.reply_text(b))
+        self.assertIn("36,000", runtime.reply_text(b))  # 幣倍卡的減免門檻（DAWHO 卡是 150,000）
+        self.assertNotIn("150,000", runtime.reply_text(b))
         self.assertIn("永豐幣倍卡", b["trace"]["understand"]["carried"])
         self.assertEqual(b["trace"]["retrieval"]["top"], "《永豐幣倍卡》〈年費〉")
         self.assertEqual(self.s.q("SELECT text FROM conversations ORDER BY id DESC LIMIT 1")[0]["text"], "那年費呢", "紀錄保留客戶原句")
@@ -474,7 +475,8 @@ class SearchTest(unittest.TestCase):
         text = runtime.reply_text(r)
         self.assertEqual(r["meta"]["skills"], ["kb"])
         self.assertIn("免年費", text)
-        self.assertNotIn("3,000", text)
+        self.assertIn("36,000", text)  # 答的是幣倍卡，不是她手上的 DAWHO 卡（150,000）
+        self.assertNotIn("150,000", text)
         r = runtime.turn(self.s, "C002", "房貸利率現在多少")
         self.assertFalse(r["meta"]["ok"])
         self.assertNotRegex(runtime.reply_text(r), r"\d+(\.\d+)?%")

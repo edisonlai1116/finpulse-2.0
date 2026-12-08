@@ -83,8 +83,10 @@ class HttpConnectorTest(unittest.TestCase):
     def test_http_customer_matches_mock(self):
         for cid in CIDS:
             m, h = connectors.MockBank(self.cfg).customer(cid), self.hb().customer(cid)
-            for k in ("name", "tier", "cards", "bill", "ebill", "tx", "benefits", "fee_progress", "registered", "reward", "points"):
+            for k in ("name", "tier", "cards", "bill", "ebill", "tx", "benefits", "registered", "reward", "points"):
                 self.assertEqual(m.get(k), h.get(k), (cid, k))
+            # 年費減免進度：模擬權益系統依 fee_months 從交易明細算出各卡累計（by_card），接口回的要和它一樣
+            self.assertEqual(connectors.MockBank(self.cfg).fee_progress(cid), h.get("fee_progress"), (cid, "fee_progress"))
 
     def test_needs_service_token(self):
         with self.assertRaises(connectors.Unavailable):

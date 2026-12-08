@@ -8,6 +8,7 @@ IT 接好真系統後跑 `python tools/connector_check.py https://核心系統�
 - 速度：每個查詢連打幾次，P95 要在時間預算內。
 寫入（暫停／恢復卡片、電子帳單）只在指定 `write_cid` 時測，而且會恢復原狀；同一個 Idempotency-Key 重送只能辦一次。
 """
+import re
 import time
 import uuid
 
@@ -51,8 +52,10 @@ def _consistency(op, val, held, q=None):
         r, fp = val["remaining"], val["fee_progress"]
         if any(v < 0 for v in r.values()):
             probs.append("權益剩餘次數是負的")
-        if fp["done"] < 0 or fp["need"] < 0:
+        if fp["done"] < 0 or fp["need"] < 0 or any(b["times"] < 0 or b["amount"] < 0 for b in fp.get("by_card") or []):
             probs.append("年費減免進度是負的")
+        if any(not re.match(r"^\d{4}-\d{2}$", b["fee_month"]) for b in fp.get("by_card") or []):
+            probs.append("年費減免的收年費月份應為 YYYY-MM")
     elif op == "campaigns":
         if len(val["registered"]) != len(set(val["registered"])):
             probs.append("同一個活動登錄了兩次")

@@ -14,7 +14,7 @@ PERSONAL = re.compile(r"我|剩|還有幾|還能|可以用嗎|能用嗎|有沒�
 HAVE_Q = re.compile(r"^有.{1,12}[嗎么麼]|有沒有")
 GENERIC = {"申請", "現在", "幾次", "多久", "哪裡", "如何", "辦理", "使用", "規定", "條件", "費用", "時間", "方式", "流程", "資格", "說明", "一次", "今年", "這個月"}
 # 商品欄位的白話名稱（商品頁表單上的欄位）
-FIELDS = {"lounge": "機場貴賓室", "pickup": "機場接送", "fee": "年費", "fee_note": "年費", "overseas": "國外回饋", "domestic": "國內回饋", "online": "網購回饋",
+FIELDS = {"lounge": "機場貴賓室", "pickup": "機場接送", "fee": "年費", "fee_note": "年費", "fee_spend": "年費減免門檻", "fee_times": "年費減免門檻", "fee_ebill": "年費減免門檻", "overseas": "國外回饋", "domestic": "國內回饋", "online": "網購回饋",
           "installment_rate": "分期", "reward": "回饋方式", "tier_bonus": "等級加碼", "tier_task": "等級加碼任務", "tier_checks": "等級加碼任務檢查",
           "fx_fee": "國外交易手續費", "fx_fee_note": "國外交易手續費", "apply_url": "申辦入口"}
 PARTS = (("sem", "聽懂說法", "詞庫", "sem", "數據團隊"),

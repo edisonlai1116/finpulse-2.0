@@ -45,7 +45,8 @@ class PausedCardTest(unittest.TestCase):
     def test_named_not_held(self):
         t, _ = self.ask("雙幣那張年費多少", cid="C002")
         self.assertIn("您目前沒有幣倍卡", t)
-        self.assertNotIn("NT$3,000", t)
+        self.assertIn("NT$36,000", t)  # 答的是幣倍卡的條件，不是她手上的 DAWHO 卡（NT$150,000）
+        self.assertNotIn("NT$150,000", t)
         t, _ = self.ask("雙幣那張能刷嗎", cid="C002")
         self.assertIn("您目前沒有幣倍卡", t)
 

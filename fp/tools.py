@@ -330,22 +330,56 @@ def _named_only(ctx):
     return next((k for k in ctx.bank.cards(ctx.cid) if ids and k["id"] == ids[0]), None)
 
 
+FEE_WAIVE_WORDS = ("減免", "免年費", "免收", "免費", "還差", "幾筆", "幾次", "夠", "達標", "門檻", "條件", "怎麼免", "不用繳", "不用付", "要繳嗎", "會收")
+
+
 @tool("fee_status")
 def fee_status(ctx):
-    """年費：點名哪張卡就答那張；沒點名而且持有多張，每張都列（審查：持多張卡問年費減免要列全部）。"""
+    """年費：點名哪張卡就答那張；沒點名而且持有多張，每張都列（審查：持多張卡問年費減免要列全部）。
+    持有的卡再照商品欄位的減免條件（fee_ebill、fee_spend、fee_times，官網〈年費說明〉）對客戶自己的進度：
+    已設電子帳單 → 申請期間免年費；權益系統有累計（收年費前 12 個月刷了幾次、多少錢）→ 已達標或還差幾次／多少錢；
+    查不到累計就只講公開條件，不猜。沒設電子帳單的給「改成電子帳單」入口（同時是 DAWHO 大戶加碼任務的一項就一起說）。"""
     named = _named_only(ctx)
     cards = [named] if named else [k for k in ctx.bank.cards(ctx.cid) if k["id"] in ctx.cfg["products"]]
     other = None if named else _named_product(ctx)  # 點名的是客戶沒有的卡（含用特色指卡）：答那張卡的公開年費，不拿手上的卡來答
     not_held = ""
     if other and other["id"] not in {k["id"] for k in cards}:
         cards, not_held = [{"id": other["id"]}], other.get("short") or other["name"]
+    held = not not_held and any(w in (ctx.text or "") for w in FEE_WAIVE_WORDS)  # 問減免才查個人進度；只問「年費多少」照公開資訊答（不需要權益系統）
+    ebill, eb_unknown = (ctx.soft(None, lambda: bool(ctx.bank.customer(ctx.cid)["ebill"])) if held else (None, False))
+    prog, pg_unknown = (ctx.soft({}, ctx.bank.fee_progress, ctx.cid) if held else ({}, False))
+    by = {b["card"]: b for b in (prog or {}).get("by_card") or []}
     items = []
     for k in cards:
         p = ctx.cfg["products"][k["id"]]
         ctx.access("商品資料庫", "年費", f"{p['name']} {expr.fmt_nt(p['fee']) if p['fee'] else '—'}・{p['fee_note']}")
-        items.append({"name": p["name"], "fee": p["fee"], "note": p["fee_note"]})
+        it = {"name": p["name"], "short": p.get("short") or p["name"], "fee": p["fee"], "note": p["fee_note"], "state": "", "times": 0, "amount": 0,
+              "need_times": int(p.get("fee_times") or 0), "need_amt": int(p.get("fee_spend") or 0), "left": 0, "left_amt": 0, "fee_ym": "", "since": ""}
+        if held and p["fee"]:
+            b = by.get(k["id"])
+            if ebill and p.get("fee_ebill"):
+                it["state"] = "ebill"
+            elif b and (it["need_times"] or it["need_amt"]):
+                m = b["fee_month"]
+                it.update(times=b["times"], amount=b["amount"], fee_ym=f"{m[:4]} 年 {int(m[5:7])} 月", since=f"{int(m[:4]) - 1} 年 {int(m[5:7])} 月")
+                met = (it["need_times"] and b["times"] >= it["need_times"]) or (it["need_amt"] and b["amount"] >= it["need_amt"])
+                it["state"] = "met" if met else "short"
+                if not met:
+                    it.update(left=max(0, it["need_times"] - b["times"]) if it["need_times"] else 0, left_amt=max(0, it["need_amt"] - b["amount"]) if it["need_amt"] else 0)
+            ctx.access("權益系統", f"{it['short']}年費減免", {"ebill": "已設電子帳單，申請期間免年費", "met": f"收年費前 12 個月已刷 {it['times']} 次、{expr.fmt_nt(it['amount'])}，已達標",
+                                                         "short": f"已刷 {it['times']} 次、{expr.fmt_nt(it['amount'])}，還差 {it['left']} 次或 {expr.fmt_nt(it['left_amt'])}"}.get(
+                it["state"], "查不到累計（只答公開條件）" if pg_unknown else "沒有累計資料（只答公開條件）"))
+        items.append(it)
     first = items[0] if items else {"name": "", "fee": 0, "note": ""}
-    return dict(first, items=items, n=len(items), not_held=not_held)
+    ebill_off = held and ebill is False and any(ctx.cfg["products"][k["id"]].get("fee_ebill") and ctx.cfg["products"][k["id"]]["fee"] for k in cards)
+    tier_ebill = False  # 改電子帳單同時是 DAWHO 大戶加碼任務的一項（還沒做的才說）
+    if ebill_off:
+        for k in cards:
+            t = _tier_status(ctx, k["id"], log=False)
+            if t["add"] and any("電子" in x for x in t["missing"]):
+                tier_ebill = True
+    return dict(first, items=items, n=len(items), not_held=not_held, personal=bool(held), ebill_off=bool(ebill_off), tier_ebill=tier_ebill,
+                any_short=any(i["state"] == "short" for i in items), progress_unknown=bool(held and (pg_unknown or eb_unknown)))
 
 
 def _named_product(ctx):

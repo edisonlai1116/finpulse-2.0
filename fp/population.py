@@ -240,6 +240,8 @@ def build(cid, biz):
          "reward": {"month": int(min(cap, bill_amt * 0.025)) if cap else 0, "cap": cap}, "points": (lambda bal: {"balance": bal, "expiring": min(bal, r.choice([0, 0, 500, 2000]))})(r.randint(0, 30000)),  # 快到期的不會比總點數多
          "fee_progress": {"done": 0, "need": 0}, "benefits": {"pickup": 0, "lounge": r.randint(0, 4) if "B" in held else 0},
          "samples": QUESTIONS, "tx": tx, "simulated": True}
+    # 各卡下次收年費的月份：收年費前 12 個月的起點落在有交易明細的月份（上個月或這個月），累計次數才和明細一致；放在最後抽，不影響前面的值
+    c["fee_months"] = {k: "%04d-%s" % (int(mon[:4]) + 1, mon[5:7]) for k, mon in ((k, r.choice(months)) for k in held)}
     with _lock:
         if len(_cache) > 400:
             _cache.clear()

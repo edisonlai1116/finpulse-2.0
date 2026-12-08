@@ -96,7 +96,10 @@ STATEMENT = {"card": F(STR, "帳單所屬卡片代號"), "amount": F(NUM, "本�
 TX = {"date": F(DATE, "交易日"), "merchant": F(STR, "特店名稱"), "category": F(STR, "消費類別"), "amount": F(NUM, "金額（新台幣）"),
       "card": F(STR, "刷哪張卡（卡片商品代號）"), "region": F(STR, "海外交易的國家或地區代碼（國內不帶）", False)}
 BENEFITS = {"remaining": F("obj", "今年各項權益剩餘次數", sub={"pickup": F(INT, "機場接送"), "lounge": F(INT, "機場貴賓室")}),
-            "fee_progress": F("obj", "年費減免進度", sub={"done": F(INT, "已達成次數（或筆數）"), "need": F(INT, "需要幾次；0＝不適用")})}
+            "fee_progress": F("obj", "年費減免進度", sub={"done": F(INT, "已達成次數（或筆數）"), "need": F(INT, "需要幾次；0＝不適用"),
+                                                     "by_card": F("obj[]", "各卡年費減免累計（選填；沒提供時只回答公開的減免條件）", False,
+                                                                  sub={"card": F(STR, "卡片商品代號"), "fee_month": F(STR, "下次收年費的月份 YYYY-MM"),
+                                                                       "times": F(INT, "收年費前 12 個月內目前累計消費次數"), "amount": F(NUM, "同期間累計消費金額（元）")})})}
 CAMPAIGNS = {"registered": F("str[]", "已登錄的活動代號（對應平台活動設定）"),
              "reward": F("obj", "本期加碼回饋", sub={"month": F(NUM, "本期已累積（元）"), "cap": F(NUM, "本期上限（元）")})}
 POINTS = {"balance": F(INT, "點數餘額"), "expiring": F(INT, "即將到期點數")}
@@ -180,6 +183,10 @@ def _type(f, x, path):
         return None if isinstance(x, dict) and all(isnum(y) for y in x.values()) else f"{path} 應為「名稱：數字」"
     if t == "obj":
         return _fields(f["sub"], x, path)
+    if t == "obj[]":
+        if not isinstance(x, list):
+            return f"{path} 應為清單"
+        return [p for i, y in enumerate(x[:100]) for p in _fields(f["sub"], y, f"{path}[{i}]")]
     if t.startswith("enum:"):
         ok = t[5:].split("|")
         return None if x in ok else f"{path} 應為 {'／'.join(ok)} 之一（收到「{str(x)[:20]}」）"
@@ -194,6 +201,8 @@ def openapi(base="https://核心系統閘道"):
             t = f["type"]
             if t == "obj":
                 s = sch(f["sub"])
+            elif t == "obj[]":
+                s = {"type": "array", "items": sch(f["sub"])}
             elif t == "str[]":
                 s = {"type": "array", "items": {"type": "string"}}
             elif t == "map<num>":
@@ -447,8 +456,25 @@ class MockBank:
         return dict(self.customer(cid)["points"])
 
     def fee_progress(self, cid):
+        """年費減免進度。模擬的權益系統：有 fee_months（各卡下次收年費的月份）就照官網「收年費當月前 12 個月」算各卡累計次數與金額，
+        和交易明細一致（客戶自己數得出來）；正式環境由行內權益系統提供 by_card。"""
         self._need("benefits")
-        return dict(self.customer(cid)["fee_progress"])
+        c = self.customer(cid)
+        out = dict(c["fee_progress"])
+        fm = c.get("fee_months") or {}
+        if fm:
+            today = self.cfg["settings"]["business"]["today"] if self.cfg else "9999-12-31"
+            rows = []
+            for k in c.get("cards") or []:
+                m = fm.get(k["id"])
+                if not m:
+                    continue
+                y, mo = int(m[:4]), int(m[5:7])
+                start = "%04d-%02d-01" % (y - 1, mo)  # 收年費當月前 12 個月：去年同月起
+                tx = [t for t in c.get("tx") or [] if t.get("card") == k["id"] and start <= t["date"] < m + "-01" and t["date"] <= today]
+                rows.append({"card": k["id"], "fee_month": m, "times": len(tx), "amount": int(sum(t["amount"] for t in tx))})
+            out["by_card"] = rows
+        return out
 
     def benefits(self, cid):
         self._need("benefits")
