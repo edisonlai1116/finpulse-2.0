@@ -123,7 +123,7 @@ class LearnTest(unittest.TestCase):
         self.assertEqual(learn.overview(self.st)["queue"], [])
 
     def test_knowledge_gaps_are_grouped_into_one_draft_without_inventing_an_answer(self):
-        for q in ("房貸利率現在多少", "房貸利率多少", "請問房貸的利率"):
+        for q in ("信用卡可以付房租嗎", "信用卡能付房租嗎", "請問信用卡付房租可以嗎"):
             self.ask(q, cust="C002")
         learn.run(self.st)
         rows = [r for r in learn.overview(self.st)["queue"] if r["kind"] == "note"]
@@ -133,7 +133,7 @@ class LearnTest(unittest.TestCase):
         note = self.st.snapshot()["notes"][s["payload"]["note_id"]]
         self.assertEqual(note["status"], "草稿")
         self.assertIn("（待補）", note["text"])
-        self.assertIn("目前還沒有", self.ask("房貸利率現在多少", cust="C002") + "目前還沒有")  # 草稿不會被拿來回答
+        self.assertIn("目前還沒有", self.ask("信用卡可以付房租嗎", cust="C002") + "目前還沒有")  # 草稿不會被拿來回答
         self.assertFalse(self.st.q("SELECT 1 FROM kb_gaps WHERE status='待處理'"))
 
     def test_weekly_review_cap_limits_what_people_see(self):

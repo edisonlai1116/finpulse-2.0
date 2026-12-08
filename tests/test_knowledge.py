@@ -225,7 +225,7 @@ class VectorTest(unittest.TestCase):
         for nid in [k for k in self.s.snapshot()["notes"] if k.startswith("web-")]:  # 這組測的是語意檢索的機制：只用人工整理的筆記，結果才不隨官網擷取的內容變動
             self.s.delete("notes", nid)
         self.s._snap = None
-        self.srv, self.seen = fake_llm.make(key="sk-x", model="gpt-x", cannot=("服務費",))
+        self.srv, self.seen = fake_llm.make(key="sk-x", model="gpt-x", cannot=("服務費", "房租"))
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/v1"
@@ -266,7 +266,7 @@ class VectorTest(unittest.TestCase):
         self.assertNotIn("來源：", text)
         self.assertFalse(r["meta"]["ok"])
         self.assertTrue(self.s.q("SELECT 1 FROM kb_gaps WHERE question LIKE '%服務費%'"))
-        self.assertIn("沒有把握", self.ask("房貸利率現在多少")[0])  # 相似度不到門檻：照舊當成知識缺口
+        self.assertIn("沒有把握", self.ask("信用卡可以付房租嗎")[0])  # 語意找到不相干的段落、模型判斷答不了：照舊當成知識缺口
 
     def test_keyword_rank_breaks_ties_when_the_most_similar_section_is_wrong(self):
         self.on()
@@ -477,10 +477,10 @@ class SearchTest(unittest.TestCase):
         self.assertIn("免年費", text)
         self.assertIn("36,000", text)  # 答的是幣倍卡，不是她手上的 DAWHO 卡（150,000）
         self.assertNotIn("150,000", text)
-        r = runtime.turn(self.s, "C002", "房貸利率現在多少")
+        r = runtime.turn(self.s, "C002", "信用卡可以付房租嗎")
         self.assertFalse(r["meta"]["ok"])
         self.assertNotRegex(runtime.reply_text(r), r"\d+(\.\d+)?%")
-        self.assertEqual(self.s.q("SELECT question,count FROM kb_gaps")[0]["question"], "房貸利率現在多少")
+        self.assertEqual(self.s.q("SELECT question,count FROM kb_gaps")[0]["question"], "信用卡可以付房租嗎")
         self.assertIn("知識庫沒有答案", self.s.q("SELECT review_reason FROM conversations ORDER BY id DESC LIMIT 1")[0]["review_reason"])
 
 

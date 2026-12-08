@@ -148,7 +148,7 @@ class PlannerTest(unittest.TestCase):
     def test_high_risk_and_unanswered_are_not_planned(self):
         self.model()
         self.assertNotIn("planner", self.ask("我的卡掉了，還有要先做什麼")["trace"])  # 高風險：轉真人，不交給模型
-        self.assertNotIn("planner", self.ask("房貸利率現在多少，要先準備什麼")["trace"])  # 規則模式沒接住的不由模型補答，缺口照常記錄
+        self.assertNotIn("planner", self.ask("信用卡可以付房租嗎，要先準備什麼")["trace"])  # 規則模式沒接住的不由模型補答，缺口照常記錄
         self.assertNotIn("planner", self.ask("我的點數還有多少")["trace"])           # 一般問題不交給模型（不靠「還有」這類常見字觸發）
 
     def test_vet(self):

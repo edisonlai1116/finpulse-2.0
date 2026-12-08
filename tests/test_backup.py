@@ -43,20 +43,20 @@ class BackupTest(unittest.TestCase):
         a = fresh()
         metrics.simulate(a, 10)  # 模擬流量：不保存
         r1 = runtime.turn(a, "C001", "下週去東京，刷哪張卡最划算？額度夠嗎？", session={})
-        runtime.turn(a, "C002", "房貸利率現在多少", session={})  # 知識缺口
+        runtime.turn(a, "C002", "信用卡可以付房租嗎", session={})  # 知識缺口
         a.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", ("t", r1["conv_id"], "feedback", json.dumps({"value": "down"})))
         t = MemTarget()
         self.assertTrue(backup.save(a, CFG, t))
         self.assertFalse(backup.save(a, CFG, t))  # 沒有新資料：不重寫
         self.assertEqual(len(t.puts), 1)
         data = backup.unpack(t.raw)
-        self.assertEqual([c["text"] for c in data["tables"]["conversations"]], ["下週去東京，刷哪張卡最划算？額度夠嗎？", "房貸利率現在多少"])
+        self.assertEqual([c["text"] for c in data["tables"]["conversations"]], ["下週去東京，刷哪張卡最划算？額度夠嗎？", "信用卡可以付房租嗎"])
         self.assertEqual({e["conv_id"] for e in data["tables"]["traces"]}, {c["id"] for c in data["tables"]["conversations"]})
         # 換版：全新的資料庫（新版設定），從備份放回來；模擬流量不再產生
         b = fresh()
         counts = backup.restore_on_start(b, CFG, t)
         self.assertEqual(counts["conversations"], 2)
-        self.assertEqual(b.q("SELECT question FROM kb_gaps")[0]["question"], "房貸利率現在多少")
+        self.assertEqual(b.q("SELECT question FROM kb_gaps")[0]["question"], "信用卡可以付房租嗎")
         self.assertTrue(b.q("SELECT 1 FROM events WHERE type='feedback' AND conv_id=?", (r1["conv_id"],)))
         self.assertTrue(b.q("SELECT spans FROM traces WHERE conv_id=?", (r1["conv_id"],)))
         self.assertTrue(b.q("SELECT 1 FROM audit WHERE action='還原測試紀錄'"))

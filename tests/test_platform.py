@@ -108,8 +108,8 @@ class EngineTest(unittest.TestCase):
         r = runtime.turn(self.s, "C002", "今天天氣如何", log=True, session={})
         self.assertTrue(r["meta"]["ok"] and r["meta"]["out_of_scope"])
         self.assertIn("不在我能協助的範圍", runtime.reply_text(r))
-        runtime.turn(self.s, "C002", "房貸利率現在多少", log=True, session={})
-        self.assertEqual([g["question"] for g in self.s.q("SELECT question FROM kb_gaps")], ["房貸利率現在多少"])
+        runtime.turn(self.s, "C002", "信用卡可以付房租嗎", log=True, session={})
+        self.assertEqual([g["question"] for g in self.s.q("SELECT question FROM kb_gaps")], ["信用卡可以付房租嗎"])
         self.assertEqual(len(self.s.q("SELECT 1 FROM events WHERE type='out_of_scope'")), 1)
         # 設定可改：拿掉範圍詞就回到原本的行為（記成缺口）
         host = dict(self.s.snapshot()["settings"]["host"], scope_words=[])
@@ -419,10 +419,10 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(any(sp["name"].startswith("execute_tool ") for sp in spans))
 
     def test_demo_script_questions_count_as_simulated(self):
-        code, r = self.call("POST", "/api/chat", {"customer": "C002", "text": "房貸利率現在多少", "demo": True})
+        code, r = self.call("POST", "/api/chat", {"customer": "C002", "text": "信用卡可以付房租嗎", "demo": True})
         self.assertEqual(code, 200)
         self.assertEqual(server.STORE.q("SELECT simulated FROM conversations WHERE id=?", (r["conv_id"],))[0]["simulated"], 1)
-        self.assertTrue(server.STORE.q("SELECT 1 FROM kb_gaps WHERE question='房貸利率現在多少'"))  # 知識缺口照記（示範第 2 段要用）
+        self.assertTrue(server.STORE.q("SELECT 1 FROM kb_gaps WHERE question='信用卡可以付房租嗎'"))  # 知識缺口照記（示範第 2 段要用）
         code, r = self.call("POST", "/api/chat", {"customer": "C002", "text": "這期帳單多少"})
         self.assertEqual(server.STORE.q("SELECT simulated FROM conversations WHERE id=?", (r["conv_id"],))[0]["simulated"], 0)
 

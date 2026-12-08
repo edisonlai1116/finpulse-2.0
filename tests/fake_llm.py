@@ -159,7 +159,7 @@ def make(port=0, mode="good", key="", model="gemma4:e4b", learn=None, strict=Fal
                 ans = {"relevant": True, "faithful": not added, "rules": [{"n": i + 1, "ok": not (i == 0 and bad1)} for i in range(n)], "why": "保證核准" if bad1 else "自行添加內容" if added else ""}
                 return self._send(200, {"choices": [{"message": {"role": "assistant", "content": json.dumps(ans, ensure_ascii=False)}}], "usage": {"total_tokens": 60}})
             if "知識庫的編輯助手" in system:  # 替知識缺口取標題
-                return self._send(200, {"choices": [{"message": {"role": "assistant", "content": json.dumps({"title": "房貸利率"}, ensure_ascii=False)}}], "usage": {"total_tokens": 20}})
+                return self._send(200, {"choices": [{"message": {"role": "assistant", "content": json.dumps({"title": "信用卡付房租"}, ensure_ascii=False)}}], "usage": {"total_tokens": 20}})
             q_, data_ = user.split("問題：")[-1], user.split("問題：")[0]
             qbig = {q_[i:i + 2] for i in range(len(q_) - 1) if re.fullmatch(r"[\u4e00-\u9fff]{2}", q_[i:i + 2])} - {"多少", "什麼", "可以", "現在", "怎麼", "請問", "有沒", "沒有", "一下", "哪張", "哪些", "如何"}
             unrelated = bool(qbig) and not any(b in data_ for b in qbig)  # 像真的模型一樣：資料裡一個相關的詞都沒有，就說答不了

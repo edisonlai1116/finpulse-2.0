@@ -360,7 +360,7 @@ ACT_CODES = {"mute_nudges": "notify.mute", "unmute_nudges": "notify.unmute", "se
 LINK_CODES = {"前往掛失": "card.lost", "查看活動入口": "campaign.register", "看兌換商品": "points.redeem", "前往投資理財": "wealth.home",
               "前往換匯": "fx.exchange", "查看使用方式": "benefit.howto", "申請分期": "installment.apply", "申請臨時調額": "limit.temp_raise",
               "申請額度調整": "limit.adjust", "看全部信用卡": "card.catalog", "設定自動扣繳": "autopay.setup", "預約機場接送": "benefit.airport_pickup",
-              "前往繳卡費": "bill.pay"}
+              "前往繳卡費": "bill.pay", "前往存款與貸款服務": "bank.services"}
 
 
 def feature_code(n, cat, acfg=None, cfg=None):

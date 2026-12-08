@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
 from fp import evals  # noqa: E402
 
-BASELINE = 174  # t05 依設計不過；新增題目答對後把這個數字往上調
+BASELINE = 177  # t05 依設計不過；新增題目答對後把這個數字往上調
 
 
 def main():

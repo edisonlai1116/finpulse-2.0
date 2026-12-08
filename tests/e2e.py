@@ -480,7 +480,7 @@ async def main():
         print("評測：先", before, "→ 後", await pg.inner_text(".kpi:not(#rtcard .kpi) b >> nth=0"))
 
         # 10 上方「模型」按鈕：只填公司端點（LiteLLM 式）的 Base URL 與金鑰 → 自動讀模型清單選一個 → 測試
-        gw, gseen = fake_llm.make(key="sk-team", model="gpt-team", strict=True, learn={"首爾": "R_KR"})
+        gw, gseen = fake_llm.make(key="sk-team", model="gpt-team", strict=True, learn={"首爾": "R_KR"}, cannot=("房租",))
         await pg.click("#llmchip")
         await pg.wait_for_selector("#lq_url")
         await pg.fill("#lq_url", f"http://127.0.0.1:{gw.server_address[1]}")
@@ -502,7 +502,7 @@ async def main():
         for _ in range(3):
             t = await ask("下個月去首爾刷哪張卡")
         assert "還不確定是哪個地區" in t, t
-        for q in ("房貸利率現在多少", "房貸利率多少"):
+        for q in ("信用卡可以付房租嗎", "信用卡能付房租嗎"):
             await ask(q)
         await open_("learn")
         await pg.click("button:has-text('立即學習一次')")
