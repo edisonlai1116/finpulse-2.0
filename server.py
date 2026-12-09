@@ -444,10 +444,18 @@ def _v1(h, method, path):
         if method == "GET" and path == "/v1/recommendation":  # App 首頁要顯示的推薦（已套用分批上線的分組）
             q = h.query
             try:
-                top = runtime.home(STORE, apigw.customer_of(client, q, h.headers), "cust")["top"]
+                hm = runtime.home(STORE, apigw.customer_of(client, q, h.headers), "cust")
             except KeyError:
                 raise apigw.ApiError(404, "customer_not_found", "找不到這位客戶")
-            return 200, {"recommendation": apigw.public_reco(top)}, apigw.key_headers(cfg, client)
+            if hm.get("insights"):  # 「為您整理」：App 拿到就算看到（只記規則代號）
+                talk.log(STORE, [x["id"] for x in hm["insights"]], "shown", sim=False, cid=apigw.customer_of(client, q, h.headers))
+            return 200, {"recommendation": apigw.public_reco(hm["top"]), "insights": apigw.public_insights(hm.get("insights"))}, apigw.key_headers(cfg, client)
+        if method == "POST" and path == "/v1/events" and b.get("type") == "insight_click":  # 「為您整理」被點了（App 接著把 ask 用 /v1/chat 送出）
+            rid = str(b.get("insight_id") or "")
+            if not apigw.customer_of(client, b, h.headers) or rid not in cfg.get("talks", {}):
+                raise apigw.ApiError(400, "bad_request", "insight_click 需要 customer_id（或客戶權杖）與 insight_id")
+            talk.log(STORE, [rid], "tap", sim=False)
+            return 200, {"ok": True}, apigw.key_headers(cfg, client)
         if method == "POST" and path == "/v1/events":  # App 回報推薦被看到或被點擊（分批上線比較兩組用）
             kind = {"impression": "shown", "click": "click", "conversion": "convert"}.get(b.get("type"))
             cid, oid = apigw.customer_of(client, b, h.headers), str(b.get("offer_id") or "")
@@ -554,7 +562,7 @@ def _app_event(cfg, cid, oid, kind, simulated):
         funnel.click(STORE, cfg, cid, oid, "app", None, simulated)
     else:  # 看到：App 只送推薦代號，規則與客群照這位客戶現在的首頁推薦算（不是這則就只記代號）
         try:
-            h = runtime.home(STORE, cid, "cust", cfg=cfg)
+            h = runtime.home(STORE, cid, "cust", cfg=cfg, insights=False)
         except KeyError:
             h = {}
         top, f = h.get("top"), h.get("features") or {}
@@ -1370,9 +1378,12 @@ def home(req):
     fo = bool(req.user.get("front_only"))
     # 分批上線的曝光：只算試用同仁在客戶 App 看到的；後台同仁預覽不算（正式環境由 App 經 /v1/events 回報）
     res = runtime.home(STORE, req.query["customer"], chan, log=fo and chan == "cust", funnel_via="home" if chan == "cust" else "", funnel_sim=not fo)  # 成效漏斗：後台同仁預覽首頁標模擬
+    if chan == "cust" and res.get("insights"):  # 「為您整理」被看到：只記規則代號（後台同仁預覽標模擬），算各則的點擊率
+        talk.log(STORE, [x["id"] for x in res["insights"]], "shown", sim=not fo, cid=req.query["customer"])
     if fo:  # 試用同仁只拿要顯示的內容，不給推薦原因、分數、分組與客戶特徵
         top = res.get("top")
-        res = {"top": {k: top[k] for k in ("offer", "offer_id", "text", "cta", "rule", "type", "goal") if k in top} if top else None}
+        res = {"top": {k: top[k] for k in ("offer", "offer_id", "text", "cta", "rule", "type", "goal") if k in top} if top else None,
+               "insights": res.get("insights") or []}
     return res
 
 
@@ -1383,6 +1394,12 @@ def events(req):
         own = STORE.q("SELECT session_id FROM conversations WHERE id=?", (b.get("conv_id"),)) if b.get("conv_id") else []
         if not own or own[0]["session_id"] != b.get("session_id"):
             raise Http(403, "只能評價自己這段對話的回覆")
+    if b.get("type") == "insight":  # 「為您整理」被點了：只收規則代號，模擬與否由伺服器依身分判斷（後台同仁預覽算模擬）
+        rid = str((b.get("data") or {}).get("rule") or "")
+        if rid not in STORE.snapshot().get("talks", {}):
+            raise Http(400, "找不到這則話題")
+        talk.log(STORE, [rid], "tap", sim=not (getattr(req, "user", None) or {}).get("front_only"))
+        return {"ok": True}
     STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), b.get("conv_id"), b["type"], json.dumps(b.get("data") or {}, ensure_ascii=False)))
     d = b.get("data") or {}
     if b["type"] == "cta_click" and d.get("offer"):  # 推薦被點了：有灰度在跑的話，記在客戶分到的那一組
@@ -2234,6 +2251,8 @@ def customer(req, cid):
             "campaigns": camps, "reco": {"list": rec["list"], "excluded": [e for e in rec["excluded"] if not e.get("silent")]},
             "graph": {"affinity": graph.affinity(cfg, bank, cid, f)[:4], "scorer": graph.SCORER_NAME},
             "talk": talk.points(cfg, bank, cid, f),  # 行員助理「最近該聊什麼」（試用同仁的精簡輪廓不給）
+            "app_talk": talk.app_view(talk.points(cfg, bank, cid, f, limit=talk.CUST_SHOW, app=True, muted=proactive.muted(STORE, cid),
+                                                       skip_offer=rec["list"][0]["offer_id"] if rec["list"] else "", skip_text=rec["list"][0]["text"] if rec["list"] else "")),  # 同一位客戶在 App「為您整理」看到的（話題頁試看）
             "nudge_off": [dict(v, topic=k) for k, v in proactive.muted(STORE, cid).items()]}  # 客戶說過不要再提醒的類別（跨對話記住）
 
 
@@ -2651,6 +2670,12 @@ def rollouts_simulate(req, rid):
 @route("GET", "/api/nudge-stats")
 def nudges_stats(req):
     return proactive.stats(STORE, STORE.snapshot())
+
+
+@route("GET", "/api/talk-stats")
+def talk_stats(req):
+    """「為您整理」各則在客戶 App 被看到、被點的次數（行員話題頁的成效欄）。"""
+    return {"by_rule": talk.stats(STORE)}
 
 
 @route("GET", "/api/live")

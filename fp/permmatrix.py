@@ -168,6 +168,7 @@ LABELS = {
     "POST /api/funnel/convert": ("客戶資料與對話", "示範 App 頁面：客戶完成申辦或登錄"),
     "POST /api/funnel/simulate": ("示範工具", "模擬推薦成效流量"),
     "GET /api/nudge-stats": ("其他畫面資料", "檢視主動提醒統計"),
+    "GET /api/talk-stats": ("其他畫面資料", "檢視「為您整理」看到與點擊次數"),
     "GET /api/live": ("其他畫面資料", "即時看板"),
     "POST /api/simulate": ("示範工具", "產生模擬流量"),
     "POST /api/reset": ("示範工具", "重置示範資料"),

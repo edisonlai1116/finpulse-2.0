@@ -236,7 +236,7 @@ def simulate(store, cfg, n=2000, seed=5, budget_s=8.0):
         if cid in seen:
             continue
         seen.add(cid)
-        h = runtime.home(store, cid, cfg=cfg)
+        h = runtime.home(store, cid, cfg=cfg, insights=False)
         top, f = h.get("top"), h.get("features") or {}
         if not top:
             continue

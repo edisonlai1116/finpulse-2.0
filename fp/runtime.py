@@ -940,9 +940,10 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                      "tokens": usage["tokens"], "latency_ms": usage["latency_ms"], "cost": usage["cost"]}}
 
 
-def home(store, cid, channel="cust", cfg=None, log=False, funnel_via="", funnel_sim=False):
+def home(store, cid, channel="cust", cfg=None, log=False, funnel_via="", funnel_sim=False, insights=True):
     """首頁的個人化推薦（還沒開口問之前）。log=True 是客戶真的打開首頁：有灰度在跑的推薦要記一次曝光。
-    funnel_via：要記進成效漏斗時填來源（home）；funnel_sim：後台同仁預覽、模擬流量標模擬。"""
+    funnel_via：要記進成效漏斗時填來源（home）；funnel_sim：後台同仁預覽、模擬流量標模擬。
+    insights=False：只要推薦（模擬幾千位客戶、回報曝光時不用算「為您整理」）。"""
     cfg, arms = ab_rollout.apply(cfg or store.snapshot(), cid)
     bank = connectors.bank(cfg)
     try:
@@ -962,6 +963,14 @@ def home(store, cid, channel="cust", cfg=None, log=False, funnel_via="", funnel_
         arm = next((ab_rollout.ARMS[arms[k]] for k in arms if cfg["rollouts"][k]["coll"] == "offers" and cfg["rollouts"][k]["target"] == top["offer_id"]), "")
         funnel.shown(store, cid, top["offer_id"], top["rule_id"], f.get("segment", ""), f.get("tone", ""), funnel_via, None, funnel_sim, arm, f.get("personas", []))
     out = {"top": top, "features": rec["features"]}
+    if channel == "cust" and insights:  # 「為您整理」：和行員話題同一套訊號與規則，只列填了客戶說法的；客戶說過不要再提醒的類別不列
+        from . import talk, proactive
+        try:
+            got = talk.points(cfg, bank, cid, rec["features"], limit=talk.CUST_SHOW, app=True, muted=proactive.muted(store, cid),
+                              skip_offer=top["offer_id"] if top else "", skip_text=top["text"] if top else "")  # 上方「為您推薦」已經在講的那件事不重複
+            out["insights"] = talk.app_view(got)
+        except Exception:  # noqa: BLE001 —— 整理不出來就不放，不能讓首頁壞掉
+            out["insights"] = []
     if rec.get("down"):  # 帳務、權益或活動查不到：要用到它的推薦先不推，其他照常（畫面可標「部分資料」）
         out["partial"] = [connectors.SYSTEMS[s]["name"] for s in rec["down"] if s in connectors.SYSTEMS]
     return out

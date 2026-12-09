@@ -413,7 +413,7 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chat_rat
             if cid in seen:
                 continue
             seen.add(cid)
-            top = runtime.home(store, cid, cfg=cfg)["top"]
+            top = runtime.home(store, cid, cfg=cfg, insights=False)["top"]
             if top and top["offer_id"] == r["target"]:
                 picked.append(cid)
                 rule_of[cid] = top["rule_id"]

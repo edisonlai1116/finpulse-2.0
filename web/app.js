@@ -556,6 +556,12 @@ async function send(t) {
     if (done && byVoice && S.voiceOn && !S.demoing && voiceCaps().stt) listen();
   }
 }
+/* 客戶 App 首頁「為您整理」（像 Erica 的 Insights）：和行員話題同一套訊號與規則，只列 PM 填了客戶說法的；點了就幫客戶把那句話問助理 */
+function insHtml() {
+  const ins = (S.home && S.home.insights) || [];
+  if (!ins.length) return '';
+  return `<div class="ins"><div class="ih">為您整理<small>依您的帳戶與消費</small></div>${ins.map(x => `<div class="ii${x.kind === 'market' ? ' mk' : ''}"><span class="ic">${x.kind === 'market' ? '📈' : '💡'}</span><div><p>${esc(x.text)}</p>${x.kind === 'market' ? `<small>${esc(x.source || '')}${x.date ? '・' + esc(String(x.date).slice(5).replace('-', '/')) : ''}</small>` : ''}${x.ask ? `<button class="ia" data-i="${esc(x.id)}" data-q="${esc(x.ask)}" data-fp="${ONK}" data-onclick="A.insight(this.dataset.i,this.dataset.q)">${esc(x.ask)} ›</button>` : ''}</div></div>`).join('')}</div>`;
+}
 function blocksHtml(blocks) {
   return blocks.map(b => `<p class="${b.kind === 'note' ? 'nt' : b.kind === 'followup' ? 'fq' : ''}">${rich(b.text)}</p>`).join('');
 }
@@ -614,7 +620,7 @@ function renderFront() {
   <div class="fl">
     <button class="b g appback" data-fp="${ONK}" data-onclick="A.shell(false)">📱 回到 App 畫面</button>
     ${chanOk('staff') ? `<div class="seg2"><button class="${staff ? '' : 'on'}" data-fp="${ONK}" data-onclick="A.chan('cust')">客戶 App</button><button class="${staff ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.chan('staff')">行員助理</button></div>` : ''}
-    ${staff && !p.limited && talkHtml(p.talk) ? `<div class="card pf tkc"><div class="h2">最近該聊什麼<small>行員參考・由客戶資料算出</small></div>${talkHtml(p.talk)}<div class="mut sm">說法與順序在「推薦與文案 → 行員話題」調整；開場白是建議，不會自動送給客戶。</div></div>` : ''}
+    ${staff && !p.limited && talkHtml(p.talk) ? `<div class="card pf tkc"><div class="h2">最近該聊什麼<small>行員參考・由客戶資料算出</small></div>${talkHtml(p.talk)}<div class="mut sm">說法與順序在「推薦與文案 → 個人化話題」調整；開場白是建議，不會自動送給客戶。</div></div>` : ''}
     ${introHtml(staff)}
     <div class="h2">選擇示範客戶<small>模擬資料</small></div><div class="cus">${cl}</div>
     ${frontOnly() ? '' : `<div class="kv2"><input type="text" id="cq" placeholder="其他客戶編號 1–${S.boot.population.toLocaleString()}" value="${S.cust[0] === 'S' ? S.cust : ''}" data-fp="${ONK}" data-onkeydown="if(event.key==='Enter')A.cust(this.value)" style="flex:1"><button class="b l" data-fp="${ONK}" data-onclick="A.cust($('cq').value)">載入</button></div>`}
@@ -640,12 +646,12 @@ function renderFront() {
     ${p.cards.some(k => k.frozen) ? `<div class="frz">🔒 ${p.cards.filter(k => k.frozen).map(k => esc(k.name)).join('、')}已暫停交易，新的刷卡會被拒絕。${staff ? '' : '要恢復時跟我說「恢復這張卡」。'}</div>` : ''}
     ${top ? `<div class="bn"><div class="t">${staff ? '這位客戶的首選推薦' : '為您推薦'}${frontOnly() ? '' : `<span class="tag m" title="推薦規則名稱（示範用，客戶看不到）">${esc(top.rule)}</span>`}${top.rollout ? `<span class="tag g" title="示意標記，正式 App 不顯示">試用・${esc(top.rollout.arm)}</span>` : ''}</div><div class="x">${esc(top.text)}</div><button class="cta" data-a="${esc(top.cta)}" data-o="${esc(top.offer)}" data-g="${esc(top.goal || '')}" data-fp="${ONK}" data-onclick="A.cta(null,this.dataset.a,this.dataset.o,this.dataset.g)">${esc(top.cta)}</button></div>` : `<div class="bn" style="border-style:dashed;border-color:#B8C1CE;background:#fff"><div class="t" style="color:var(--mut)">${quiet ? '先處理您的問題，這段對話不推薦商品' : S.home.core_down ? '暫時查不到您的資料，推薦稍後再顯示' : `目前沒有適合的推薦${p.profile.consent ? '' : '（客戶未同意行銷）'}`}</div></div>`}
     ${discHtml(staff)}${whoMenu(c)}
-    <div class="ms" id="ms">${msgs || `<div class="empty">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
+    <div class="ms" id="ms">${msgs || `${staff ? '' : insHtml()}<div class="empty${!staff && ((S.home || {}).insights || []).length ? ' es' : ''}">${staff ? '輸入客戶的問題，取得建議話術' : '嗨 ' + c.name + '，可以問我信用卡的問題'}<br>或點下方的範例問題</div>`}</div>
     <div class="chips">${c.samples.map(q => `<button data-q="${esc(q)}" data-fp="${ONK}" data-onclick="send(this.dataset.q)">${esc(q)}</button>`).join('')}${staff ? '<button data-q="最近日圓走勢怎麼樣？" data-fp="' + ONK + '" data-onclick="send(this.dataset.q)">最近日圓走勢怎麼樣？</button>' : ''}</div>
     <div class="inp"><input id="q" type="text" placeholder="輸入問題，例如：下週去東京刷哪張卡？" data-fp="${ONK}" data-onkeydown="if(event.key==='Enter')send()">${!staff && voiceCaps().stt ? `<button class="mic${VC.listening ? ' rec' : ''}" id="micb" title="用說的問" data-fp="${ONK}" data-onclick="A.mic()">🎤</button>` : ''}<button class="b g" data-fp="${ONK}" data-onclick="send()">送出</button></div>
   </div>
   <div class="card tr"><div class="th"><div class="h2">Agent 執行軌跡<small>這一則回覆是怎麼產生的</small>${S.trace && S.trace.conv_id ? `<span class="r"><button class="b l s" data-fp="${ONK}" data-onclick="A.convo(${S.trace.conv_id})">完整追蹤 #${S.trace.conv_id}</button></span>` : ''}</div></div><div class="tb">${S.trace ? traceHtml(S.trace.trace) : '<div class="empty">送出問題後，這裡會顯示每一步：<br>輸入護欄 → 聽懂 → 選 Agent 與情境 → 查資料 → 比較 → 個人化推薦 → 輸出護欄 → 回覆</div>'}</div></div>`;
-  const m = $('ms'); if (m) m.scrollTop = m.scrollHeight;
+  const m = $('ms'); if (m) m.scrollTop = S.msgs.length ? m.scrollHeight : 0;  // 還沒開始對話：停在最上面（「為您整理」從頭看）
   if (innerWidth <= 820 && S.msgs.length) document.querySelector('.ph').scrollIntoView({block: 'start'});  // 手機：送出後把對話框捲到畫面內，輸入框保持可見
 }
 // 對話開場的 AI 揭露：有接模型才寫「由 AI 產生」；沒接模型時照實說「依核准規則與資料產生」——兩種都要讓客戶知道是自動回覆、不是真人（審查 R13）
@@ -1192,8 +1198,9 @@ const DEMOS = [
       const q = o.queue.find(x => x.kind === 'glossary' && x.payload.term === '熊貓');
       return {say: o.ran.auto ? `平台自己提出「把熊貓歸入外送平台」，重問舊問題、跑題庫確認沒退步後自動套用（${o.ran.auto} 件）。下方「已自動套用」可以撤回。` : q ? '平台提出了「把熊貓歸入外送平台」，還在等人審核（上方清單）。按右邊的按鈕採用。' : '「熊貓」之前已經學會了（看下方「已自動套用」或「最近處理的建議」）。',
         btn: q && !o.ran.auto ? '採用，回前台再問一次' : '回前台再問一次', fn: async () => { if (q && !o.ran.auto) await api('POST', `/api/learn/${q.id}/accept`, {}); await again(); }}; }},
-  {t: '因人而異的推薦，算得出帶來幾件申辦', d: '切換陳小姐、王先生，看首頁推薦不同 → 王先生點推薦、送出申辦 → 陳專員在「成效」看哪條規則最有效、哪群客戶沒反應。', done: '兩位客戶的首頁推薦不同：依資產、消費、持卡與行銷同意決定。推薦被看到、被點、帶來幾件申辦，都依規則與客群算得出來。',
-    run: async () => { say('客戶：陳小姐'); await toFront('C002'); await wait(1800); say('客戶：王先生'); await toFront('C003'); await wait(1200);
+  {t: '因人而異的推薦，算得出帶來幾件申辦', d: '切換陳小姐、王先生，看首頁推薦不同 → 王先生點推薦、送出申辦 → 陳專員在「成效」看哪條規則最有效、哪群客戶沒反應。', done: '兩位客戶的首頁推薦不同：依資產、消費、持卡與行銷同意決定。推薦下方的「為您整理」也因人而異（活動快到期、出國前、額度、點數、常刷的通路、依目的地挑的市場資訊），說法與開關 PM 在「推薦與文案 → 個人化話題」改，和行員助理的「最近該聊什麼」同一套規則。推薦被看到、被點、帶來幾件申辦，都依規則與客群算得出來。',
+    run: async () => { const insSay = who => { const ins = (S.home && S.home.insights) || []; return ins.length ? `${who}：推薦下方的「為您整理」${ins.length} 則——${ins.filter(x => x.kind !== 'market').map(x => x.text.replace(/[，,；;].*$/, '')).join('；')}${ins.some(x => x.kind === 'market') ? '；另有依 Persona 挑的市場資訊' : ''}。點一下就幫客戶問助理` : who; };
+      await toFront('C002'); say(insSay('客戶：陳小姐')); await wait(2600); await toFront('C003'); say(insSay('客戶：王先生')); await wait(2400);
       const funnelStep = async () => { $('drawer').classList.remove('on'); say('王先生點了首頁推薦 → 帶到 App 既有的申辦頁 → 送出申辦（App 回報平台）'); await toFront('C003'); await wait(600);
         const top = S.home && S.home.top; if (!top) throw new Error('王先生首頁沒有推薦');
         A.cta(null, top.cta, top.offer, top.goal); await wait(1800); const r = await A.ctaDone(top.offer); await wait(1200);
@@ -1357,7 +1364,7 @@ const DEMOS = [
       if (a.status !== '已上架') { say('外匯 Agent 還是草稿：李分析師送單上架（同第 7 段）'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(800);
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(700); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(700); } }
       say('切換到行員助理：理專陪林先生'); await toFront('C001'); await unfreezeDemo(); A.chan('staff'); await wait(700);
-      if (innerWidth > 820) { say('先看左上「最近該聊什麼」：平台從林先生的資料算出該聊的事——活動 12/31 到期還沒完成、剛訂了機票住宿、幣倍卡額度只剩約兩成，每則附依據與建議開場白；說法與順序 PM 在「推薦與文案 → 行員話題」就能改'); await wait(3600); }
+      if (innerWidth > 820) { say('先看左上「最近該聊什麼」：平台從林先生的資料算出該聊的事——活動 12/31 到期還沒完成、剛訂了機票住宿、幣倍卡額度只剩約兩成，每則附依據與建議開場白；說法與順序 PM 在「推薦與文案 → 個人化話題」就能改'); await wait(3600); }
       await askQ('下週去東京大概刷 5 萬，刷哪張卡最划算？', 1400); await askQ('那匯率現在多少？', 1800); await askQ('那最近走勢怎麼樣？', 1800);
       return {say: (innerWidth <= 820 ? '每則上方' : '每則上方與右邊執行軌跡') + '的「Agent 交接」：信用卡 Agent → 外匯 Agent（帶過去：地區 日本）→ 市場資訊 Agent。後兩句都沒說日本，答案仍是日圓與日本的市場重點。', btn: '再問額度：交回信用卡 Agent',
         fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。',
@@ -1972,7 +1979,7 @@ const P = {
   async reco() {
     await need('rules', 'offers', 'skills', 'settings', 'guardrails');
     const tab = S.tab.reco || 'r', biz = byId('settings', 'business');
-    const tabs = `<div class="seg2" style="width:800px">${[['r', '推薦規則'], ['f', '成效'], ['o', '推薦內容與文案'], ['n', '主動提醒'], ['t', '行員話題'], ['g', '分批上線']].map(t => `<button class="${tab === t[0] ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.tabs('reco','${t[0]}')">${t[1]}</button>`).join('')}</div>`;
+    const tabs = `<div class="seg2" style="width:800px">${[['r', '推薦規則'], ['f', '成效'], ['o', '推薦內容與文案'], ['n', '主動提醒'], ['t', '個人化話題'], ['g', '分批上線']].map(t => `<button class="${tab === t[0] ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.tabs('reco','${t[0]}')">${t[1]}</button>`).join('')}</div>`;
     const banned = D.guardrails.filter(g => g.type === 'output_banned' && g.enabled).flatMap(g => g.words);
     const sim = async () => { const id = S.sel.rc || S.cust, p = await api('GET', '/api/customer/' + id), pop = await api('GET', '/api/population');
       return `<div class="card dt"><div class="h2">模擬：這位客戶會看到什麼<small>為什麼推、為什麼不推</small><span class="r"><div class="seg2">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.sel('rc','${k.id}')">${esc(k.name)}</button>`).join('')}</div></span></div>
@@ -1984,15 +1991,21 @@ const P = {
     if (tab === 'g') return head('推薦與文案', '新文案先給一小部分客戶試用，看數字再決定全面上線或改回原版；同一位客戶永遠看到同一版，改回原版立即生效', tabs) + await rolloutPage();
     if (tab === 't') {
       await need('talks', 'offers'); const sigs = {camp_ending: '活動快到期、還沒完成', travel_soon: '最近訂了機票或住宿', limit_tight: '額度快用完', spend_up: '某類消費變多', spend_top: '某類消費占很大比例', points_expiring: '點數快到期', benefit_left: '權益今年還沒用完', no_autopay: '還沒設自動扣繳', market: '市場話題（依 Persona 挑）'};
-      const id = S.sel.tk || S.cust || 'C001', pv = await api('GET', '/api/customer/' + id).catch(() => ({}));
-      const page = await collPage({coll: 'talks', title: '推薦與文案', desc: '行員打開客戶時，「最近該聊什麼」列哪些話題、怎麼說：平台依客戶資料算出訊號，這裡決定要不要提、順序與開場白', wide: true, del: true,
-        spec: [['name', '話題名稱', 'text'], ['signal', '什麼時候提', 'select', Object.entries(sigs)], ['priority', '優先序', 'number', null, '數字越大越先列；一次最多列 3 則＋1 則市場話題'], ['enabled', '狀態', 'bool', '啟用'],
-          ['when', '另外的條件（可空白）', 'expr', null, '可用 f（客戶特徵，例如 \'旅遊族\' in f.personas、f.segment == \'高資產\'）與 s（這個訊號查到的資料，例如 s.points >= 1000）'], ['topics', '市場話題的主題', 'tags', null, '只有「市場話題」用得到：JP、KR、FX、ALL'],
-          ['text', '行員看到的重點', 'textarea', 2, '可用 {s.…} 帶入這個訊號查到的資料（例如活動快到期有 {s.name}、{s.end|md}；點數快到期有 {s.points|num}），寫到這個訊號沒有的欄位時，存檔會列出可用的欄位；存檔前會拿三位示範客戶試算'], ['say', '建議開場白', 'textarea', 2, '給行員參考，不會自動送給客戶'], ['offer', '相關的推薦內容（可空白）', 'select', () => [['', '—']].concat(D.offers.map(o => [o.id, o.name]))]],
+      const id = S.sel.tk || S.cust || 'C001', [pv, ts] = await Promise.all([api('GET', '/api/customer/' + id).catch(() => ({})), api('GET', '/api/talk-stats').catch(() => ({by_rule: {}}))]);
+      const appCol = r => { if (!(r.cust || '').trim()) return '<span class="mut sm">只給行員</span>'; const x = ts.by_rule[r.id] || {};
+        return `<span class="tag b">App 也顯示</span><div class="sm">${x.shown ? `看到 ${x.shown.toLocaleString()} 次・點 ${x.tap.toLocaleString()} 次（${x.rate}%）<span class="mut">・同一位客戶一天只算一次看到</span>` : '<span class="mut">客戶還沒看過</span>'}</div>${x.sim_shown ? `<div class="mut sm">另有示範預覽 ${x.sim_shown.toLocaleString()} 次，不算在內</div>` : ''}`; };
+      const page = await collPage({coll: 'talks', title: '推薦與文案', desc: '同一套訊號與規則用在兩個地方：行員打開客戶時的「最近該聊什麼」，以及客戶打開 App 首頁的「為您整理」（填了客戶說法才顯示）。平台依客戶資料算出訊號，這裡決定要不要提、順序與說法', wide: true, del: true,
+        spec: [['name', '話題名稱', 'text'], ['signal', '什麼時候提', 'select', Object.entries(sigs)], ['priority', '優先序', 'number', null, '數字越大越先列；行員一次最多列 3 則、客戶 App 最多 2 則，另各加 1 則市場話題'], ['enabled', '狀態', 'bool', '啟用'],
+          ['when', '另外的條件（可空白）', 'expr', null, '可用 f（客戶特徵，例如 \'旅遊族\' in f.personas、f.segment == \'高資產\'）與 s（這個訊號查到的資料，例如 s.points >= 1000）'], ['topics', '市場話題的主題', 'tags', null, '只有「市場話題」用得到：DEST（客戶最近訂的旅遊目的地，例如訂了東京住宿就先挑日本的內容）、JP、KR、FX、ALL'],
+          ['text', '行員看到的重點', 'textarea', 2, '可用 {s.…} 帶入這個訊號查到的資料（例如活動快到期有 {s.name}、{s.end|md}；點數快到期有 {s.points|num}），寫到這個訊號沒有的欄位時，存檔會列出可用的欄位；存檔前會拿三位示範客戶試算'], ['say', '建議開場白', 'textarea', 2, '給行員參考，不會自動送給客戶'],
+          ['cust', '客戶 App「為您整理」看到的說法（空白＝只給行員）', 'textarea', 2, '用「您」稱呼客戶；可用的 {s.…} 和上面一樣。活動、出國、點數、權益、消費整理、市場資訊要客戶同意行銷才顯示；客戶說過「不要再提醒這類事」也不顯示；額度與繳款是服務資訊，照常顯示'],
+          ['ask', '客戶點了會問助理的話（可空白）', 'text', null, '例如「活動任務還差哪幾項？」；空白＝只顯示、不能點。存檔前會拿示範客戶試算'], ['offer', '相關的推薦內容（可空白）', 'select', () => [['', '—']].concat(D.offers.map(o => [o.id, o.name]))]],
         sort: (a, b) => (b.priority || 0) - (a.priority || 0),
-        cols: [['優先', r => `<b>${esc(r.priority)}</b>`], ['話題', r => `<b>${esc(r.name)}</b>${r.offer ? `<div class="mut sm">相關推薦：${esc((D.offers.find(o => o.id === r.offer) || {}).name || r.offer)}</div>` : ''}`], ['什麼時候提', r => `<span class="tag">${esc(sigs[r.signal] || r.signal)}</span>${r.when ? `<div class="mut sm mono">而且 ${esc(r.when)}</div>` : ''}`], ['狀態', r => r.enabled ? '<span class="tag ok">啟用</span>' : '<span class="tag">停用</span>']],
-        blank: {name: '', signal: 'camp_ending', priority: 50, enabled: true, when: '', topics: [], text: '', say: '', offer: ''},
-        top: () => `<div class="card dt"><div class="h2">試看：行員打開這位客戶會看到<span class="r"><div class="seg2">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.sel('tk','${k.id}')">${esc(k.name)}</button>`).join('')}</div></span></div>${talkHtml(pv.talk) || '<div class="mut sm">這位客戶目前沒有符合的話題。</div>'}</div>`});
+        cols: [['優先', r => `<b>${esc(r.priority)}</b>`], ['話題', r => `<b>${esc(r.name)}</b>${r.offer ? `<div class="mut sm">相關推薦：${esc((D.offers.find(o => o.id === r.offer) || {}).name || r.offer)}</div>` : ''}`], ['什麼時候提', r => `<span class="tag">${esc(sigs[r.signal] || r.signal)}</span>${r.when ? `<div class="mut sm mono">而且 ${esc(r.when)}</div>` : ''}`], ['客戶 App', appCol], ['狀態', r => r.enabled ? '<span class="tag ok">啟用</span>' : '<span class="tag">停用</span>']],
+        blank: {name: '', signal: 'camp_ending', priority: 50, enabled: true, when: '', topics: [], text: '', say: '', cust: '', ask: '', offer: ''},
+        top: () => `<div class="card dt"><div class="h2">試看：同一位客戶，行員與 App 各看到什麼<span class="r"><div class="seg2">${S.boot.customers.map(k => `<button class="${k.id === id ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.sel('tk','${k.id}')">${esc(k.name)}</button>`).join('')}</div></span></div><div class="grid tkg"><div><div class="st"><b>行員助理「最近該聊什麼」</b></div>${talkHtml(pv.talk) || '<div class="mut sm">這位客戶目前沒有符合的話題。</div>'}</div>
+          <div><div class="st"><b>客戶 App 首頁「為您整理」</b></div>${(pv.app_talk || []).length ? (pv.app_talk || []).map(x => `<div class="tk"><b>${x.kind === 'market' ? '📈' : '💡'} ${esc(x.text)}</b>${x.ask ? `<div class="sm">點了會問：「${esc(x.ask)}」</div>` : '<div class="mut sm">只顯示、不能點</div>'}</div>`).join('') : `<div class="mut sm">這位客戶在 App 沒有要顯示的${(pv.nudge_off || []).length ? '（客戶說過不要再提醒：' + esc(pv.nudge_off.map(x => x.name).join('、')) + '）' : ''}。</div>`}
+          <div class="mut sm" style="margin-top:6px">行員有、App 沒有的，通常是：規則沒填客戶說法（只給行員）、上方「為您推薦」已經在講同一件事（不重複）、客戶沒同意行銷或說過不要再提醒這一類。</div></div></div></div>`});
       return page.replace('</div><div class="sp"></div>', '</div><div class="sp"></div>' + tabs);
     }
     if (tab === 'n') {
@@ -2346,6 +2359,7 @@ function agentRead() {
   return o;
 }
 const A = {
+  async insight(id, q) { api('POST', '/api/events', {type: 'insight', data: {rule: id}}).catch(() => {}); await send(q); },  // 「為您整理」被點：記點擊（只記規則代號），再幫客戶問那句話
   voiceMode() { return A.call(); },
   mic() { if (VC.listening) { if (VC.rec) VC.rec.stop(); else if (VC.media && VC.media.state === 'recording') VC.media.stop(); return; } if (!S.voiceOn) { S.voiceOn = true; renderFront(); } listen(); },  // 助理說話時按：listen() 會先停掉朗讀（打斷）
   async call(on = !S.call) {  // 語音通話：接起來助理先開口，唸完開始聽；掛斷後文字紀錄都留在對話裡

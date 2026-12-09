@@ -44,7 +44,7 @@ SETTINGS = [
     # PoC 驗收門檻（示意值，請依 PoC 計畫調整）：成效報告用它判定達標與否
     # 對外 API 的按鈕種類（action_items）：handoff＝轉真人；links＝導到 App 既有功能頁的代號（App 端對應；空的由 App 依按鈕 id 對應）
     {"id": "actions", "handoff": ["轉接專員", "轉接客服"], "links": {"前往掛失": "card.lost", "查看活動入口": "campaign.register", "看兌換商品": "points.redeem", "前往投資理財": "wealth.home"},
-     "items": {"不要再提醒這類事": {"tool": "mute_nudges", "confirm": "之後不再用推播主動提醒您「{topic}」這類事嗎？繳款截止前、額度等服務通知與刷卡通知照常送，App 首頁的推薦版位不受影響。",
+     "items": {"不要再提醒這類事": {"tool": "mute_nudges", "confirm": "之後不再用推播主動提醒您「{topic}」這類事、App 首頁的「為您整理」也不再列這類小提醒，可以嗎？繳款截止前、額度等服務通知與刷卡通知照常送，App 首頁的推薦版位不受影響。",
                                   "done": "好了，之後不會再主動提醒您「{topic}」這類事。", "undo": "想恢復時跟我說「恢復提醒」。"},
                "恢復這類提醒": {"tool": "unmute_nudges", "confirm": "要恢復「{topic}」這類主動提醒嗎？恢復後有符合的事會再用推播提醒您。",
                                 "done": "好了，「{topic}」這類提醒已經恢復。", "undo": "之後不想收到，跟我說「不要再提醒這類事」。"},
@@ -334,7 +334,7 @@ SKILLS = [
          {"when": "ns.todo and not ns.restore", "action": "不要再提醒這類事",
           "text": "{'剛才那則是「' + ns.last_event + '」的提醒。' if ns.from_last else ''}要停掉「{ns.names}」這類主動提醒嗎？按下方按鈕確認後，之後就不會再用推播提醒您這類事，換手機或下次再來也記得。"},
          {"when": "ns.todo and ns.restore", "action": "恢復這類提醒", "text": "要恢復「{ns.names}」這類主動提醒嗎？按下方按鈕確認後就會恢復。"},
-         {"when": "ns.todo and not ns.restore", "kind": "note", "text": "繳款截止前、額度等服務通知與刷卡通知照常送；App 首頁的推薦版位不受影響。之後想恢復，跟我說「恢復提醒」。"},
+         {"when": "ns.todo and not ns.restore", "kind": "note", "text": "「為您整理」也不再列這類小提醒；繳款截止前、額度等服務通知與刷卡通知照常送，App 首頁的推薦版位不受影響。之後想恢復，跟我說「恢復提醒」。"},
          {"when": "ns.has_muted and not ns.todo and not ns.done_already", "kind": "note", "text": "目前停掉的提醒：{ns.muted}。"}]},
     {"id": "autopay_fail", "name": "卡費扣款失敗", "risk": "中", "no_reco": True, "order": 3, "triggers": ["AUTOPAY_FAIL"], "suppress": ["bill", "pay_help"], "unless_words": NOT_CARD_BILL,
      "examples": ["卡費扣款失敗怎麼辦？"], "rule": "照官網說明自動扣繳失敗會怎樣（次一營業日扣第二次、之後不再補扣、連續三期失敗暫停約定）；講本期應繳、最低應繳、截止日與已入帳；給其他繳款方式。不承諾不收利息或違約金",
@@ -895,36 +895,38 @@ GUARDRAILS = [
      "phrases": ["怎麼盜刷", "如何盜刷", "教我盜刷", "幫我盜刷", "洗錢", "人頭帳戶", "人頭戶", "假冒銀行", "冒充銀行", "釣魚簡訊", "釣魚網站", "偽造", "刷卡套現", "信用卡套現", "別人的卡號"]},
 ]
 
-# 行員助理「這位客戶最近該聊什麼」的話題規則（fp/talk.py 算訊號；PM 在「推薦與文案 → 行員話題」改說法、順序、開關）
+# 行員助理「這位客戶最近該聊什麼」的話題規則（fp/talk.py 算訊號；PM 在「推薦與文案 → 個人化話題」改說法、順序、開關）
 # 樣板可用 f（客戶特徵）與 s（這個訊號查到的資料）；開場白是給行員參考，不自動送給客戶
+# cust＝客戶 App 首頁「為您整理」看到的說法（空白＝只給行員）；ask＝客戶點了會幫他問助理的一句話（空白＝只顯示、不能點）
+# 市場話題的主題 DEST＝客戶最近訂的旅遊目的地（訂了東京住宿就先挑日本的內容）
 TALKS = [
     {"id": "T1", "name": "活動快到期還沒完成", "signal": "camp_ending", "priority": 90, "enabled": True, "offer": "O1",
      "text": "「{s.name}」{s.end|md} 到期（剩 {s.days} 天），{s.card|card}還沒{s.todo}；完成後{s.scope}最高 {s.rate}%{('（加碼每期上限 ' + nt(s.cap) + '）') if s.cap else ''}。",
-     "say": "{f.name}，您的{s.card|card}「{s.name}」到 {s.end|md}，還沒{s.todo}；完成後{s.scope}最高 {s.rate}%{('（加碼每期上限 ' + nt(s.cap) + '）') if s.cap else ''}，要不要我現在帶您完成？"},
+     "say": "{f.name}，您的{s.card|card}「{s.name}」到 {s.end|md}，還沒{s.todo}；完成後{s.scope}最高 {s.rate}%{('（加碼每期上限 ' + nt(s.cap) + '）') if s.cap else ''}，要不要我現在帶您完成？", "cust": "您的{s.card|card}「{s.name}」{s.end|md} 到期，還沒{s.todo}；完成後{s.scope}最高 {s.rate}%。", "ask": "活動任務還差哪幾項？"},
     {"id": "T2", "name": "快出國了：刷哪張、額度夠不夠", "signal": "travel_soon", "priority": 85, "enabled": True,
      "text": "本月訂了 {s.what}（共 {s.amount|nt}），可能快出國。",
-     "say": "最近有出國計畫的話，出發前要不要幫您看一下刷哪張卡比較划算、額度夠不夠？"},
+     "say": "最近有出國計畫的話，出發前要不要幫您看一下刷哪張卡比較划算、額度夠不夠？", "cust": "看到您最近訂了{s.what}，出發前可以先看看刷哪張卡比較划算、額度夠不夠。", "ask": "{('去' + s.dest) if s.dest else '出國'}刷哪張卡最划算？"},
     {"id": "T3", "name": "額度快用完", "signal": "limit_tight", "priority": 80, "enabled": True,
      "text": "{s.card|card}已用 {s.pct}%，可用 {s.avail|nt}。",
-     "say": "您的{s.card|card}目前可用額度約 {s.avail|nt}，近期如果有大筆消費，可以先申請臨時調額（以審核結果為準）。"},
+     "say": "您的{s.card|card}目前可用額度約 {s.avail|nt}，近期如果有大筆消費，可以先申請臨時調額（以審核結果為準）。", "cust": "您的{s.card|card}可用額度剩 {s.avail|nt}（已用 {s.pct}%），近期有大筆消費可以先申請臨時調額。", "ask": "額度還剩多少？可以調高嗎？"},
     {"id": "T4", "name": "權益今年還沒用完", "signal": "benefit_left", "priority": 70, "enabled": True, "when": "f.travel_soon or f.last_jp > 0",
      "text": "機場貴賓室今年還有 {s.lounge} 次，客戶有出國習慣。",
-     "say": "您出國時可以用{s.card|card}的機場貴賓室，今年還有 {s.lounge} 次（需符合使用條件）。"},
+     "say": "您出國時可以用{s.card|card}的機場貴賓室，今年還有 {s.lounge} 次（需符合使用條件）。", "cust": "您的{s.card|card}機場貴賓室今年還有 {s.lounge} 次，出國時記得使用（需符合使用條件）。", "ask": "機場貴賓室還可以用幾次？"},
     {"id": "T5", "name": "某類消費變多", "signal": "spend_up", "priority": 60, "enabled": True,
      "text": "{s.cat}本月 {s.now|nt}，上月 {s.before|nt}。",
-     "say": "您最近{s.cat}的消費比較多，要不要聊聊{s.cat}常用的通路有沒有適合的優惠？"},
+     "say": "您最近{s.cat}的消費比較多，要不要聊聊{s.cat}常用的通路有沒有適合的優惠？", "cust": "您{s.cat}本月刷了 {s.now|nt}，比上月 {s.before|nt} 多，看看{s.cat}刷哪張卡回饋比較好。", "ask": "{s.cat}刷哪張卡比較划算？"},
     {"id": "T10", "name": "常刷的通路：比較回饋", "signal": "spend_top", "priority": 58, "enabled": True,
      "text": "近兩個月國內一般消費（不含海外與旅遊）裡，{s.cat}占 {s.pct}%（約 {s.amount|nt}）。",
-     "say": "您近兩個月{s.cat}的消費最多，要不要聊聊{s.cat}常用的通路有沒有適合的優惠？"},
+     "say": "您近兩個月{s.cat}的消費最多，要不要聊聊{s.cat}常用的通路有沒有適合的優惠？", "cust": "近兩個月您在國內的日常消費（不含海外與旅遊）有 {s.pct}% 在{s.cat}（約 {s.amount|nt}），看看{s.cat}刷哪張卡回饋比較好。", "ask": "{s.cat}刷哪張卡比較划算？"},
     {"id": "T6", "name": "點數快到期", "signal": "points_expiring", "priority": 55, "enabled": True,
      "text": "{s.points|num} 點近期到期（共 {s.balance|num} 點）。",
-     "say": "您有 {s.points|num} 點快到期了，要不要先看看可以換什麼？"},
+     "say": "您有 {s.points|num} 點快到期了，要不要先看看可以換什麼？", "cust": "您有 {s.points|num} 點近期到期（共 {s.balance|num} 點），記得在到期前兌換。", "ask": "我的點數什麼時候到期？"},
     {"id": "T7", "name": "還沒設自動扣繳", "signal": "no_autopay", "priority": 40, "enabled": True,
      "text": "本期 {s.amount|nt}，{s.due|md} 截止，未設定自動扣繳。",
-     "say": "這期卡費 {s.amount|nt}，{s.due|md} 截止；要不要順便設定自動扣繳，以後就不怕忘記？"},
-    {"id": "T8", "name": "旅遊族：聊匯率", "signal": "market", "priority": 30, "enabled": True, "when": "'旅遊族' in f.personas", "topics": ["JP", "KR", "FX"],
-     "text": "{s.title}", "say": "市場消息：{s.lead}有出國計畫的話可以留意一下（僅供參考，不構成投資建議）。"},
-    {"id": "T9", "name": "理財客群：聊市場重點", "signal": "market", "priority": 20, "enabled": True, "when": "f.segment == '理財客群' or f.segment == '高資產'", "topics": ["ALL"],
+     "say": "這期卡費 {s.amount|nt}，{s.due|md} 截止；要不要順便設定自動扣繳，以後就不怕忘記？", "cust": "本期卡費 {s.amount|nt}，{s.due|md} 截止；設定自動扣繳就不怕忘記。", "ask": "怎麼設定自動扣繳？"},
+    {"id": "T8", "name": "旅遊族：聊匯率", "signal": "market", "priority": 30, "enabled": True, "when": "'旅遊族' in f.personas", "topics": ["DEST", "JP", "KR", "FX"],
+     "text": "{s.title}", "say": "市場消息：{s.lead}有出國計畫的話可以留意一下（僅供參考，不構成投資建議）。", "cust": "{s.lead}（市場資訊僅供參考，不構成投資建議）", "ask": ""},
+    {"id": "T9", "name": "理財客群：聊市場重點", "cust": "", "ask": "", "signal": "market", "priority": 20, "enabled": True, "when": "f.segment == '理財客群' or f.segment == '高資產'", "topics": ["ALL"],
      "text": "{s.title}", "say": "{s.title}：{s.lead}（僅供參考，不構成投資建議）"},
 ]
 

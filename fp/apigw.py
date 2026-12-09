@@ -351,6 +351,11 @@ def public_reco(p):
     return {"title": p.get("offer", ""), "text": p.get("text", ""), "call_to_action": p.get("cta", ""), "reason": p.get("why", ""), "offer_id": p.get("offer_id", "")}
 
 
+def public_insights(items):
+    """對外的「為您整理」格式：App 首頁顯示 text；ask 不是空的就做成按鈕，點了把 ask 當客戶的話送 /v1/chat，並回報 insight_click。"""
+    return [{"insight_id": x["id"], "text": x["text"], "ask": x.get("ask", ""), "kind": x.get("kind", "tip"), "source": x.get("source", "")} for x in (items or [])]
+
+
 HANDOFF_ACTIONS = ("轉接專員", "轉接客服")
 
 
@@ -558,10 +563,18 @@ def _openapi(version, channels):
                                            "parameters": [{"name": "customer_id", "in": "query", "required": False, "schema": {"type": "string"}, "description": "identity=trusted 的用戶端才用"},
                                                           {"name": "customer_token", "in": "query", "required": False, "schema": {"type": "string"}, "description": "建議改放標頭 X-Customer-Token，避免被代理記進網址日誌"}, {"name": "X-Customer-Token", "in": "header", "required": False, "schema": {"type": "string"}, "description": "客戶身分權杖（也可放 body 的 customer_token）"}],
                                            "responses": {"200": {"description": "推薦", "content": {"application/json": {"schema": {"type": "object", "properties": {
-                                               "recommendation": {"$ref": "#/components/schemas/Recommendation"}}}}}}, "401": err, "403": err, "404": err}}},
-            "/v1/events": {"post": {"summary": "回報推薦被看到（impression）、被點擊（click），或客戶在 App 完成申辦／登錄／預約（conversion）；分批上線用來比較新舊兩版，推薦成效漏斗用來算哪條規則有效。同一位客戶重複回報只算一次（conversion 在歸因期內只算一次，點擊後 7 天內完成才算推薦帶來的）",
-                                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["offer_id", "type"], "properties": {
-                                        "customer_id": {"type": "string"}, "customer_token": {"type": "string", "description": "identity=token 的用戶端必填"}, "offer_id": {"type": "string", "description": "推薦裡的 offer_id"}, "type": {"type": "string", "enum": ["impression", "click", "conversion"]}}}}}},
+                                               "recommendation": {"$ref": "#/components/schemas/Recommendation"},
+                                               "insights": {"type": "array", "description": "首頁「為您整理」：依客戶自己的資料與 Persona 算出的小提醒（活動快到期、出國前、額度、點數、市場資訊…），最多 3 則；客戶未同意行銷時只有額度與繳款這類服務資訊",
+                                                            "items": {"type": "object", "properties": {
+                                                                "insight_id": {"type": "string", "description": "點了回報 /v1/events（type=insight_click）時帶回"},
+                                                                "text": {"type": "string", "description": "顯示給客戶的字"},
+                                                                "ask": {"type": "string", "description": "不是空的就做成按鈕：點了把這句當客戶的話送 /v1/chat；空的＝只顯示"},
+                                                                "kind": {"type": "string", "enum": ["tip", "market"], "description": "market＝市場資訊，畫面要標「僅供參考，不構成投資建議」與來源"},
+                                                                "source": {"type": "string", "description": "市場資訊的來源"}}}}}}}}}, "401": err, "403": err, "404": err}}},
+            "/v1/events": {"post": {"summary": "回報推薦被看到（impression）、被點擊（click），或客戶在 App 完成申辦／登錄／預約（conversion）；分批上線用來比較新舊兩版，推薦成效漏斗用來算哪條規則有效。同一位客戶重複回報只算一次（conversion 在歸因期內只算一次，點擊後 7 天內完成才算推薦帶來的）。首頁「為您整理」被點了回報 insight_click（帶 insight_id，不用 offer_id）",
+                                    "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["type"], "properties": {
+                                        "customer_id": {"type": "string"}, "customer_token": {"type": "string", "description": "identity=token 的用戶端必填"}, "offer_id": {"type": "string", "description": "推薦裡的 offer_id（impression、click、conversion 必填）"},
+                                        "insight_id": {"type": "string", "description": "「為您整理」的 insight_id（insight_click 必填）"}, "type": {"type": "string", "enum": ["impression", "click", "conversion", "insight_click"]}}}}}},
                                     "responses": {"200": {"description": "已記錄（recorded＝記進幾項比較；沒有在試用中的推薦是 0；conversion 時 1＝算進成效、0＝歸因期內已算過）"}, "400": err, "401": err, "403": err}}},
             "/v1/act": {"post": {"summary": "代客戶辦理（暫停／恢復卡片、改電子帳單…）。兩段式：先取確認內容與一次性同意代碼，客戶在 App 按同意後再帶代碼送一次才執行",
                                  "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActRequest"}}}},

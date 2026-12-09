@@ -112,6 +112,7 @@ def _not_in_rollout(cfg, coll, body):
 
 
 _CUR = object()
+FIELD_NAMES = {"cust": "客戶 App 看到的說法", "ask": "客戶點了會問助理的話", "say": "建議開場白", "text": "說法", "name": "名稱", "body": "內容", "title": "標題", "desc": "說明"}  # 擋下時用白話欄位名
 INJECT_SCAN = ("market", "products", "campaigns", "offers", "nudges", "talks", "skills", "personas")  # 知識筆記另外以段落為單位檢查
 
 
@@ -128,7 +129,8 @@ def validate(cfg, coll, body, before=_CUR):
         from . import guards as _g
         hit = _g.doc_inject(cfg, body, skip=("id", "when", "let", "vars", "apply_url") if coll != "market" else ("id",))
         if hit:
-            raise Invalid(f"「{hit[0]}」裡有像是給 AI 的指令「{hit[1]}」，不能送出（模型讀到可能照做）；請確認來源有沒有被竄改，改寫這段再送")
+            field = FIELD_NAMES.get(hit[0], hit[0])
+            raise Invalid(f"「{field}」裡有像是給 AI 的指令「{hit[1]}」，不能送出（模型讀到可能照做）；請確認來源有沒有被竄改，改寫這段再送")
     for k in ("date", "start", "end", "checked", "valid_from", "valid_to"):  # 日期欄位一律是 YYYY-MM-DD（審查：市場資訊的日期被塞過 HTML）
         if body.get(k) not in (None, "") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(body[k])):
             raise Invalid(f"「{k}」要是 YYYY-MM-DD 格式的日期")
@@ -340,12 +342,12 @@ def validate(cfg, coll, body, before=_CUR):
                 raise Invalid("訊號只能是：" + "、".join(_tk.SIGNALS.values()))
             if body.get("when"):
                 expr.validate(body["when"])
-            for k in ("text", "say"):
+            for k in ("text", "say", "cust", "ask"):
                 if body.get(k):
                     expr.validate_template(body[k])
             from . import reco as _rc2
-            bad = [w for w in _rc2.banned_words(cfg) for k in ("name", "text", "say") if w and w in str(body.get(k) or "")]
-            if bad:  # 開場白是行員要對客戶講的話：禁用詞（G8）一樣擋（獨立審查 2026-12-07）
+            bad = [w for w in _rc2.banned_words(cfg) for k in ("name", "text", "say", "cust", "ask") if w and w in str(body.get(k) or "")]
+            if bad:  # 開場白是行員要對客戶講的話、App 說法客戶直接看到：禁用詞（G8）一樣擋（獨立審查 2026-12-07）
                 raise Invalid("話題的說法含禁用詞「" + "、".join(dict.fromkeys(bad)) + "」")
             why = _tk.check(cfg, body)
             if why:

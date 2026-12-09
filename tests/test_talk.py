@@ -85,5 +85,88 @@ class TalkTest(unittest.TestCase):
         self.assertIsNone(cust["reply"]["insight"])  # 客戶 App 看不到
 
 
+class AppInsightTest(unittest.TestCase):
+    """客戶 App 首頁「為您整理」：同一套訊號與規則，只列填了客戶說法的；行銷同意、不要再提醒、目的地都要照做。"""
+    def setUp(self):
+        self.s = Store(":memory:")
+        self.s.reset(seed.CONFIG)
+        connectors.DRILL.clear()
+
+    def home(self, cid, channel="cust"):
+        return runtime.home(self.s, cid, channel)
+
+    def test_home_has_insights_with_ask(self):
+        ins = self.home("C001")["insights"]
+        ids = [x["id"] for x in ins]
+        self.assertEqual(ids[:2], ["T2", "T3"])  # 依優先序，最多 2 則＋1 則市場；T1（活動任務）就是上方「為您推薦」那則，不重複
+        self.assertLessEqual(len([x for x in ins if x["kind"] == "tip"]), talk.CUST_SHOW)
+        self.assertIn("可用額度", ins[1]["text"])
+        self.assertEqual(ins[0]["ask"], "去日本刷哪張卡最划算？")  # 訂了東京住宿：看得出目的地
+        mk = [x for x in ins if x["kind"] == "market"]
+        self.assertTrue(mk and "不構成投資建議" in mk[0]["text"] and not mk[0]["ask"])
+        for x in ins:  # 不帶依據、條件這類內部資料
+            self.assertNotIn("why", x)
+        c2 = self.home("C002")
+        self.assertIn("網購", c2["top"]["text"])
+        self.assertFalse([x for x in c2["insights"] if "網購" in x["text"]])  # 上方推薦已經在講網購：不重複
+        self.assertIn("國內的日常消費", self.home("C003")["insights"][1]["text"])  # 比例的分母要講清楚（獨立審查）
+        self.assertNotIn("insights", self.home("C001", "staff"))  # 行員通路不在首頁給（行員有自己的「最近該聊什麼」）
+
+    def test_asks_are_answered(self):
+        """每一則「點了會問」的話，助理都要真的答得出來（不能點了變成答不出來或轉客服）。"""
+        for cid in ("C001", "C002", "C003"):
+            for x in self.home(cid)["insights"]:
+                if not x["ask"]:
+                    continue
+                r = runtime.turn(self.s, cid, x["ask"], channel="cust", log=False, session={})
+                self.assertTrue(r["meta"]["skills"], (cid, x["ask"]))
+                self.assertFalse(r["meta"]["handoff"], (cid, x["ask"]))
+                self.assertNotIn("沒有把握", runtime.reply_text(r), (cid, x["ask"]))
+
+    def test_consent_and_mute(self):
+        from fp import proactive
+        proactive.set_mute(self.s, "C001", ["campaign"], True, via="測試")
+        ids = [x["id"] for x in self.home("C001")["insights"]]
+        self.assertNotIn("T1", ids)  # 客戶說過不要再提醒活動與加碼
+        self.assertNotIn("T2", ids)
+        self.assertIn("T3", ids)  # 額度是服務資訊，照常
+        cfg = self.s.snapshot()
+        cfg["mock_customers"]["C001"]["consent"] = False
+        ins = runtime.home(self.s, "C001", "cust", cfg=cfg)["insights"]
+        self.assertTrue(all(x["id"] in ("T3", "T7") for x in ins), ins)  # 沒有行銷同意：只剩額度與繳款
+
+    def test_staff_only_rule_and_checks(self):
+        cfg = self.s.snapshot()
+        cfg["talks"]["T1"] = dict(cfg["talks"]["T1"], cust="")
+        self.assertNotIn("T1", [x["id"] for x in runtime.home(self.s, "C001", "cust", cfg=cfg)["insights"]])  # 空白＝只給行員
+        self.assertIn("活動快到期還沒完成", [x["name"] for x in talk.points(cfg, connectors.MockBank(cfg, drill=False), "C001",
+                                                                       reco.features(cfg, connectors.MockBank(cfg, drill=False), "C001"))["items"]])
+        base = dict(cfg["talks"]["T6"])
+        for patch, word in ((dict(cust="您有 {s.pts} 點"), "s.pts"), (dict(cust="", ask="點數怎麼換？"), "客戶 App 看到的說法"),
+                            (dict(cust="保證幫您一定核准"), "禁用詞")):
+            with self.assertRaises(governance.Invalid) as e:
+                governance.validate(cfg, "talks", dict(base, **patch))
+            self.assertIn(word, str(e.exception), patch)
+
+    def test_market_by_destination(self):
+        cfg = self.s.snapshot()
+        mc = cfg["mock_customers"]["C001"]
+        mc["tx"] = [dict(t, merchant="Agoda 釜山住宿") if "Agoda" in t["merchant"] else t for t in mc["tx"]]
+        bank = connectors.MockBank(cfg, drill=False)
+        r = talk.points(cfg, bank, "C001", reco.features(cfg, bank, "C001"))
+        self.assertIn("韓元", r["market"]["title"])  # 訂了釜山住宿：市場話題挑韓國的（「首爾」故意留給 AI 學習示範，不在詞庫）
+        self.assertTrue(any("目的地：韓國" in x["why"] for x in r["items"]))
+
+    def test_stats_log(self):
+        talk.log(self.s, ["T1", "T2"], "shown", sim=False)
+        talk.log(self.s, ["T1"], "tap", sim=False)
+        talk.log(self.s, ["T1"], "shown", sim=True)
+        talk.log(self.s, ["T1"], "shown", sim=False, cid="C001")
+        talk.log(self.s, ["T1"], "shown", sim=False, cid="C001")  # 同一位客戶同一天：只算一次
+        st = talk.stats(self.s)
+        self.assertEqual((st["T1"]["shown"], st["T1"]["tap"], st["T1"]["rate"], st["T1"]["sim_shown"]), (2, 1, 50, 1))
+        self.assertEqual(st["T2"]["tap"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

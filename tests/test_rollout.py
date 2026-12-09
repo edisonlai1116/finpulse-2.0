@@ -268,7 +268,7 @@ class RolloutApiTest(unittest.TestCase):
         self.assertEqual(server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE kind='click'")[0]["n"], before)  # 沒看過就點：不算
         self.assertEqual(self.call("GET", f"/api/home?customer={population.cid_of(1)}&channel=cust", user="u_test")[0], 403)  # 模擬母體客戶：試用同仁看不到
         code, h = self.call("GET", f"/api/home?customer={cid}&channel=cust", user="u_test")  # 試用同仁看到首頁：算一次曝光，回應不帶內部欄位
-        self.assertEqual(set(h), {"top"})
+        self.assertEqual(set(h), {"top", "insights"})  # 「為您整理」只有要顯示的字（talk.app_view），沒有依據與條件
         self.assertFalse({"why", "score", "rollout", "rule_id"} & set(h["top"]))
         self.call("POST", "/api/events", ev, user="u_test")
         self.assertEqual(server.STORE.q("SELECT COUNT(*) n FROM ab_log WHERE kind='click'")[0]["n"], before + 1)

@@ -83,6 +83,7 @@
   "GET /api/report/export": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/retention": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/rollouts": ["admin", "auditor", "data", "manager", "pm", "risk"],
+  "GET /api/talk-stats": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/tools": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/unmatched": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/usedby/{x}/{x}": ["admin", "auditor", "data", "manager", "pm", "risk"],

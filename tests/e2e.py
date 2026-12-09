@@ -72,6 +72,27 @@ async def main():
         await pg.goto(BASE)
         await pg.wait_for_selector(".ph")
 
+        # 0 App 首頁「為您整理」：依林先生的資料算出（活動快到期、訂了東京住宿、依目的地挑的市場資訊），點了就幫客戶問助理
+        ph = await pg.inner_text(".ph")
+        assert "為您整理" in ph and "東京住宿" in ph and "不構成投資建議" in ph and "還沒完成指定任務；完成後" not in ph, ph[:800]  # 上方推薦已經在講活動任務：不重複
+        await pg.click(".ins .ia >> nth=0")
+        await pg.wait_for_function("!S.busy")
+        await settle()
+        t = await pg.inner_text("#ms")
+        assert "去日本刷哪張卡最划算" in t and "幣倍卡" in t, t
+        st = await pg.evaluate("api('GET', '/api/talk-stats')")
+        assert st["by_rule"]["T2"]["sim_tap"] >= 1 and st["by_rule"]["T2"]["sim_shown"] >= 1, st  # 後台同仁預覽算模擬
+        await pg.evaluate("S.tab.reco='t'")
+        await open_("reco")
+        body = await pg.inner_text("#main")
+        assert "客戶 App 首頁「為您整理」" in body and "App 也顯示" in body and "只給行員" in body and "點了會問" in body, body[:1500]
+        if SHOTS:
+            await pg.screenshot(path=os.path.join(SHOTS, "talks_app.png"), full_page=True)
+        await pg.evaluate("delete S.tab.reco;S.msgs=[];S.sid=null;A.view('front')")
+        await settle()
+        if SHOTS:
+            await pg.screenshot(path=os.path.join(SHOTS, "app_insights.png"))
+
         # 1 同一句話
         t = await ask("下週去東京，刷哪張卡最划算？額度夠嗎？")
         assert "幣倍卡較划算" in t and "目前以 2% 計算" in t and "NT$32,000" in t, t
