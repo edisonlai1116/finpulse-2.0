@@ -131,6 +131,7 @@
   "POST /api/kb/index": ["data", "manager", "pm"],
   "POST /api/kb/search": ["admin", "data", "manager", "pm", "risk"],
   "POST /api/kb/sync": ["data", "pm"],
+  "POST /api/kb/teach-try": ["data", "pm"],
   "POST /api/learn/run": ["data", "manager", "pm"],
   "POST /api/learn/{n}/accept": ["data", "manager", "pm"],
   "POST /api/learn/{n}/reject": ["data", "manager", "pm"],

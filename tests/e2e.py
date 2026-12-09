@@ -289,6 +289,23 @@ async def main():
         assert "已在題庫" in await pg.inner_text("#drawer"), await pg.inner_text("#drawer")
         await shot("kb_diagnose")
         await pg.click("#drawer >> text=關閉")
+        # 直接教它聽懂（使用者 2026-12-09）：「商務艙刷什麼」選一下這兩個詞是在說什麼 → 試答 → 送出詞庫變更單
+        await user("u_pm")
+        await open_("kb")
+        await pg.evaluate("A.kbDiag('商務艙刷什麼')")
+        await pg.wait_for_selector("#tc1")
+        dr = await pg.inner_text("#drawer")
+        assert "直接教它聽懂" in dr and "這句沒有聽懂任何一個詞" in dr, dr[:600]
+        assert await pg.input_value("#tw0") == "商務艙" and await pg.input_value("#tc1") == "BEST_CARD"  # 「刷什麼」建議刷卡比較
+        await pg.select_option("#tc0", "C_TRAVEL")
+        await pg.click("#drawer button:has-text('試答看看')")
+        await pg.wait_for_selector("#tres .grid")
+        r = await pg.inner_text("#tres")
+        assert "教了之後" in r and "答得出來" in r and "旅遊消費" in r and "沒有把握" in r, r
+        await shot("kb_teach")
+        await pg.click("#drawer button:has-text('送出詞庫變更單')")
+        await pg.wait_for_function("document.getElementById('tres') && document.getElementById('tres').innerText.includes('已送出')")
+        await pg.click("#drawer >> text=關閉")
         await open_("sem")
         await pg.evaluate("A.tabs('sem','o')")
         await settle()

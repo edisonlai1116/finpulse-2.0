@@ -4,6 +4,7 @@
 抽出金額與期數，並把「對不到的詞」留下來，回流給維護團隊歸入。
 之後可以把比對換成向量模型或語言模型，介面不變。
 """
+import functools
 import re
 
 _AMT_WAN = re.compile(r"(\d+(?:\.\d+)?)\s*萬")
@@ -22,6 +23,24 @@ def _cn_num(t):
     return _CN_N.get(t, 0) if len(t) == 1 else 0
 
 
+@functools.lru_cache(maxsize=4096)
+def _edge(s):
+    """英數說法要整個字對到：「etf」不能對到「Netflix」、「0050」不能對到「10050」（中文前後不算字的一部分）。"""
+    head = r"(?<![a-z0-9])" if re.match(r"[a-z0-9]", s) else ""
+    tail = r"(?![a-z0-9])" if re.search(r"[a-z0-9]$", s) else ""
+    return re.compile(head + re.escape(s) + tail) if head or tail else None
+
+
+def _has(text, s):
+    rx = _edge(s)
+    return bool(rx.search(text)) if rx else s in text
+
+
+def _drop(text, s):
+    rx = _edge(s)
+    return rx.sub(" ", text) if rx else text.replace(s, " ")
+
+
 def understand(cfg, text):
     low = text.lower()
     # 卡名與「用特色指卡」的說法先拿掉再比對概念：「DAWHO現金回饋信用卡年費多少」「現金回饋那張年費」問的是年費，不是回饋
@@ -38,11 +57,11 @@ def understand(cfg, text):
     pairs.sort(key=lambda p: -len(p[0]))
     seen = set()
     for s, g in pairs:
-        if s and s in low:
+        if s and _has(low, s):
             if g["id"] not in seen:
                 seen.add(g["id"])
                 hits.append({"id": g["id"], "name": g["name"], "kind": g["kind"], "said": s, "value": g.get("value")})
-            rest = rest.replace(s, " ")
+            rest = _drop(rest, s)
 
     periods = None
     m = _PERIODS.search(text)

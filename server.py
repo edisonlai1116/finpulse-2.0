@@ -1701,7 +1701,37 @@ def kb_diagnose(req):
     q = (req.query.get("q") or "").strip()[:200]
     if not q:
         raise Http(400, "請提供問題")
-    return diagnose.diagnose(STORE.snapshot(), q)
+    cfg = STORE.snapshot()
+    out = diagnose.diagnose(cfg, q)
+    provider = None
+    try:
+        provider = llm.CONN.resolve()
+        if provider and provider.source == "free":  # 匿名免費額度留給對話
+            provider = None
+    except Exception:  # noqa: BLE001
+        provider = None
+    out["teach"] = diagnose.teach_view(cfg, q, provider)
+    return out
+
+
+@route("POST", "/api/kb/teach-try")
+def kb_teach_try(req):
+    """「直接教它聽懂」：在設定副本上試答（不寫對話紀錄、不改設定）；要送出時由畫面走詞庫變更單。"""
+    _editor(req, "glossary")
+    cfg = STORE.snapshot()
+    q = str(req.body.get("q") or "").strip()[:200]
+    cid = str(req.body.get("customer") or "C001")
+    pairs = req.body.get("pairs")
+    if not q:
+        raise Http(400, "請提供問題")
+    if not isinstance(pairs, list) or len(pairs) > 6:
+        raise Http(400, "要教的詞格式不對")
+    if cid not in cfg.get("mock_customers", {}) and not population.valid(cid):
+        raise Http(400, "找不到這位客戶")
+    try:
+        return diagnose.teach_try(STORE, cfg, q, cid, [p if isinstance(p, dict) else {} for p in pairs])
+    except diagnose.TeachError as e:
+        raise governance.Invalid(str(e))
 
 
 @route("POST", "/api/kb/sync")

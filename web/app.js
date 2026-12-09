@@ -1662,7 +1662,7 @@ const P = {
     const v = K.vault, pend = v ? v.new.length + v.changed.length : 0;
     const top = () => `<div class="grid" style="grid-template-columns:1.25fr 1fr 1fr">
       <div class="card dt" style="${K.gaps.length ? 'border-color:var(--gold)' : ''}"><div class="h2">知識缺口<small>客戶問了、但知識庫答不出來的問題</small></div>
-        ${K.gaps.map((g, n) => `<div class="fr" style="grid-template-columns:1fr auto"><span><b>${esc(g.question)}</b><div class="mut sm">${esc(g.customer)}・${g.count} 次${g.nearest ? '・最接近 ' + esc(g.nearest) : ''}</div></span><span class="kv2"><button class="b g s" data-q="${esc(g.question)}" data-fp="${ONK}" data-onclick="A.kbDiag(this.dataset.q)">怎麼補</button><button class="b l s" data-q="${esc(g.question)}" data-fp="${ONK}" data-onclick="A.kbNew(this.dataset.q)">寫一篇</button><button class="b l s" data-q="${esc(g.question)}" data-fp="${ONK}" data-onclick="A.kbGap(this.dataset.q,'已補充')">已補充</button><button class="b l s" data-q="${esc(g.question)}" data-fp="${ONK}" data-onclick="A.kbGap(this.dataset.q,'忽略')">忽略</button></span></div>`).join('') || '<div class="mut sm">目前沒有缺口。到「對話體驗」問一個知識庫沒有的問題（例如「房貸利率現在多少」），它會出現在這裡。</div>'}${K.out_of_scope ? `<div class="mut sm" style="margin-top:6px">另有 ${K.out_of_scope} 則不在服務範圍的問題（例如天氣、訂票），已直接說明可以問什麼，不算缺口。</div>` : ''}</div>
+        ${K.gaps.map((g, n) => `<div class="fr" style="grid-template-columns:1fr auto"><span><b>${esc(g.question)}</b><div class="mut sm">${esc(g.customer)}・${g.count} 次${g.nearest ? '・最接近 ' + esc(g.nearest) : ''}</div></span><span class="kv2"><button class="b g s" data-q="${esc(g.question)}" data-fp="${ONK}" data-onclick="A.kbDiag(this.dataset.q)">怎麼補</button><button class="b l s" data-q="${esc(g.question)}" data-fp="${ONK}" data-onclick="A.kbNew(this.dataset.q)">寫一篇</button><button class="b l s" data-q="${esc(g.question)}" data-fp="${ONK}" data-onclick="A.kbGap(this.dataset.q,'已補充')">已補充</button><button class="b l s" data-q="${esc(g.question)}" data-fp="${ONK}" data-onclick="A.kbGap(this.dataset.q,'忽略')">忽略</button></span></div>`).join('') || '<div class="mut sm">目前沒有缺口。到「對話體驗」問一個知識庫沒有的問題（例如「信用卡可以付房租嗎」），它會出現在這裡。</div>'}${K.out_of_scope ? `<div class="mut sm" style="margin-top:6px">另有 ${K.out_of_scope} 則不在服務範圍的問題（例如天氣、訂票），已直接說明可以問什麼，不算缺口。</div>` : ''}</div>
       <div class="card dt"><div class="h2">需要處理的筆記<small>${K.health.length} 篇</small></div><div style="max-height:150px;overflow:auto">${K.health.map(h => `<div class="kv2 sm" style="cursor:pointer" data-fp="${ONK}" data-onclick="A.sel('notes','${h.id}')"><b class="navy">${esc(h.title)}</b>${h.issues.map(i => `<span class="tag ${i.level === 'bad' ? 'bad' : i.level === 'info' ? '' : 'g'}">${esc(i.text)}</span>`).join('')}</div>`).join('') || '<div class="mut sm">全部正常</div>'}</div>
         <div class="mut sm">共 ${K.stats.total} 篇，${K.stats.usable} 篇目前可被引用，${K.stats.official} 篇來源為官網。</div></div>
       <div class="card dt"><div class="h2">Obsidian 資料夾</div>${v ? `<div class="sm" title="${esc(v.path)}">伺服器上的知識庫資料夾<span class="mut">（實際位置在「系統架構」頁）</span></div>
@@ -2286,6 +2286,25 @@ const P = {
 };
 
 /* ============================== 操作 ============================== */
+// 「直接教它聽懂」：看它怎麼聽 → 選這個詞是在說什麼 → 在設定副本上試答 → 送詞庫變更單（使用者 2026-12-09）
+function teachHtml() {
+  const T = S.tab.teach, d = S.tab.diag; if (!T || !d) return '';
+  const all = d.teach.concepts, kinds = [...new Set(all.map(c => c.kind))];
+  const sel = (r, i) => `<select class="f" id="tc${i}"><option value="">（不是，略過）</option>${r.sug && r.sug.length ? `<optgroup label="建議">${r.sug.map(s => `<option value="${esc(s.id)}"${r.concept === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</optgroup>` : ''}${kinds.map(k => `<optgroup label="${esc(k)}">${all.filter(c => c.kind === k).map(c => `<option value="${esc(c.id)}"${r.concept === c.id && !(r.sug || []).some(s => s.id === c.id) ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</optgroup>`).join('')}</select>`;
+  const why = r => (r.sug || []).length ? `<div class="mut sm">建議：${r.sug.map(s => esc(s.name) + '（' + esc(s.why) + '）').join('、')}</div>` : (r.word ? '<div class="mut sm">系統猜不到，請從清單選；都不像就略過</div>' : '');
+  const ans = (t, a) => `<div class="card dt"><div class="kv2"><b>${t}</b>${a.skills.map(s => `<span class="tag ${a.gap ? '' : 'b'}">${esc(s)}</span>`).join('')}${a.gap ? '<span class="tag bad">答不出來</span>' : a.ok ? '<span class="tag ok">答得出來</span>' : ''}</div><div class="sm" style="white-space:pre-line;margin-top:4px">${esc(a.text)}</div></div>`;
+  const R = T.res;
+  return `<div class="h2">直接教它聽懂<small>很多「答不出來」其實只是換了說法：告訴系統這個詞是在說什麼，先試答，滿意再送出</small></div>
+    <div class="sgv"><b>它聽懂的</b> ${d.teach.hits.length ? d.teach.hits.map(h => `<span class="tag ok">「${esc(h.said)}」→ ${esc(h.name)}</span>`).join(' ') : '<span class="mut">這句沒有聽懂任何一個詞</span>'}</div>
+    <div class="sgv"><b>它沒聽懂的</b><span class="mut sm">　詞可以改短（例如只留「商務艙」）；這句在「問什麼」也可以教（例如「刷什麼」＝刷卡比較）</span></div>
+    ${T.rows.map((r, i) => `<div class="fr" style="grid-template-columns:minmax(0,1fr) auto minmax(0,1.3fr)"><input type="text" id="tw${i}" value="${esc(r.word)}" placeholder="句子裡的一個詞"><span class="mut" style="align-self:center">是在說</span><div>${sel(r, i)}${why(r)}</div></div>`).join('')}
+    <div class="syn"><button class="b l s" data-fp="${ONK}" data-onclick="A.teachAdd()">＋再加一個詞</button><span class="mut sm">用哪位客戶試答</span><select class="f" id="tcc" style="width:auto">${(D.mock_customers || []).map(c => `<option value="${c.id}"${c.id === T.cust ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select><button class="b" data-fp="${ONK}" data-onclick="A.teachTry()">試答看看</button></div>
+    <div id="tres">${R ? `<div class="mut sm" style="margin:6px 0">要教的：${R.plan.map(p => p.words.map(w => '「' + esc(w) + '」').join('、') + ' → ' + esc(p.name)).join('；')}（只在設定副本上試，正式設定還沒改）</div>
+      <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)">${ans('現在', R.before)}${ans('教了之後', R.after)}</div>
+      ${R.hint ? `<div class="note ${R.after.gap ? 'r' : ''}">${esc(R.hint)}</div>` : R.after.ok ? '<div class="note">請看「教了之後」的答案對不對：答得出來不代表答對，答錯了就換一個類別再試。</div>' : ''}
+      <div class="syn">${T.saved ? '<span class="tag ok">已送出</span><span class="mut sm">把這題加進下方題庫，之後每次評測都會檢查</span>' : R.after.ok && R.changed ? `<button class="b g" data-fp="${ONK}" data-onclick="A.teachSave()">送出詞庫變更單</button><span class="mut sm">送出後照常覆核；影響評估會先跑題庫，確認沒有別的題目變差</span>` : ''}${R.after.gap ? `<button class="b l" data-q="${esc(T.q)}" data-fp="${ONK}" data-onclick="$('drawer').classList.remove('on');A.kbNew(this.dataset.q)">改寫一篇筆記</button>` : ''}</div>` : ''}</div>`;
+}
+
 function drawer(html) { const d = $('drawer'); d.innerHTML = html; d.classList.add('on'); }
 const closeBtn = t => `<div class="pt"><h1 style="font-size:17px">${t}</h1><div class="sp"></div><button class="b l" data-fp="${ONK}" data-onclick="$('drawer').classList.remove('on')">關閉</button></div>`;
 function syncRows() {
@@ -2477,7 +2496,11 @@ const A = {
     if (r.vector) $('kbr').innerHTML += `<div class="mut sm">語意檢索最接近：${r.vector.hits.map(h => '《' + esc(h.title) + '》〈' + esc(h.heading) + '〉 ' + h.score).join('、')}（門檻 ${r.vector.min}）</div>`; }); },
   async kbDiag(q) { await guard(async () => { await need('mock_customers', 'skills'); const d = await api('GET', '/api/kb/diagnose?q=' + encodeURIComponent(q)); S.tab.diag = d;
     const tag = {ok: 'ok', need: 'bad', check: 'g', skip: ''};
+    S.tab.teach = {q: d.question, cust: d.test.customer, rows: (d.teach.words || []).map(w => ({word: w.word, concept: w.suggest[0] ? w.suggest[0].id : '', sug: w.suggest, ask: !!w.ask}))};
+    if (!S.tab.teach.rows.length) S.tab.teach.rows.push({word: '', concept: '', sug: []});
     drawer(closeBtn('答不出來：要補哪裡') + `<div class="card dt"><div class="kv2"><b class="navy">「${esc(d.question)}」</b><span class="tag ${d.kind === '因人而異' ? 'g' : 'b'}">${esc(d.kind)}</span><span class="mut sm">主題：${esc(d.topic)}</span></div><div style="margin-top:6px">${esc(d.summary)}</div></div>
+      <div class="card dt" id="teachc">${teachHtml()}</div>
+      <div class="h2" style="margin-top:8px">完整檢查：六個環節<small>教完詞還是答不出來，或這題要看客戶資料時，照這裡補</small></div>
       <div class="dgl">${d.steps.map((x, i) => `<div class="dgi ${x.state}"><div class="dgh"><span class="tag ${tag[x.state]}">${esc(x.state_name)}</span><b>${i + 1}. ${esc(x.what)}</b><span class="mut sm">${esc(x.where)}・${esc(x.who)}</span>${x.state === 'need' || x.state === 'check' ? `<button class="b l s" data-fp="${ONK}" data-onclick="A.open('${x.page}')">前往 ›</button>` : ''}</div><div class="sm"><span class="mut">現在：</span>${esc(x.have)}</div>${x.todo ? `<div class="sm"><span class="mut">建議：</span>${esc(x.todo)}</div>` : ''}</div>`).join('')}</div>
       ${d.asks.length ? `<div class="card dt"><div class="h2">要請業務確認的事<small>可以直接複製轉給負責單位</small><span class="r"><button class="b l s" data-fp="${ONK}" data-onclick="A.kbDiagCopy()">複製清單</button></span></div>${d.asks.map((a, i) => `<div class="sgv">${i + 1}. ${esc(a)}</div>`).join('')}</div>` : ''}
       ${d.notes.length ? `<div class="card dt"><div class="h2">知識庫裡提到「${esc(d.topic)}」的筆記</div><div class="syn">${d.notes.map(n => `<span class="tag b" style="cursor:pointer" data-fp="${ONK}" data-onclick="$('drawer').classList.remove('on');A.sel('notes','${n.id}')">${esc(n.title)}</span>`).join('')}</div></div>` : ''}
@@ -2493,6 +2516,17 @@ const A = {
     const id = 'g' + Date.now().toString(36).slice(-6);
     const r = await api('PUT', '/api/cfg/tests/' + id, {body: {id, customer: $('dg_c').value, turns: [d.question], expect_skills: [$('dg_s').value], expect_contains: x, expect_not: [], source: '知識缺口補完：' + d.topic, channel: 'cust'}, note: '從「怎麼補」加入'});
     toast(r.status === '已生效' ? '✓ 已加進題庫；到「評測題庫」執行評測就會檢查' : '✓ 已送出覆核，核准後加進題庫'); await A.kbDiag(d.question); }); },
+  teachKeep() { const T = S.tab.teach; if (!T) return; T.rows.forEach((r, i) => { if ($('tw' + i)) { r.word = $('tw' + i).value.trim(); r.concept = $('tc' + i).value; } }); if ($('tcc')) T.cust = $('tcc').value; },
+  teachAdd() { A.teachKeep(); S.tab.teach.rows.push({word: '', concept: '', sug: []}); delete S.tab.teach.res; $('teachc').innerHTML = teachHtml(); },
+  async teachTry() { await guard(async () => { A.teachKeep(); const T = S.tab.teach;
+    T.res = await api('POST', '/api/kb/teach-try', {q: T.q, customer: T.cust, pairs: T.rows.filter(r => r.word && r.concept).map(r => ({word: r.word, concept: r.concept}))});
+    $('teachc').innerHTML = teachHtml(); $('tres').scrollIntoView({block: 'nearest'}); }); },
+  async teachSave() { await guard(async () => { const T = S.tab.teach; if (!T || !T.res) return; await need('glossary'); const st = [];
+    for (const p of T.res.plan) { const g = D.glossary.find(x => x.id === p.concept); if (!g) continue;
+      const body = Object.assign({}, g, {synonyms: [...(g.synonyms || []), ...p.words.filter(w => !(g.synonyms || []).includes(w))]});
+      const r = await api('PUT', '/api/cfg/glossary/' + encodeURIComponent(g.id), {body, note: `從「怎麼補」教新說法：${p.words.map(w => '「' + w + '」').join('、')}（客戶原句：${T.q}）`}); st.push(r.status); }
+    toast(st.every(s => s === '已生效') ? '✓ 已加進詞庫，前台現在就聽得懂；建議把這題加進題庫' : '✓ 已送出變更單，覆核核准後生效（影響評估會先跑題庫）');
+    await need('glossary'); T.saved = true; $('teachc').innerHTML = teachHtml(); }); },
   kbDiagCopy() { const d = S.tab.diag; if (!d) return; const t = `「${esc(d.question)}」答不出來，需要確認：\n` + d.asks.map((a, i) => `${i + 1}. ${a}`).join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('✓ 已複製'), () => toast('無法自動複製，請手動選取', 'w')); },
   async actAsk(conv, a) { await guard(async () => { const r = await api('POST', '/api/act', {customer: S.cust, action: a, channel: S.chan, conv_id: conv}); S.msgs.push({c: Object.assign(r, {conv, state: 'ask'})}); renderFront();
