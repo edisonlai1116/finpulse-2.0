@@ -50,6 +50,32 @@ class TeachTest(unittest.TestCase):
         with self.assertRaises(diagnose.TeachError):
             diagnose.teach_plan(self.cfg, [{"word": "商務艙", "concept": "NOPE"}])
 
+    def test_ai_proposes_and_verifies(self):
+        r = diagnose.propose(self.s, self.cfg, "商務艙刷什麼", "C001")
+        b = r["best"]
+        self.assertEqual([(p["concept"], p["words"]) for p in b["plan"]], [("C_TRAVEL", ["商務艙"]), ("BEST_CARD", ["刷什麼"])])  # 商務艙：交易明細「航空商務艙」屬於旅遊
+        self.assertEqual(b["confidence"], "高")
+        self.assertIn("旅遊消費", b["after"]["text"])
+        self.assertTrue(r["before"]["gap"])
+
+    def test_ai_suggests_new_category_from_data(self):
+        b = diagnose.propose(self.s, self.cfg, "健身房刷哪張", "C002")["best"]
+        p = b["plan"][0]
+        self.assertTrue(p["new"])
+        self.assertEqual((p["new"]["name"], p["new"]["kind"], p["new"]["value"]), ("運動", "消費類別", "運動"))
+        self.assertIn("健身房", p["new"]["synonyms"])
+        self.assertIn("運動消費", b["after"]["text"])
+        self.assertEqual(p["new"]["id"], diagnose.new_concept(self.cfg, "運動", [])["id"])  # 代號由類別名稱算出，每次都一樣
+
+    def test_ai_keeps_the_smallest_plan_and_drafts_missing_content(self):
+        b = diagnose.propose(self.s, self.cfg, "高爾夫球場刷哪張比較好", "C003")["best"]
+        self.assertEqual([p["words"] for p in b["plan"]], [["高爾夫球場"]])  # 「比較好」教不教答案都一樣：不教
+        r = diagnose.propose(self.s, self.cfg, "信用卡可以付房租嗎", "C002")
+        self.assertIsNone(r["best"])
+        self.assertTrue(r["content_gap"])
+        self.assertEqual(r["draft"]["title"], "付房租")
+        self.assertIn("（待補", r["draft"]["text"])  # AI 只擬骨架、不寫答案
+
     def test_ascii_words_match_whole_words_only(self):
         U = semantic.understand(self.cfg, "Netflix 扣款用哪張卡")
         self.assertNotIn("INVEST", U["ids"])

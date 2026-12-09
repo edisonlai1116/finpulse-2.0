@@ -292,20 +292,28 @@ async def main():
         # 直接教它聽懂（使用者 2026-12-09）：「商務艙刷什麼」選一下這兩個詞是在說什麼 → 試答 → 送出詞庫變更單
         await user("u_pm")
         await open_("kb")
+        # AI 先提改法並試答（使用者：盡量讓 AI 建議，我們確認與補充）
         await pg.evaluate("A.kbDiag('商務艙刷什麼')")
+        await pg.wait_for_function("document.getElementById('teachc') && document.getElementById('teachc').innerText.includes('照建議改了之後')", timeout=30000)
+        dr = await pg.inner_text("#teachc")
+        assert "AI 建議" in dr and "機票與旅遊" in dr and "刷卡比較" in dr and "信心高" in dr and "旅遊消費" in dr, dr
+        await shot("kb_teach")
+        await pg.click("#teachc button:has-text('我要調整')")  # 人要補充：建議帶進手動選單
         await pg.wait_for_selector("#tc1")
-        dr = await pg.inner_text("#drawer")
-        assert "直接教它聽懂" in dr and "這句沒有聽懂任何一個詞" in dr, dr[:600]
-        assert await pg.input_value("#tw0") == "商務艙" and await pg.input_value("#tc1") == "BEST_CARD"  # 「刷什麼」建議刷卡比較
-        await pg.select_option("#tc0", "C_TRAVEL")
+        assert await pg.input_value("#tw0") == "商務艙" and await pg.input_value("#tc0") == "C_TRAVEL" and await pg.input_value("#tc1") == "BEST_CARD"
         await pg.click("#drawer button:has-text('試答看看')")
         await pg.wait_for_selector("#tres .grid")
         r = await pg.inner_text("#tres")
         assert "教了之後" in r and "答得出來" in r and "旅遊消費" in r and "沒有把握" in r, r
-        await shot("kb_teach")
         await pg.click("#drawer button:has-text('送出詞庫變更單')")
         await pg.wait_for_function("document.getElementById('tres') && document.getElementById('tres').innerText.includes('已送出')")
         await pg.click("#drawer >> text=關閉")
+        # 缺內容的：AI 擬好筆記骨架（不寫答案），一鍵開草稿
+        await pg.evaluate("A.kbDiag('信用卡可以付房租嗎')")
+        await pg.wait_for_function("document.getElementById('teachc') && document.getElementById('teachc').innerText.includes('缺的是內容')", timeout=30000)
+        await pg.click("#teachc button:has-text('用 AI 擬的骨架開一篇草稿')")
+        await settle()
+        assert "AI 依答不出來的問題擬好的骨架" in await pg.inner_text("#main")
         await open_("sem")
         await pg.evaluate("A.tabs('sem','o')")
         await settle()

@@ -1724,10 +1724,21 @@ def kb_teach_try(req):
     pairs = req.body.get("pairs")
     if not q:
         raise Http(400, "請提供問題")
-    if not isinstance(pairs, list) or len(pairs) > 6:
-        raise Http(400, "要教的詞格式不對")
     if cid not in cfg.get("mock_customers", {}) and not population.valid(cid):
         raise Http(400, "找不到這位客戶")
+    if req.body.get("auto"):  # AI 先提改法（逐一試答驗證），人再確認與補充
+        provider = None
+        try:
+            provider = llm.CONN.resolve()
+            if provider and provider.source == "free":
+                provider = None
+        except Exception:  # noqa: BLE001
+            provider = None
+        r = diagnose.propose(STORE, cfg, q, cid, provider)
+        r.pop("view", None)
+        return r
+    if not isinstance(pairs, list) or len(pairs) > 6:
+        raise Http(400, "要教的詞格式不對")
     try:
         return diagnose.teach_try(STORE, cfg, q, cid, [p if isinstance(p, dict) else {} for p in pairs])
     except diagnose.TeachError as e:

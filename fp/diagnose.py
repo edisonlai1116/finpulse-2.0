@@ -73,7 +73,7 @@ def diagnose(cfg, q, customer=None):
     if intent:
         steps["sem"] = ("ok", f"「{intent['said']}」已對到概念「{intent['name']}」", "", "")
     else:
-        steps["sem"] = ("need", f"「{topic}」不在詞庫裡，系統只能靠全文比對", f"如果「{topic}」是已知類別的另一種說法（例如商務艙＝機票與旅遊），在上方「直接教它聽懂」選一下就好；真的是新主題才到詞庫新增概念",
+        steps["sem"] = ("need", f"「{topic}」不在詞庫裡，系統只能靠全文比對", f"如果「{topic}」是已知類別的另一種說法（例如商務艙＝機票與旅遊），看「AI 建議怎麼改」或自己選一下就好；真的是新主題才到詞庫新增概念",
                         f"客戶還會怎麼說「{topic}」？（同義詞、簡稱、錯字）")
 
     # ② 一般說明：知識庫有沒有提到這個主題
@@ -157,7 +157,7 @@ def diagnose(cfg, q, customer=None):
     else:
         summary = f"這題是一般知識：主要補知識庫" + ("，以及每張卡不同的商品欄位" if steps["product"][0] in ("need", "check") else "") + f"。需要補 {len(todo)} 個環節。"
     if steps["sem"][0] == "need" and not personal:
-        summary = f"先試上方的「直接教它聽懂」：很多答不出來只是換了說法，選一下「{topic}」是在說什麼、試答看看。教完還答不出來，才照下面補內容。"
+        summary = f"很多答不出來只是換了說法：先看下方「AI 建議怎麼改」——AI 會試著判斷「{topic}」是在說什麼並實際試答。教完還答不出來，才照最下面補內容。"
     from . import runtime  # 延後載入：避免循環引用
     scope_out = not skills and runtime.out_of_scope(cfg, U, q)
     if scope_out:  # 審查 U8：範圍外的問題客戶會收到服務範圍說明，不是知識缺口
@@ -209,6 +209,24 @@ def suggest(cfg, word, k=3):
         if gid not in seen:
             out.append((gid, why))
             seen.add(gid)
+    # 交易明細的特店名稱裡出現過這個詞（「航空商務艙」屬於旅遊）：建議對應的消費類別
+    from . import population
+    cats = {}
+    for c in cfg.get("mock_customers", {}).values():
+        for t in c.get("tx") or []:
+            if low in str(t.get("merchant", "")).lower():
+                cats[t.get("category")] = cats.get(t.get("category"), 0) + 1
+    for cat, names in population.MERCHANTS.items():
+        if any(low in n.lower() for n in names):
+            cats[cat] = cats.get(cat, 0) + 1
+    for cat, _ in sorted(cats.items(), key=lambda kv: -kv[1]):
+        g = next((g for g in cfg.get("glossary", {}).values() if g.get("kind") == "消費類別" and g.get("value") == cat), None)
+        if g and g["id"] not in seen:
+            out.append((g["id"], f"交易明細裡有這個詞的特店屬於「{cat}」"))
+            seen.add(g["id"])
+        elif not g and cat and "new:" + cat not in seen:  # 資料裡有這個消費類別、詞庫卻還沒有：建議新增一個類別（人確認）
+            out.append(("new:" + cat, f"交易明細裡有這個詞的特店屬於「{cat}」，詞庫還沒有這個消費類別"))
+            seen.add("new:" + cat)
     scored = []
     for g in cfg.get("glossary", {}).values():
         if g["id"] in seen or re.search(r"[a-z0-9]", low):  # 英數詞只看整字比對，不看共用字母
@@ -219,7 +237,29 @@ def suggest(cfg, word, k=3):
     for _, gid, why in sorted(scored, reverse=True):
         out.append((gid, why))
     g = cfg["glossary"]
-    return [{"id": gid, "name": g[gid]["name"], "kind": g[gid].get("kind", ""), "why": why} for gid, why in out[:k] if gid in g]
+    return [{"id": gid, "name": g[gid]["name"] if gid in g else f"新增類別「{gid[4:]}」", "kind": g[gid].get("kind", "") if gid in g else "消費類別", "why": why}
+            for gid, why in out[:k] if gid in g or gid.startswith("new:")]
+
+
+def _categories(cfg):
+    from . import population
+    cats = set(population.MERCHANTS)
+    for c in cfg.get("mock_customers", {}).values():
+        cats |= {t.get("category") for t in c.get("tx") or [] if t.get("category")}
+    return cats
+
+
+def new_concept(cfg, cat, words):
+    """新消費類別（資料裡已有、詞庫還沒有）：說法＝教的詞＋這一類常見特店（已屬別的類別的不放）。代號由類別名稱算出，同一類別每次都一樣。"""
+    import hashlib
+    from . import population
+    owner = {s.lower() for g in cfg.get("glossary", {}).values() for s in g.get("synonyms", [])}
+    syn = []
+    for w in list(words) + population.MERCHANTS.get(cat, []):
+        if w.lower() not in owner and w not in syn and len(w) >= 2:
+            syn.append(w)
+    gid = "C_N" + hashlib.sha1(cat.encode("utf-8")).hexdigest()[:5].upper()
+    return {"id": gid, "name": cat, "kind": "消費類別", "synonyms": syn, "maps_to": f"交易明細.類別＝{cat}", "value": cat}
 
 
 def teach_view(cfg, q, provider=None):
@@ -274,7 +314,10 @@ def teach_plan(cfg, pairs):
             continue
         if len(w) < 2:
             raise TeachError(f"「{w}」太短：至少兩個字，否則很多句子都會被誤認")
-        if cid not in cfg.get("glossary", {}):
+        if cid.startswith("new:"):
+            if cid[4:] not in _categories(cfg):
+                raise TeachError("要新增的類別在交易資料裡找不到")
+        elif cid not in cfg.get("glossary", {}):
             raise TeachError("選的類別不存在，請重新整理後再選")
         if used.get(w.lower(), cid) != cid:
             raise TeachError(f"「{w}」不能同時教成兩個類別")
@@ -283,6 +326,8 @@ def teach_plan(cfg, pairs):
             continue  # 本來就是這個概念的說法
         if w.lower() in owner:
             raise TeachError(f"「{w}」已經是「{cfg['glossary'][owner[w.lower()]]['name']}」的說法；要改歸類請到詞庫調整")
+        if cid.startswith("new:") and any(g.get("kind") == "消費類別" and g.get("value") == cid[4:] for g in cfg.get("glossary", {}).values()):
+            raise TeachError(f"詞庫已經有「{cid[4:]}」這個類別，請直接選它")
         plan.setdefault(cid, []).append(w)
     if not plan:
         raise TeachError("還沒有選要教的詞（每個詞都要選它是在說哪個類別）")
@@ -294,9 +339,25 @@ def with_words(cfg, plan):
     cand = dict(cfg)
     cand["glossary"] = dict(cfg["glossary"])
     for cid, ws in plan:
+        if cid.startswith("new:"):
+            n = new_concept(cfg, cid[4:], ws)
+            cand["glossary"][n["id"]] = n
+            continue
         g = cand["glossary"][cid]
         cand["glossary"][cid] = dict(g, synonyms=list(g.get("synonyms", [])) + ws)
     return cand
+
+
+def _plan_out(cfg, plan):
+    """給畫面的改法：每一項是哪個類別、加哪些說法；新類別附上整筆內容（畫面直接用它送詞庫變更單）。"""
+    out = []
+    for cid, ws in plan:
+        if cid.startswith("new:"):
+            n = new_concept(cfg, cid[4:], ws)
+            out.append({"concept": n["id"], "name": f"新類別「{n['name']}」", "words": ws, "new": n})
+        else:
+            out.append({"concept": cid, "name": cfg["glossary"][cid]["name"], "words": ws})
+    return out
 
 
 def _answer(store, cfg, cid, q):
@@ -319,6 +380,59 @@ def teach_try(store, cfg, q, customer, pairs):
         hint = "聽懂了這些詞還是答不出來：缺的是內容，要寫一篇筆記（或在相關筆記加小節）。"
     elif after["text"] == before["text"]:
         hint = "答案沒有變：這幾個詞可能不是關鍵，試試別的詞或別的類別。"
-    return {"plan": [{"concept": cid, "name": cfg["glossary"][cid]["name"], "words": ws} for cid, ws in plan],
+    return {"plan": _plan_out(cfg, plan),
             "hits": [{"said": h["said"], "name": h["name"], "kind": h["kind"]} for h in U["hits"]],
             "before": before, "after": after, "changed": after["text"] != before["text"], "hint": hint}
+
+
+# ---------------------------------------------------------------- AI 先提改法，人確認與補充（使用者 2026-12-09：「盡量讓 AI 建議怎麼改，我們依照建議確認跟補充」）
+MAX_TRIES = 6
+
+
+def _skill_of(cfg, cid):
+    return [s["id"] for s in cfg.get("skills", {}).values() if cid in s.get("triggers", []) and not s.get("fallback")]
+
+
+def propose(store, cfg, q, customer, provider=None):
+    """AI 先幫忙找改法：把每個沒聽懂的詞的候選類別組合起來，逐一在設定副本上試答（最多 MAX_TRIES 次），
+    挑出「答得出來、答案有變、而且由教的意圖對應的情境回答」的那一組；全部都不行，就判斷是缺內容，擬好筆記草稿的骨架。
+    提出改法的是規則與模型，驗證靠實際試答；送出前仍由人看答案、確認或補充。"""
+    import itertools
+    v = teach_view(cfg, q, provider)
+    rows = v["words"]
+    before = _answer(store, cfg, customer, q)
+    opts = [[s["id"] for s in w["suggest"][:3]] + [None] for w in rows]
+    combos = sorted((c for c in itertools.product(*opts) if any(c)), key=lambda c: (sum((o.index(x) for o, x in zip(opts, c))), -sum(1 for x in c if x)))
+    tried, best = [], None
+    for combo in combos[:MAX_TRIES]:
+        pairs = [{"word": w["word"], "concept": cid} for w, cid in zip(rows, combo) if cid]
+        try:
+            plan = teach_plan(cfg, pairs)
+        except TeachError:
+            continue
+        after = _answer(store, with_words(cfg, plan), customer, q)
+        label = "；".join("、".join("「" + w + "」" for w in ws) + " → " + (f"新類別「{cid[4:]}」" if cid.startswith("new:") else cfg["glossary"][cid]["name"]) for cid, ws in plan)
+        good = after["ok"] and not after["gap"] and after["text"] != before["text"]
+        # 教了「問什麼」（意圖）的，要由那個意圖對應的情境回答才算對題
+        intents = [cid for cid, _ in plan if not cid.startswith("new:") and cfg["glossary"][cid].get("kind") == "意圖"]
+        on_topic = not intents or any(set(_skill_of(cfg, cid)) & {k for k, s in cfg["skills"].items() if s["name"] in after["skills"]} for cid in intents)
+        tried.append({"plan": label, "result": "答得出來" if good else "還是答不出來" if after["gap"] else "答案沒變" if after["text"] == before["text"] else "答了，但不對題"})
+        if good and on_topic:
+            unsure = [w["word"] for w, cid in zip(rows, combo) if not cid and not w["suggest"]]  # 規則與模型都猜不到的詞
+            conf = "高" if not unsure and before["gap"] else "中"
+            why = "試答後由「" + "、".join(after["skills"]) + "」回答" + (f"；「{'」「'.join(unsure)}」AI 猜不到是哪一類，先略過，請確認要不要補" if unsure else "")
+            cand = {"pairs": pairs, "plan": _plan_out(cfg, plan), "after": after, "confidence": conf, "why": why, "skipped": unsure}
+            # 同樣的答案取教得最少的那組（「比較好」教不教答案都一樣，就不教）；信心高的優先
+            if not best or (conf == "高") > (best["confidence"] == "高") or (after["text"] == best["after"]["text"] and len(pairs) < len(best["pairs"])):
+                best = cand
+            if conf == "高" and len(pairs) == len([w for w in rows if w["suggest"]]):
+                break
+    out = {"view": v, "before": before, "best": best, "tried": tried, "content_gap": False, "draft": None}
+    if not best and before["gap"]:  # 換說法教不出來：缺的是內容 → 擬好筆記草稿的骨架（內容一律由業務補，AI 不寫答案）
+        d = diagnose(cfg, q)
+        topic = d["topic"]
+        words = [w["word"] for w in rows if w["word"] != topic][:3]
+        text = (f"# {topic}\n\n> 客戶問法：「{q}」\n\n## {topic}\n- （待補：直接回答客戶問的事，例如可不可以、怎麼做）\n\n## 條件與限制\n- （待補：適用的卡、金額、期間、例外）\n\n"
+                "## 來源\n- （待補：官網頁面網址與查核日）\n\n" + "".join(f"<!-- 待確認：{a} -->\n" for a in d["asks"]))
+        out.update(content_gap=True, draft={"title": topic, "aliases": [topic] + words, "text": text, "asks": d["asks"]})
+    return out
