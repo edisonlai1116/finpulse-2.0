@@ -46,6 +46,7 @@ HINTS = {
     "installment_quote": ("本期帳單分期試算", {"periods": {"type": "integer", "enum": [3, 6, 12, 24], "description": "分幾期"}}),
     "fee_status": ("查持有的卡的年費、減免條件與客戶自己的減免進度（已刷幾次、多少錢、還差多少；問題點名哪張就只查那張）", {}),
     "pay_promos": ("查用問題點名的行動支付（Apple Pay、LINE Pay…）刷永豐信用卡有什麼優惠：卡片的行動支付加碼、指定這個支付的活動、官網進行中的支付活動", {}),
+    "perk_status": ("查其他卡片權益（機場外圍停車、旅遊平安險、道路救援…；種類在詞庫類型「權益」）：客戶持有的卡有沒有、內容與官網條件", {"perk": {"type": "string", "description": "權益名稱，例如 機場外圍停車、旅遊平安險、道路救援"}}),
     "benefit_status": ("查機場貴賓室或機場接送權益：有沒有、今年還剩幾次", {"kind": {"type": "string", "enum": ["lounge", "pickup"], "description": "lounge＝機場貴賓室、pickup＝機場接送"}}),
     "customer_profile": ("查客群與近兩個月消費結構（只取級距）", {}),
     "market_digest": ("取最新一則市場摘要（僅供參考，不是投資建議）", {"topic": _REGION}),

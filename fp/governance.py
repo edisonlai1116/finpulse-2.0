@@ -60,6 +60,8 @@ def risk_of(cfg, coll, before, after):
         risk = "高"
     if coll == "glossary" and before is None:
         risk = "低"
+    if coll == "glossary" and "權益" in ((before or {}).get("kind"), (after or {}).get("kind")):
+        risk = "中"  # 權益種類的「怎麼用」會直接講給客戶聽：和商品內容一樣要主管覆核
     if coll == "settings" and doc.get("id") in ("governance", "security", "sso", "limits", "retention", "legal_hold"):  # 限流門檻放寬等於拿掉一道防護；保存期限縮短＝提早刪資料、保全名單拿掉人＝讓他的資料可以被清
         risk = "高"
     if coll == "settings" and doc.get("id") == "actions" and _weaker_verify(before, after):  # 拿掉或降低交易驗證＝少一道防護
@@ -112,7 +114,7 @@ def _not_in_rollout(cfg, coll, body):
 
 
 _CUR = object()
-FIELD_NAMES = {"cust": "客戶 App 看到的說法", "ask": "客戶點了會問助理的話", "say": "建議開場白", "text": "說法", "name": "名稱", "body": "內容", "title": "標題", "desc": "說明"}  # 擋下時用白話欄位名
+FIELD_NAMES = {"how": "怎麼用、共通條件", "others": "其他適用卡別", "cust": "客戶 App 看到的說法", "ask": "客戶點了會問助理的話", "say": "建議開場白", "text": "說法", "name": "名稱", "body": "內容", "title": "標題", "desc": "說明"}  # 擋下時用白話欄位名
 INJECT_SCAN = ("market", "products", "campaigns", "offers", "nudges", "talks", "skills", "personas")  # 知識筆記另外以段落為單位檢查
 
 
@@ -216,7 +218,9 @@ def validate(cfg, coll, body, before=_CUR):
             if body.get("external") and not str(body.get("disclosure", "")).strip():
                 raise Invalid("對客通路一定要有 AI 揭露文字：以 AI 與客戶直接互動時要讓客戶知道對方是 AI，並告知可以改找真人")
         elif coll == "skills":
-            _need(body, "name", "risk", "triggers", "reply")
+            _need(body, "name", "risk", "reply")
+            if not body.get("triggers") and not body.get("trigger_kinds"):
+                raise Invalid("缺少必要欄位「觸發概念」")
             if body["risk"] not in ("低", "中", "高"):
                 raise Invalid("風險必須是 低／中／高")
             for t in body["triggers"]:
@@ -297,6 +301,14 @@ def validate(cfg, coll, body, before=_CUR):
                 raise Invalid("回饋率必須是不小於 0 的數字")
         elif coll == "products":
             _need(body, "name")
+            if body.get("perks") is not None:  # 其他權益：名稱要是詞庫裡的權益種類，打錯字會永遠答不到
+                from . import tools as _tl
+                if not isinstance(body["perks"], dict) or any(not isinstance(v, str) for v in body["perks"].values()):
+                    raise Invalid("「其他權益」要寫成 {\"權益名稱\": \"這張卡的內容\"}")
+                known = _tl.perk_types(cfg)
+                bad = [k for k in body["perks"] if k not in known]
+                if bad:
+                    raise Invalid(f"「其他權益」的「{bad[0]}」不是詞庫裡的權益種類；可用：" + "、".join(known) + "。要新增一種權益，先到詞庫新增類型「權益」的概念")
             for k in ("domestic", "overseas", "online", "fee"):
                 if not isinstance(body.get(k), (int, float)) or body[k] < 0:
                     raise Invalid(f"「{k}」必須是不小於 0 的數字")
@@ -326,6 +338,16 @@ def validate(cfg, coll, body, before=_CUR):
                 raise Invalid(f"已經有同名的筆記「{body['title']}」")
         elif coll == "glossary":
             _need(body, "name", "kind", "synonyms")
+            if body.get("kind") == "權益":  # 卡片權益種類：對應值是權益名稱（商品「其他權益」用同一個名稱）；怎麼用會講給客戶聽
+                if not str(body.get("value") or "").strip():
+                    raise Invalid("權益要填「對應值」：權益名稱，和商品「其他權益」用的名稱一樣（例如 機場外圍停車）")
+                from . import guards as _g2, reco as _rc3
+                hit = _g2.doc_inject(cfg, {k: body.get(k) for k in ("name", "how", "others") if body.get(k)})
+                if hit:
+                    raise Invalid(f"「{FIELD_NAMES.get(hit[0], hit[0])}」裡有像是給 AI 的指令「{hit[1]}」，不能送出")
+                bad = [w for w in _rc3.banned_words(cfg) if w and any(w in str(body.get(k) or "") for k in ("how", "others"))]
+                if bad:
+                    raise Invalid("權益說明含禁用詞「" + "、".join(dict.fromkeys(bad)) + "」")
         elif coll == "tests":
             _need(body, "customer", "turns")
         elif coll == "rollouts":

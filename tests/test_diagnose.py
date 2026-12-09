@@ -18,8 +18,8 @@ class DiagnoseTest(unittest.TestCase):
         self.cfg = self.s.snapshot()
 
     def test_personal_question_needs_data_not_just_a_note(self):
-        d = diagnose.diagnose(self.cfg, "有道路救援嗎")
-        self.assertEqual((d["kind"], d["topic"]), ("因人而異", "道路救援"))
+        d = diagnose.diagnose(self.cfg, "有免費洗車嗎")
+        self.assertEqual((d["kind"], d["topic"]), ("因人而異", "免費洗車"))
         st = state(d)
         self.assertEqual([st[k] for k in ("sem", "product", "customer", "skill")], ["need"] * 4)
         self.assertIn("只寫知識筆記答不出來", d["summary"])
@@ -32,9 +32,17 @@ class DiagnoseTest(unittest.TestCase):
         self.assertEqual((st["note"], st["customer"], st["skill"]), ("need", "skip", "skip"))
 
     def test_named_card_attribute_needs_product_field(self):
-        d = diagnose.diagnose(self.cfg, "幣倍卡有道路救援嗎")
+        d = diagnose.diagnose(self.cfg, "幣倍卡有免費洗車嗎")
         self.assertEqual(d["kind"], "一般知識")
         self.assertEqual(state(d)["product"], "need")
+
+    def test_perk_types_recognized(self):
+        """其他卡片權益（詞庫類型「權益」＋商品「其他權益」＋情境 perk）：診斷要認得，不能叫 PM 補已經有的東西。"""
+        d = diagnose.diagnose(self.cfg, "有旅平險嗎")
+        st = state(d)
+        self.assertEqual([st[k] for k in ("sem", "note", "product", "customer", "skill")], ["ok"] * 5)
+        self.assertTrue(d["answerable"])
+        self.assertIn("類型「權益」", diagnose.diagnose(self.cfg, "有免費洗車嗎")["steps"][2]["todo"])  # 還沒有的權益：建議用權益種類補
 
     def test_everything_in_place_for_airport_pickup(self):
         d = diagnose.diagnose(self.cfg, "我的卡有機場接送嗎")

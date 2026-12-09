@@ -64,11 +64,13 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
             hit = hit or any(cfg["notes"][i].get("type") == "信用卡" for i in knowledge.mentions(cfg, text or "", channel))
             _nc.append(hit)
         return _nc[0]
-    triggered = [s for s in cfg["skills"].values() if set(U["ids"]) & set(s["triggers"]) and word_ok(s)]
+    # trigger_kinds：問題提到這一類概念（例如「權益」類的機場外圍停車）就觸發；PM 在詞庫新增一個這類概念，不用改情境
+    triggered = [s for s in cfg["skills"].values() if (set(U["ids"]) & set(s["triggers"]) or set(U["kinds"]) & set(s.get("trigger_kinds") or [])) and word_ok(s)]
     matched = [s for s in triggered if s["id"] in owner]
     keep = {}
+    kind_of = {h["id"]: h["kind"] for h in U.get("hits", [])}
     for concept in U["ids"]:
-        cands = [s for s in matched if concept in s["triggers"]]
+        cands = [s for s in matched if concept in s["triggers"] or kind_of.get(concept) in (s.get("trigger_kinds") or [])]
         if cands:
             # 同一個說法有好幾個情境（「刷哪張」可能是海外或國內通路）：先挑問題裡真的有它需要的資訊（地區／消費類別）的那個，再比優先序
             # 都沒有：沒提到地點也沒有認不得的詞（「刷哪張卡比較好」）→ 標 default_no_entity 的情境（國內比較）優先，不要預設成海外

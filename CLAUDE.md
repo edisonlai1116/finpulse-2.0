@@ -74,6 +74,7 @@
 - 監控預先彙總（`fp/rollup.py`，rollup 表）：總覽、即時看板、合規舉證的對話總數走累計計數器，只補算水位線之後「寫完」的新對話（軌跡已寫入或超過兩分鐘），比對水位線後才寫（多執行緒、多台不重複算）。它是由對話紀錄導出的快取，不是另一份資料：清空、還原備份（`rollup.invalidate`）、改計數器定義（`VERSION` 加一）就整份重算。會變動的欄位（模擬、審核狀態）不進計數器，用索引即時數。新增要統計的對話欄位時加在 `_conv()` 並把 `VERSION` 加一；不要再在輪詢的 API 裡讀整張 conversations／traces／events 表（`tools/monitor_bench.py` 量得到）。`rollup.read()` 當場最多補 `READ_BATCHES` 批，落後更多交給背景（`catching_up`，畫面標「補算中」）；要等它補完（測試、容量實測副本關閉前）用 `rollup.wait()`。
 - 接行內監控（`fp/observe.py`、`/metrics`）：只有設 `FP_METRICS_TOKEN` 才開、只認 Bearer 金鑰（登入身分不算）；只輸出數字，不放客戶原話、客戶／員工代號、金鑰，標籤只能是數量固定的類別（不要用路徑、客戶、情境以外會一直長的值）。告警規則只在 `observe.alerts()` 定義一次（交接包的 YAML 與畫面都由它產生），門檻取 `settings/poc`。對話類數字是資料庫累計（多台用 `max()`），每台各自的（http、限流、斷路）用 `sum()`。
 - 即時看板（`fp/live.py`、`/api/live`、`web/app.js` 的 `LV`）：數字與流程全部從對話紀錄與執行軌跡算（總數經 `fp/rollup.py`），不另存；畫面只更新變動的區塊、每則至少停幾秒，不要改成整頁重畫或一直跳。新增治理結果或資料來源時，記得更新 `live.outcome` 與 `SRC_GROUPS`。定時輪詢的 API 要加進 `server.py` 的 `QUIET`，才不會讓閒置登出失效。
+- 其他卡片權益（機場外圍停車、旅平險、道路救援…）不用改程式：種類是詞庫類型「權益」的概念（對應值＝權益名稱、how／others／src／checked 照官網），哪張卡有在商品欄位 `perks`（權益名稱 → 這張卡的內容，查不到具體數字寫「依官網公告」），情境 `perk` 用 `trigger_kinds` 由類型觸發、工具 `perk_status`。權益概念的異動是中風險（會講給客戶聽）。貴賓室、機場接送有權益系統的剩餘次數，維持專門情境。
 - 因人而異的問題（權益、次數、資格）不能只靠知識筆記：要有商品欄位（誰有、怎麼取得、來源）、工具查客戶（持卡＋權益系統）、情境寫出有／沒有的回答、必要時推薦規則。推薦規則若只該在某類問題出現，`when` 要寫 `'情境' in x.skills`，否則首頁推薦也會被它搶走。
 - 情境欄位：`carry`（接手時沿用同一段對話三句內講過的脈絡：地區、金額、出發日，種類在 `tools.CARRY_KINDS`；只套用到設了 carry 的情境、只帶客戶講過的話；新增種類要在 `carry_said`／`carry_show` 寫怎麼取與怎麼顯示，交接次數由 `rollup` 數）、`need_named`（問題要點名某張卡才觸發，例如申辦）、`no_kb`（命中後不再附知識庫原文，避免官網碎片接在後面）、`exclusive`、`suppress`、`need_words`／`unless_words`。客訴類情境風險設「高」（不帶推薦），不要設 `exclusive`，否則會蓋掉同一句裡的盜刷止血。；`unless_kinds`（問題提到這類資訊就不觸發，例如回饋查詢遇到地區交給海外消費）。範圍外判斷在 `settings/host` 的 `scope_words`（沒有任何一個詞、也沒對到概念才算範圍外，不進知識缺口）與 `scope_weak_concepts`；對話進行中像追問的句子不算範圍外。銀行但非信用卡的業務（房貸、信貸、存款、開戶，詞庫概念 `OTHER_BANK`）由情境 `bank_redirect` 導到分行與客服中心、不進知識缺口；測試與示範要用「知識缺口」範例時用「信用卡可以付房租嗎」，不要再用房貸利率
 - AI 建議怎麼補（`diagnose.propose`，`POST /api/kb/teach-try` 帶 `auto`）：AI 只「提改法＋試答」，送單一定由人按；缺內容時只擬筆記骨架、不寫答案。新類別只能從資料裡已有的消費類別建（`_categories`），代號由名稱算出。直接教它聽懂（`diagnose.teach_view`／`teach_try`、`POST /api/kb/teach-try`）：試答一律在設定副本上跑（`with_words`），不寫對話紀錄、不改設定；真的改詞庫由畫面走詞庫變更單。新增說法要擋太短的詞與已屬別的類別的詞（`teach_plan`）。英數說法要整個字對到（`semantic._has`），不要回到單純的子字串比對（踩過：Netflix 被認成 ETF）。
@@ -96,7 +97,7 @@ rm -f /tmp/fp_e2e.db* && rm -rf /tmp/fp_vault && cp -r knowledge /tmp/fp_vault  
 FP_VAULT=/tmp/fp_vault FP_VAULT=/tmp/fp_vault FP_POP_N=30000 FP_AUTOLEARN=0 python server.py --db /tmp/fp_e2e.db --reset --port 8091 &   # 關掉背景自動學習、縮小模擬母體，測試才快而且結果固定；FP_VAULT 指到暫存資料夾，測試產生的筆記草稿才不會寫進 knowledge/ 被誤提交（踩過兩次）。--reset 不清帳號密碼：重跑 e2e.py 要換一個新的 --db 檔名
 python tests/e2e.py http://127.0.0.1:8091 /tmp/shots     # 需 playwright 與 Chrome
 python tests/e2e_mobile.py http://127.0.0.1:8091 /tmp/shots   # 手機尺寸：每頁不可橫向捲動
-python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十八段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
+python tests/e2e_demo.py http://127.0.0.1:8091 /tmp/shots     # 示範腳本十九段（全新資料庫＋ --simulate 60；加第三個參數 mobile 跑手機尺寸）
 ```
 
 版面有改就看 `/tmp/shots` 的截圖確認，不要只看測試通過。端對端測試會把 AI 草稿寫進 `knowledge/`（伺服器用檔案資料庫時會同步知識庫資料夾），跑完先 `git status knowledge/`，測試產生的草稿不要提交（踩過：CI 因此失敗）。

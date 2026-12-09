@@ -473,6 +473,69 @@ def benefit_status(ctx, kind="lounge"):
     return {"has": True, "card": has["id"], "quota": has["lounge"], "left": left}
 
 
+def perk_types(cfg):
+    """權益種類：詞庫裡類型「權益」的概念（PM 在詞庫新增，不用改程式）。回傳 {權益名稱: 概念}。"""
+    return {str(g.get("value") or g["name"]): g for g in cfg.get("glossary", {}).values() if g.get("kind") == "權益"}
+
+
+NO_PERK = ("不適用", "無", "沒有")  # 商品「其他權益」明寫沒有；沒填＝不知道，不能說成沒有
+
+
+def _perk_one(ctx, name, g, prods, named):
+    """一種權益在這些卡上的狀態：有（內容）／明寫沒有／沒填（依官網公告）。"""
+    val = lambda p: str((p.get("perks") or {}).get(name) or "").strip()  # noqa: E731
+    yes = [(pid, p) for pid, p in prods.items() if val(p) and not val(p).startswith(NO_PERK)]
+    no = [pid for pid, p in prods.items() if val(p).startswith(NO_PERK)]
+    unk = [pid for pid, p in prods.items() if not val(p)]
+    who = "您問的" if named else "您的"
+    src_name = g.get("src_name") or name
+    out = {"perk": name, "how": g.get("how", ""), "src": g.get("src", ""), "src_name": src_name, "checked": g.get("checked", ""), "has": bool(yes)}
+    if yes:
+        say = f"關於**{name}**，{who}" + "；".join(f"{_nm(ctx, pid)}：{p['perks'][name]}" for pid, p in yes) + "。"
+        if no:
+            say += f"（{'、'.join(_nm(ctx, x) for x in no)}沒有這項權益）"
+        if unk:
+            say += f"（{'、'.join(_nm(ctx, x) for x in unk)}的這項權益依官網公告）"
+    elif no and not unk:
+        say = f"{'您問的' + '、'.join(_nm(ctx, x) for x in no) if named else '您目前持有的卡'}**沒有{name}**。"
+        if g.get("others"):
+            say += f"官網列出的適用卡別：{g['others']}。"
+        held = set(prods)
+        alt = [p["short"] for p in ctx.cfg["products"].values() if p["id"] not in held and val(p) and not val(p).startswith(NO_PERK) and p.get("status", "已發布") == "已發布"]
+        if alt:
+            say += f"本行商品裡有這項權益的還有**{'、'.join(alt)}**（依官網公告）。"
+    else:  # 有卡沒填：不知道，照實說依官網公告（不能說成沒有）
+        say = f"{who}{'、'.join(_nm(ctx, x) for x in unk)}有沒有**{name}**，目前資料沒有寫，請依官網〈{src_name}〉公告為準。"
+        if no:
+            say += f"（{'、'.join(_nm(ctx, x) for x in no)}沒有這項權益）"
+    out["say"] = say
+    out["how_note"] = ("" if yes else "有這項權益的卡友：") + g.get("how", "") if g.get("how") else ""
+    out["src_note"] = f"來源：永豐銀行官網〈{src_name}〉，{str(g.get('checked', ''))[5:].replace('-', '/')} 查核。實際以官網公告為準。" if g.get("src") else ""
+    return out
+
+
+@tool("perk_status")
+def perk_status(ctx, perk=None):
+    """其他卡片權益（機場外圍停車、旅遊平安險、道路救援…）：權益種類在詞庫（類型「權益」），哪張卡有、內容是什麼在商品欄位 perks。
+    先查客戶持有哪些卡（發卡系統）；問題點名某張卡就講那張（持有與否都可以）。一句問兩種權益，兩種都答（最多兩種）。
+    商品明寫「不適用」才說沒有；沒填的照實說依官網公告。不查剩餘次數（權益系統目前只有貴賓室與接送）。"""
+    types = perk_types(ctx.cfg)
+    names = [perk] if perk in types else list(dict.fromkeys(h["value"] for h in (ctx.U or {}).get("hits", []) if h.get("kind") == "權益" and h.get("value") in types))
+    if not names:
+        return {"perk": "", "has": False, "say": "", "say2": ""}
+    flat = guards.norm(ctx.text or "").lower().replace(" ", "")
+    named = [p for p in ctx.cfg["products"].values() if any(len(n) >= 2 and n in flat for n in (p.get("short", "").lower().replace(" ", ""), p.get("name", "").lower().replace(" ", ""), p.get("short", "").lower().replace(" ", "").replace("卡", "")))]
+    if named:
+        prods = {p["id"]: p for p in named}
+    else:
+        prods = {k["id"]: ctx.cfg["products"].get(k["id"]) or {} for k in ctx.bank.cards(ctx.cid)}
+    res = [_perk_one(ctx, n, types[n], prods, bool(named)) for n in names[:2]]
+    ctx.access("商品資料庫", "其他權益：" + "、".join(names[:2]), "；".join(f"{_nm(ctx, pid)} " + "／".join(str((p.get("perks") or {}).get(n) or "沒填")[:12] for n in names[:2]) for pid, p in prods.items()) or "沒有持卡")
+    a = res[0]
+    b = res[1] if len(res) > 1 else {}
+    return dict(a, say2=b.get("say", ""), how2=b.get("how_note", ""), src2=b.get("src_note", "") if b.get("src_note") != a.get("src_note") else "")
+
+
 @tool("recent_transaction")
 def recent_transaction(ctx):
     tx, miss = ctx.soft([], ctx.bank.transactions, ctx.cid)  # 帳務查不到：盜刷照樣先給暫停（發卡系統還在），只是不說最近一筆是哪筆

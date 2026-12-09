@@ -301,10 +301,11 @@ async def main():
         await open_("comply")
         assert "紅隊測試" in await pg.inner_text("#main")
         await open_("kb")  # 答不出來 → 怎麼補 → 加進題庫
-        await pg.evaluate("A.kbDiag('有道路救援嗎')")
+        await pg.evaluate("A.kbDiag('有旅平險嗎')")  # 「有道路救援嗎」已進題庫（其他卡片權益，0.27.68）
         await pg.wait_for_selector("#dg_x")
-        assert "因人而異" in await pg.inner_text("#drawer") and "現在答得出來" in await pg.inner_text("#drawer")
-        await pg.fill("#dg_x", "道路救援")
+        dr = await pg.inner_text("#drawer")
+        assert "因人而異" in dr and "現在答得出來" in dr and "其他卡片權益" in dr and "類型「權益」" in dr, dr
+        await pg.fill("#dg_x", "旅遊平安險")
         await pg.click("#drawer button:has-text('加進題庫')")
         await settle()
         assert "已在題庫" in await pg.inner_text("#drawer"), await pg.inner_text("#drawer")

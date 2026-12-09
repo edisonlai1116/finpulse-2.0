@@ -16,7 +16,7 @@ GENERIC = {"申請", "現在", "幾次", "多久", "哪裡", "如何", "辦理",
 # 商品欄位的白話名稱（商品頁表單上的欄位）
 FIELDS = {"lounge": "機場貴賓室", "pickup": "機場接送", "fee": "年費", "fee_note": "年費", "fee_spend": "年費減免門檻", "fee_times": "年費減免門檻", "fee_ebill": "年費減免門檻", "pay_bonus": "行動支付加碼", "overseas": "國外回饋", "domestic": "國內回饋", "online": "網購回饋",
           "installment_rate": "分期", "reward": "回饋方式", "tier_bonus": "等級加碼", "tier_task": "等級加碼任務", "tier_checks": "等級加碼任務檢查",
-          "fx_fee": "國外交易手續費", "fx_fee_note": "國外交易手續費", "apply_url": "申辦入口"}
+          "fx_fee": "國外交易手續費", "fx_fee_note": "國外交易手續費", "apply_url": "申辦入口", "perks": "其他權益（機場外圍停車、旅平險、道路救援…）"}
 PARTS = (("sem", "聽懂說法", "詞庫", "sem", "數據團隊"),
          ("note", "一般說明", "知識庫", "kb", "業務"),
          ("product", "哪些卡有", "商品", "products", "信用卡部 PM"),
@@ -52,7 +52,7 @@ def topic_of(cfg, q, U):
 def answerable(cfg, q, U=None):
     """現在答不答得出來：有情境接手（不是退回知識問答），或知識庫查得到有把握的段落。"""
     U = U or semantic.understand(cfg, q)
-    if any(set(U["ids"]) & set(s.get("triggers", [])) for s in cfg.get("skills", {}).values() if not s.get("fallback")):
+    if any(set(U["ids"]) & set(s.get("triggers", [])) or set(U["kinds"]) & set(s.get("trigger_kinds") or []) for s in cfg.get("skills", {}).values() if not s.get("fallback")):
         return True
     try:
         return bool(knowledge.search(cfg, q, U).get("found"))
@@ -102,7 +102,7 @@ def diagnose(cfg, q, customer=None):
         steps["product"] = ("check", "商品說明裡提到，但沒有獨立欄位：" + "、".join(p.get("short") or p["name"] for p in mentions[:5]),
                             f"在商品頁新增「{topic}」欄位，逐張卡填有沒有、怎麼取得、來源", f"哪些卡有「{topic}」？各自的條件？")
     elif personal or named:
-        steps["product"] = ("need", f"商品資料沒有「{topic}」", f"在商品頁新增「{topic}」欄位，逐張卡填：有沒有、怎麼取得（條件、次數或金額）、官網來源",
+        steps["product"] = ("need", f"商品資料沒有「{topic}」", f"如果「{topic}」是一種卡片權益：到詞庫新增類型「權益」的概念「{topic}」（客戶說法、怎麼用、官網出處），再在商品頁每張卡的「其他權益」填內容——查客戶持卡與有／沒有的回答會由「其他卡片權益」自動接上，不用改程式。其他種類的資料才需要新增商品欄位",
                             f"哪些卡有「{topic}」？各自的條件、次數或金額？依據哪個官網頁面？")
     else:
         steps["product"] = ("skip", "不是每張卡不同的屬性", "", "")
@@ -117,7 +117,7 @@ def diagnose(cfg, q, customer=None):
     elif tools:
         steps["customer"] = ("ok", "工具查得到：" + "、".join(t["title"] for t in tools), "", "")
     else:
-        steps["customer"] = ("need", f"沒有工具能查「這位客戶有沒有{topic}」", f"請資訊處確認資料在哪個系統，新增一個唯讀工具（PoC 先用模擬資料）並授權給信用卡 Agent",
+        steps["customer"] = ("need", f"沒有工具能查「這位客戶有沒有{topic}」", f"卡片權益照上一步新增權益種類即可（看持卡）；要查次數、餘額這類個人資料，才請資訊處確認資料在哪個系統，新增一個唯讀工具（PoC 先用模擬資料）並授權給信用卡 Agent",
                              f"客戶有沒有「{topic}」、剩多少、是否已登錄，要從哪個系統查？多久更新一次？")
 
     # ⑤ 情境：認得這個意圖之後，有沒有情境接手並寫好有／沒有的回答
@@ -127,7 +127,7 @@ def diagnose(cfg, q, customer=None):
         kinds = list(dict.fromkeys(CARRY_KINDS[k] for s in skills for k in (s.get("carry") or []) if k in CARRY_KINDS))  # 接手時沿用：這句沒講的會沿用前面講過的
         steps["skill"] = ("ok", "由情境「" + "、".join(s["name"] for s in skills) + "」回答" + (f"；客戶這句沒講{'、'.join(kinds)}時，沿用同一段對話前面講過的" if kinds else ""), "", "")
     elif personal:
-        steps["skill"] = ("need", f"沒有情境處理「{topic}」", f"新增情境「{topic}」：觸發概念選「{topic}」，步驟用上面的工具，分別寫好「有」「沒有」「條件不符」的回答",
+        steps["skill"] = ("need", f"沒有情境處理「{topic}」", f"卡片權益照上面新增權益種類，由「其他卡片權益」接手；其他主題才新增情境「{topic}」：觸發概念選「{topic}」，步驟用上面的工具，分別寫好「有」「沒有」「條件不符」的回答",
                           "客戶有、沒有、條件不符時，各要怎麼回答？要不要轉真人？")
     else:
         steps["skill"] = ("skip", "由知識庫回答即可，不需要專屬情境", "", "")
@@ -143,6 +143,26 @@ def diagnose(cfg, q, customer=None):
         steps["reco"] = ("check", "客戶沒有時，目前不會推任何商品", f"若有能取得「{topic}」的卡或方案，新增一條推薦規則（只在問「{topic}」時出現）並送法遵核准文案",
                          f"客戶沒有「{topic}」時，要推薦哪張卡或什麼方案？")
 
+    perk = next((h for h in U.get("hits", []) if h.get("kind") == "權益"), None)
+    if perk:  # 其他卡片權益（詞庫類型「權益」＋商品「其他權益」＋情境 perk）：照這套設定檢查，不要叫 PM 另外新增欄位或情境
+        g = cfg["glossary"].get(perk["id"], {})
+        name = str(g.get("value") or g.get("name") or perk["name"])
+        holders = [p for p in cfg.get("products", {}).values() if str((p.get("perks") or {}).get(name) or "").strip()]
+        psk = [sk for sk in cfg.get("skills", {}).values() if "權益" in (sk.get("trigger_kinds") or []) and sk.get("enabled", True)]
+        steps["sem"] = ("ok", f"「{perk['said']}」已對到權益「{name}」（詞庫類型「權益」）", "", "")
+        steps["note"] = ("ok", f"詞庫「{name}」寫了怎麼用與官網出處", "", "") if g.get("how") else \
+            ("need", f"詞庫「{name}」還沒寫怎麼用", f"到詞庫的「{name}」填怎麼用、官網出處與查核日", f"「{name}」的使用條件，官網哪一頁是最新的？")
+        steps["product"] = ("ok", f"商品「其他權益」{len(holders)} 張卡有填：" + "、".join(p.get("short") or p["name"] for p in holders[:5]), "", "") if holders else \
+            ("ok", f"商品資料裡的卡都沒有「{name}」；回答時照實說沒有，並列官網的適用卡別（{g['others']}）", "", "") if g.get("others") else \
+            ("need", f"商品頁「其他權益」還沒有任何卡填「{name}」", f"在商品頁每張卡的「其他權益」加上「{name}」與這張卡的內容（查不到具體數字寫依官網公告）", f"哪些卡有「{name}」？各自的條件？")
+        steps["customer"] = ("ok", "工具查得到：查其他卡片權益（發卡系統的持卡＋商品資料庫）", "", "") if personal else steps["customer"]
+        steps["skill"] = ("ok", "由情境「" + "、".join(sk["name"] for sk in psk) + "」回答（類型「權益」自動接上）", "", "") if psk else steps["skill"]
+        ctxs = {sk["id"] for sk in psk}
+        prs = [r for r in cfg.get("rules", {}).values() if r.get("enabled", True) and ctxs & set(r.get("contexts", []))]
+        if personal:
+            steps["reco"] = ("ok", "沒有時會推：" + "、".join(cfg["offers"].get(r["offer"], {}).get("name", r["offer"]) for r in prs), "", "") if prs else \
+                ("check", "客戶沒有時，目前只列官網的適用卡別、不推商品", f"若要推能取得「{name}」的卡，新增一條推薦規則（相關情境選「其他卡片權益」）並送法遵核准文案", f"客戶沒有「{name}」時，要推薦哪張卡？")
+        topic = name
     if personal and steps["skill"][0] == "ok" and steps["note"][0] == "check":  # 已有情境接手：知識庫只負責一般規則，不必為這題補
         steps["note"] = ("skip", f"這題由情境回答；知識庫的 {len(notes)} 篇留著回答一般規則", "", "")
     out = []
@@ -158,6 +178,10 @@ def diagnose(cfg, q, customer=None):
         summary = f"這題是一般知識：主要補知識庫" + ("，以及每張卡不同的商品欄位" if steps["product"][0] in ("need", "check") else "") + f"。需要補 {len(todo)} 個環節。"
     if steps["sem"][0] == "need" and not personal:
         summary = f"很多答不出來只是換了說法：先看下方「AI 建議怎麼改」——AI 會試著判斷「{topic}」是在說什麼並實際試答。教完還答不出來，才照最下面補內容。"
+    if perk:
+        skills = psk or skills  # 題庫建議：由「其他卡片權益」回答
+        if not [x for x in todo if x["state"] == "need"]:
+            summary = f"這題由「其他卡片權益」回答：詞庫有「{topic}」、商品頁有填、會查客戶持卡逐張回答。" + ("剩下「沒有時推什麼」可視需要補推薦規則。" if todo else "")
     from . import runtime  # 延後載入：避免循環引用
     scope_out = not skills and runtime.out_of_scope(cfg, U, q)
     if scope_out:  # 審查 U8：範圍外的問題客戶會收到服務範圍說明，不是知識缺口
