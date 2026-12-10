@@ -162,12 +162,14 @@ def build(store, cfg, scope="all"):
         if k == "fcr":
             why = "；".join(filter(None, [why, f"{n_sess} 段對話；{FCR_PEER['text']}（定義不同，僅供參考）"]))
         checks.append({"id": k, "name": name, "op": "不低於" if op == ">=" else "不高於", "goal": goal, "unit": unit, "value": v, "state": state, "why": why})
+    bz = biz(store, cfg, scope)
     api = store.q("SELECT client_id, SUM(calls) calls, SUM(errors) errors, SUM(limited) limited FROM api_usage GROUP BY client_id")
     names = {c["id"]: c["name"] for c in (cfg.get("api_clients") or {}).values()}
     return {
         "at": now(), "scope": scope, "scope_name": SCOPES[scope], "scopes": SCOPES, "n": n, "real": real_n, "simulated": n - real_n, "all_simulated": sim_n, "all": tot["n"],
         "period": [first[0]["at"][:10], last[0]["at"][:10]] if n else [], "values": val, "checks": checks, "min_sample": MIN_SAMPLE,
-        "caveat": ("這份報告含 " + str(n - real_n) + " 則模擬流量，數字只能說明「系統算得出這些指標」，不能當成 PoC 的成果。" if n - real_n else "") if n else "還沒有對話紀錄。",
+        "caveat": (("這份報告含 " + str(n - real_n) + " 則模擬流量，數字只能說明「系統算得出這些指標」，不能當成 PoC 的成果。" if n - real_n else "") if n else "還沒有對話紀錄。")
+                  + (("業務成效含模擬客戶（推薦成效或主動提醒的模擬流量），只示範算得出來。") if scope != "real" and bz["simulated"] else ""),
         "feedback": {"up": up, "down": down}, "sessions": n_sess, "fcr_peer": FCR_PEER, "reco": {"shown": shown, "clicked": clicked, "ctr": pct(clicked, shown)},
         "usage": {"avg_latency_ms": round(a["lat_sum"] / n_meas) if n_meas else 0, "tokens": a["tok"], "cost": cost, "cost_per_conv": round(cost / n_meas, 3) if n_meas else 0,
                   "with_model": n_model, "estimated_old": n - n_meas,
@@ -177,7 +179,7 @@ def build(store, cfg, scope="all"):
         "by_day": [{"day": k, "n": v} for k, v in sorted(by_day.items())][-31:],
         "api": [{"name": names.get(a["client_id"], a["client_id"]), "calls": a["calls"] or 0, "errors": a["errors"] or 0, "limited": a["limited"] or 0} for a in api],
         "planner": _plan_stats(plans, n),
-        "biz": biz(store, cfg, scope),
+        "biz": bz,
         "backlog": {"kb_gaps": store.q("SELECT COUNT(*) n FROM kb_gaps WHERE status='待處理'")[0]["n"], "unmatched": store.q("SELECT COUNT(*) n FROM unmatched")[0]["n"],
                     "changes": store.q("SELECT COUNT(*) n FROM changes WHERE status='待覆核'")[0]["n"]},
         "cost_note": "只算真的呼叫模型的用量（沒有接模型的對話是 0）；回覆時間是實測值。" + (f"另有 {n - n_meas} 則是舊版留下的對話，當時的用量與時間是估算值，沒有算進來。" if n - n_meas else ""),
@@ -305,7 +307,7 @@ def to_csv(d):
         for c in b["checks"]:
             w.writerow([c["name"], f"{c['op']} {c['goal']}{'%' if c['unit'] == '%' else ' ' + c['unit']}", _fmt(c), c["state"], c["why"]])
         for g in b["goals"]:
-            w.writerow([g["goal"], "推薦帶來", g["reco"], "其他管道", g["other"]])
+            w.writerow([g["goal"], "推薦帶來", g["reco"], "其他管道（含主動提醒）", g["other"]])
         w.writerow(["主動提醒", "送出", b["nudge"]["sent"], "點開", b["nudge"]["opened"], "點開後完成", b["nudge"]["done"]])
         for a in b["actions"]:
             w.writerow(["AI 代客戶辦理", a["name"], a["n"]])
@@ -335,7 +337,7 @@ def _biz_html(b, q, cls):
         return ""
     rows = "".join(f"<tr><td>{q(c['name'])}</td><td>{q(c['op'])} {c['goal']}{'%' if c['unit'] == '%' else ' ' + q(c['unit'])}</td><td><b>{q(_fmt(c))}</b></td>"
                    f"<td><span class='s {cls[c['state']]}'>{q(c['state'])}</span></td><td>{q(c['why'])}</td></tr>" for c in b["checks"])
-    goals = "、".join(f"{q(g['goal'])}：推薦帶來 {g['reco']} 人、其他管道 {g['other']} 人" for g in b["goals"]) or "這段期間還沒有完成紀錄"
+    goals = "、".join(f"{q(g['goal'])}：推薦帶來 {g['reco']} 人、其他管道（含主動提醒）{g['other']} 人" for g in b["goals"]) or "這段期間還沒有完成紀錄"
     acts = "、".join(f"{q(a['name'])} {a['n']} 件" for a in b["actions"]) or "沒有"
     nd = b["nudge"]
     return (f"<h2>業務成效（最近 {b['days']} 天）</h2><table><tr><th>指標</th><th>門檻</th><th>目前</th><th>結果</th><th>說明</th></tr>{rows}</table>"

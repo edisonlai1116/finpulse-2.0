@@ -20,6 +20,25 @@ class TalkTest(unittest.TestCase):
         f = reco.features(self.cfg, connectors.MockBank(self.cfg, drill=False), cid)
         return talk.points(self.cfg, bank, cid, f)
 
+    def test_pickup_and_fee_signals(self):
+        """機場接送今年還沒用、年費做一件事就能免：陳小姐首頁原本沒有任何小提醒（獨立審查 0.27.67 應做）。"""
+        bank = connectors.MockBank(self.cfg, drill=False)
+        f = reco.features(self.cfg, bank, "C002")
+        app = talk.points(self.cfg, bank, "C002", f, limit=talk.CUST_SHOW, app=True)
+        self.assertIn("2 次機場接送", " ".join(x["text"] for x in app["items"]))
+        self.assertIn("有機場接送嗎？", [x["ask"] for x in app["items"]])
+        home = runtime.home(self.s, "C002")["insights"]  # 首頁：上方推薦已經在講網購，「為您整理」只剩機場接送
+        self.assertEqual([x["ask"] for x in home if x.get("kind") != "market"], ["有機場接送嗎？"])
+        self.assertIn("2 次", runtime.reply_text(runtime.turn(self.s, "C002", "有機場接送嗎？", log=False)))
+        biz = self.cfg["settings"]["business"]
+        sig = lambda cid, today: talk._signals(self.cfg, bank, cid, reco.features(self.cfg, bank, cid), "fee_waive", today, biz["this_month"])  # noqa: E731
+        self.assertEqual(sig("C002", biz["today"]), [])  # 已設電子帳單：年費已免，不提
+        self.assertEqual([(x["card"], x["way"]) for x in sig("C001", biz["today"])], [("A", "ebill")])  # 幣倍卡已達標不提；DAWHO 沒設電子帳單 → 改電子帳單就免
+        soon = sig("C001", "2027-08-15")  # DAWHO 2027 年 11 月收年費、還差 8 次：快收了先提再刷幾次
+        self.assertEqual((soon[0]["way"], soon[0]["how"]), ("spend", "2027 年 11 月收年費前再刷 8 次"))
+        r = talk.points(self.cfg, bank, "C001", reco.features(self.cfg, bank, "C001"), limit=9)
+        self.assertIn("年費 NT$3,000 還沒免：改成電子或行動帳單（取消紙本）就能免", " ".join(x["text"] for x in r["items"]))
+
     def test_c001_points_from_data(self):
         r = self.pts("C001")
         names = [x["name"] for x in r["items"]]

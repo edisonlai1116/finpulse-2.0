@@ -94,6 +94,10 @@ def _card(cfg, cid, tool="", card=None):
             ids = [k for k in held if k in bank.frozen(cid)] if tool == "unfreeze_card" else held
             return "全部卡片（" + "、".join(expr.fmt_card(k) for k in (ids or held)) + "）"
         return expr.fmt_card(card or bank.target_card(cid))
+    if tool == "set_ebill":  # 電子帳單是整位客戶一起改（名下每張卡的帳單），不是只改第一張（獨立審查 2026-12-11）
+        held = [k["id"] for k in bank.customer(cid).get("cards") or []]
+        if held:
+            return "、".join(expr.fmt_card(k) for k in held)
     return expr.fmt_card(bank.customer(cid).get("bill", {}).get("card", ""))
 
 

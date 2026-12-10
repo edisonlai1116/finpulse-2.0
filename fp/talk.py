@@ -24,6 +24,8 @@ SIGNALS = {
     "points_expiring": "點數快到期",
     "benefit_left": "權益今年還沒用完",
     "no_autopay": "還沒設自動扣繳",
+    "pickup_left": "機場接送今年還沒用",
+    "fee_waive": "年費還沒免、做一件事就能免",
     "market": "市場話題（依 Persona 挑）",
 }
 # 每種訊號查得到哪些資料（樣板與條件裡的 s.…）：送單時照這份檢查，打錯欄位不會變成空白（獨立審查 2026-12-07）
@@ -36,6 +38,8 @@ FIELDS = {
     "points_expiring": {"points": "快到期點數", "balance": "總點數"},
     "benefit_left": {"lounge": "貴賓室剩幾次", "card": "卡片"},
     "no_autopay": {"amount": "本期應繳", "due": "截止日"},
+    "pickup_left": {"left": "今年剩幾次", "card": "卡片"},
+    "fee_waive": {"card": "卡片", "fee": "年費", "how": "怎麼免（例如：改成電子帳單、收年費前再刷 3 次）", "fee_ym": "收年費月份（照消費算時才有）", "way": "ebill＝改電子帳單、spend＝再刷幾次或多少錢"},
     "market": {"title": "標題", "lead": "摘要第一句", "source": "來源", "date": "日期"},
 }
 # 條件與樣板可用的客戶特徵（f.…），對應 reco.features
@@ -50,7 +54,9 @@ CAMP_DAYS = 45  # 活動 45 天內到期
 TIGHT = 0.3  # 可用額度不到三成
 CUST_SHOW = 2  # 客戶 App 首頁一次最多幾則（不含市場資訊）：手機一屏看得完
 # 客戶版：每種訊號歸主動提醒的哪一類（客戶說過不要再提醒這類事就不顯示，fp/proactive.py TOPICS）
-CUST_TOPIC = {"camp_ending": "campaign", "travel_soon": "campaign", "points_expiring": "points", "benefit_left": "benefit", "spend_up": "campaign", "spend_top": "campaign"}
+CUST_TOPIC = {"camp_ending": "campaign", "travel_soon": "campaign", "points_expiring": "points", "benefit_left": "benefit", "spend_up": "campaign", "spend_top": "campaign",
+              "pickup_left": "benefit", "fee_waive": "benefit"}
+FEE_SOON = 120  # 年費 120 天內要收、照消費還沒達標才提「再刷幾次」（太早提客戶也記不住）
 CUST_SERVICE = ("limit_tight", "no_autopay")  # 客戶自己的額度與繳款：服務資訊，不需要行銷同意、也不能被「不要再提醒」關掉
 
 
@@ -128,6 +134,39 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
         left = (c.get("benefits") or {}).get("lounge", 0)
         held = [k["id"] for k in bank.cards(cid) if not k.get("frozen") and (cfg["products"].get(k["id"]) or {}).get("lounge")]
         return [{"lounge": left, "card": held[0], "why": f"權益系統：機場貴賓室今年還有 {left} 次"}] if left and held else []
+    if sig == "pickup_left":  # 機場接送：持有的卡有這項權益、權益系統顯示今年還有次數（次數由權益系統依資格算好）
+        held = [k["id"] for k in bank.cards(cid) if not k.get("frozen") and (cfg["products"].get(k["id"]) or {}).get("pickup")]
+        if not held:
+            return []
+        left = (bank.benefits(cid) or {}).get("pickup", 0)
+        return [{"left": left, "card": held[0], "why": f"權益系統：機場接送今年還有 {left} 次"}] if left else []
+    if sig == "fee_waive":  # 年費：已免（電子帳單、已達標）不提；沒設電子帳單而這張卡電子帳單就免 → 提改電子帳單；年費快收了、照消費還差 → 提再刷幾次
+        cards = [k for k in bank.cards(cid) if not k.get("frozen") and (cfg["products"].get(k["id"]) or {}).get("fee")]
+        if not cards:
+            return []
+        ebill = bool(bank.customer(cid).get("ebill"))
+        by = {b["card"]: b for b in (bank.fee_progress(cid) or {}).get("by_card") or []}
+        out = []
+        for k in cards:
+            p = cfg["products"][k["id"]]
+            if ebill and p.get("fee_ebill"):
+                continue
+            b, need_t, need_a = by.get(k["id"]), int(p.get("fee_times") or 0), int(p.get("fee_spend") or 0)
+            if b and (need_t or need_a):
+                met = (need_t and b["times"] >= need_t) or (need_a and b["amount"] >= need_a)
+                if met:
+                    continue
+                days = _days(today, b["fee_month"] + "-01")
+                if 0 <= days <= FEE_SOON:
+                    ym = f"{b['fee_month'][:4]} 年 {int(b['fee_month'][5:7])} 月"
+                    how = f"{ym}收年費前再刷 {need_t - b['times']} 次" if need_t else f"{ym}收年費前再消費 {expr.fmt_nt(need_a - b['amount'])}"
+                    out.append({"card": k["id"], "fee": p["fee"], "how": how, "fee_ym": ym, "way": "spend", "_days": days,
+                                "why": f"權益系統：收年費前 12 個月已刷 {b['times']} 次、{expr.fmt_nt(b['amount'])}；商品資料庫：{p.get('fee_note', '')}"})
+                    continue
+            if not ebill and p.get("fee_ebill"):
+                out.append({"card": k["id"], "fee": p["fee"], "how": "改成電子或行動帳單（取消紙本）", "fee_ym": "", "way": "ebill", "_days": 9999,
+                            "why": f"客戶主檔：沒有設定電子帳單；商品資料庫：{p.get('fee_note', '')}"})
+        return sorted(out, key=lambda x: x["_days"])
     if sig == "no_autopay":
         b = bank.statement(cid)
         paid = b.get("paid") or 0

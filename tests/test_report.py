@@ -115,6 +115,7 @@ def _norm(d):
     d = json.loads(json.dumps(d, ensure_ascii=False))
     d.pop("at", None)
     d.pop("biz", None)  # 業務成效由推薦成效紀錄算（BizTest 另外測）
+    d["caveat"] = d["caveat"].replace("業務成效含模擬客戶（推薦成效或主動提醒的模擬流量），只示範算得出來。", "")
     d["by_skill"] = sorted(d["by_skill"], key=lambda x: (x["name"], x["n"]))
     d["by_channel"] = sorted(d["by_channel"], key=lambda x: x["name"])
     return d
