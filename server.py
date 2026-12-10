@@ -3199,6 +3199,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": f"下載整包原始碼需要系統管理員，{self.user['role_name']}沒有這個權限"})
             who = self.user
         zipped = path.endswith("package")
+        lack = package.missing(ROOT)
+        if lack:  # 部署時漏了啟動檔（例如容器沒複製 start.bat）：不要給一包打不開的，照實說缺什麼
+            return self._send(503, {"error": "這個環境的檔案不完整，打包出來的公司電腦版會無法啟動（缺：" + "、".join(lack) + "）。請改用版本庫的 make_package.py 打包，或通知維護人員修正部署設定"})
         name = package.zip_name() if zipped else package.installer_name()
         data = package.zip_bytes(ROOT) if zipped else package.installer_text(ROOT).encode("utf-8")
         if _quiet_once(("download", self._client(), name), 600):

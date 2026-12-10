@@ -15,6 +15,13 @@ from . import __version__
 FILES = ("server.py", "start.bat", "start.sh", "check.bat", "公司電腦使用說明.txt", "README.md", "CLAUDE.md", "PROGRESS.md")
 DIRS = ("fp", "web", "knowledge", "tests", "docs", "tools")  # tools：官網擷取（要能連外網才跑得動）
 TOP = "FinPulse_AgentPlatform"
+NEEDED = ("server.py", "start.bat", "start.sh", "check.bat", "公司電腦使用說明.txt")  # 少了任何一個，公司電腦就啟動不了：不出貨
+
+
+def missing(root):
+    """打包前檢查：公司電腦一定要有的檔案與資料夾，缺哪些（例如部署時沒把 start.bat 複製進容器）。"""
+    out = [f for f in NEEDED if not os.path.isfile(os.path.join(root, f))]
+    return out + [d + "/" for d in ("fp", "web", "knowledge") if not os.path.isdir(os.path.join(root, d))]
 
 
 def names(root):
@@ -29,6 +36,9 @@ def names(root):
 
 
 def zip_bytes(root):
+    lack = missing(root)
+    if lack:
+        raise FileNotFoundError("打包少了：" + "、".join(lack))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for f in names(root):
