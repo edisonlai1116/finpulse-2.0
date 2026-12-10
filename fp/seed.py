@@ -68,7 +68,9 @@ SETTINGS = [
     # 使用者層限流（每分鐘補幾則 per_min、最多可連續 burst 則）：對話與代辦依「登入身分＋來源位址」、對外 API 依客戶（fp/ratelimit.py）
     {"id": "limits", "name": "每位使用者的上限", "chat": {"per_min": 30, "burst": 15}, "act": {"per_min": 20, "burst": 10}, "v1_customer": {"per_min": 20, "burst": 10},
      "customer_view": {"per_min": 30, "burst": 20}, "view_alert": 20},
-    {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30, "fcr": 80},
+    # 驗收門檻（fp/report.py）：前七項看對話品質；reco_done／reco_rate／nudge_open 是業務成效（推薦帶來的完成人數、推薦轉換率、主動提醒點開率），示意值
+    {"id": "poc", "targets": {"answer_rate": 80, "handoff_rate": 20, "satisfaction": 80, "eval_pass": 85, "p95_latency_ms": 5000, "review_backlog": 30, "fcr": 80,
+                             "reco_done": 30, "reco_rate": 1, "nudge_open": 15},
      # 分批上線（灰度）：每組至少多少位客戶看過才比較效果、至少多少則對話才判斷服務；min_harm_pp 服務指標至少差幾個百分點才算變差；auto_stop 新版讓服務明顯變差時自動改回原版
      "ab": {"min_per_arm": 100, "conv_min_per_arm": 30, "min_harm_pp": 3, "auto_stop": True},
      # 推薦成效漏斗（fp/funnel.py）：每一格至少多少人看到才下結論；點擊後幾天內完成算推薦帶來的；畫面預設看最近幾天

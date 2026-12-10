@@ -709,6 +709,10 @@ async def main():
         await pg.wait_for_selector("#rp_answer_rate")
         body = await pg.inner_text("#main")
         assert "驗收門檻" in body and "回答率" in body and "各通路" in body, body[:300]
+        biz = await pg.inner_text("#rpbiz")  # 業務成效：推薦帶來的完成、轉換率、主動提醒、AI 代辦（前面的推薦成效模擬過，含模擬要照標）
+        assert "推薦帶來的完成" in biz and "主動提醒點開率" in biz and "完成了什麼" in biz and "僅示範" in biz, biz[:600]
+        assert await pg.query_selector("#tg_reco_done"), "業務成效的門檻也要能改"
+        await shot("report_biz")
         await pg.evaluate("A.tabs('rpScope','sim')")
         await settle()
         assert "模擬" in await pg.inner_text("#main")

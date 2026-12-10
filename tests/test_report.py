@@ -114,6 +114,7 @@ def reference_build(store, cfg, scope="all"):
 def _norm(d):
     d = json.loads(json.dumps(d, ensure_ascii=False))
     d.pop("at", None)
+    d.pop("biz", None)  # 業務成效由推薦成效紀錄算（BizTest 另外測）
     d["by_skill"] = sorted(d["by_skill"], key=lambda x: (x["name"], x["n"]))
     d["by_channel"] = sorted(d["by_channel"], key=lambda x: x["name"])
     return d
@@ -166,6 +167,58 @@ class ReportSqlTest(unittest.TestCase):
         t2 = time.perf_counter()
         self.assertEqual(_norm(new), _norm(old))
         self.assertLess(t2 - t1, t1 - t0)
+
+
+class BizTest(unittest.TestCase):
+    """成效報告的業務成效：推薦帶來的完成、轉換率、主動提醒點開與提醒帶來的完成、AI 代辦完成；樣本不足、含模擬照標。"""
+    def setUp(self):
+        self.s = Store(":memory:")
+        self.s.reset(seed.CONFIG)
+        self.addCleanup(self.s.close)
+
+    def add(self, stage, cid, offer="O1", rule="R1", sim=0, at=None):
+        self.s.x("INSERT INTO reco_funnel(at,customer_id,offer,rule,seg,tags,tone,arm,stage,via,conv_id,simulated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (at or now(), cid, offer, rule, "", "", "", "", stage, "home", None, sim))
+
+    def test_counts_and_states(self):
+        cfg = self.s.snapshot()
+        b = report.biz(self.s, cfg)
+        self.assertEqual([c["state"] for c in b["checks"]], ["尚無資料"] * 3)
+        for i in range(40):  # 40 人看到、10 人點、4 人完成任務；另有 1 人沒點推薦自己去辦（其他管道）
+            cid = f"S{i:07d}"
+            self.add("shown", cid)
+            if i < 10:
+                self.add("click", cid)
+            if i < 4:
+                self.add("convert", cid)
+        self.add("convert", "S0000099", rule="")
+        b = report.biz(self.s, cfg, "real")
+        self.assertEqual(b["funnel"], {"shown": 40, "click": 10, "done": 4})
+        chk = {c["id"]: c for c in b["checks"]}
+        self.assertEqual((chk["reco_done"]["value"], chk["reco_done"]["state"]), (4, "未達標"))  # 門檻 30 人
+        self.assertEqual((chk["reco_rate"]["value"], chk["reco_rate"]["state"]), (10.0, "達標"))  # 門檻 1%
+        self.assertEqual(b["goals"], [{"goal": "完成任務", "reco": 4, "other": 1}])  # O1 的推薦目標是完成活動任務
+        self.add("shown", "S0000200", sim=1)  # 混進模擬：只能「僅示範」
+        self.assertEqual({c["id"]: c["state"] for c in report.biz(self.s, cfg, "all")["checks"]}["reco_rate"], "僅示範")
+        self.assertEqual(report.biz(self.s, cfg, "real")["funnel"]["shown"], 40)
+
+    def test_nudge_done_and_actions(self):
+        cfg = self.s.snapshot()
+        for i in range(3):  # 3 則「活動快結束」提醒送出、2 則點開，其中 1 位點開後完成登錄（O1）
+            self.s.x("INSERT INTO nudges_sent(at,customer_id,rule_id,event,status,reason,text,ask,cta,opened_at,simulated) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     (now(), f"C00{i}", "N6", "{}", "已點開" if i < 2 else "已送出", "", "", "", "", now() if i < 2 else None, 0))
+        self.add("convert", "C000")
+        self.add("convert", "C002")  # 沒點開提醒的不算提醒帶來的
+        self.s.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (now(), "C001", "幫我改成電子帳單", "set_ebill", "", "cust", None, "", "完成", now(), 1, ""))
+        self.s.x("INSERT INTO consents(at,customer_id,action,tool,shown,channel,conv_id,by,result,asked_at,ask_id,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (now(), "C001", "不要再提醒這類事", "mute_nudges", "", "cust", None, "", "完成", now(), 2, ""))
+        b = report.biz(self.s, cfg)
+        self.assertEqual(b["nudge"], {"sent": 3, "opened": 2, "done": 1})
+        self.assertEqual(b["actions"], [{"name": "幫我改成電子帳單", "n": 1}])  # 客戶設定偏好不算業務成果
+        self.assertEqual({c["id"]: c["state"] for c in b["checks"]}["nudge_open"], "樣本不足")
+        self.assertIsNone(report.check_targets({"targets": {k: d for k, _, _, d, _ in TARGETS}}))  # 舊設定沒有業務門檻：沿用預設
+        self.assertIsNotNone(report.check_targets({"targets": dict({k: d for k, _, _, d, _ in TARGETS}, reco_rate=-1)}))
 
 
 class RealCsvTest(unittest.TestCase):
