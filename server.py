@@ -159,12 +159,12 @@ def bootstrap(req):
 @route("GET", "/api/cfg/([a-z_]+)")
 def cfg_list(req, coll):
     cfg = STORE.snapshot()
-    if coll not in cfg:
+    if coll not in cfg and coll not in cfg.get("policies", {}):  # 有維護政策但還沒有任何一份（例如分批上線）：回空清單
         raise Http(404, f"沒有集合 {coll}")
     rev = f"{BOOT}-{STORE.rev}"  # 加上這次啟動的代號：伺服器重開後版本號重新起算，不能被當成同一版
     if req.query.get("rev") == rev:  # 畫面手上的已經是最新的（知識庫全文有兩百多 KB，不要每次點選都重傳）
         return {"same": True, "rev": rev}
-    return {"items": list(cfg[coll].values()), "meta": STORE.meta(coll), "policy": cfg["policies"].get(coll), "rev": rev}
+    return {"items": list((cfg.get(coll) or {}).values()), "meta": STORE.meta(coll), "policy": cfg["policies"].get(coll), "rev": rev}
 
 
 def _account_coll(req, coll, doc_id):
@@ -2653,6 +2653,21 @@ def rollouts_list(req):
     return rollout.overview(STORE, STORE.snapshot())
 
 
+@route("POST", "/api/rollouts/preview")
+def rollouts_preview(req):
+    """情境回覆的新說法先試答：示範客戶用範例問法各問一次，原版與新版並排（設定副本，不寫對話紀錄、不改設定）。"""
+    _editor(req, "rollouts")
+    cfg = STORE.snapshot()
+    b = req.body
+    if b.get("coll") != "skills" or b.get("target") not in (cfg.get("skills") or {}) or not isinstance(b.get("patch"), dict):
+        raise Http(400, "只有情境回覆可以試答：請選一則情境回覆並填新說法")
+    r = {"id": "preview", "name": "試答", "coll": "skills", "target": b["target"], "patch": b["patch"], "percent": 10, "status": "灰度中"}
+    bad = rollout.check(dict(cfg, rollouts={}), r)
+    if bad:
+        raise Http(400, bad)
+    return rollout.preview(STORE, cfg, r)
+
+
 @route("POST", "/api/rollouts/([A-Za-z0-9_\\-]+)/simulate")
 def rollouts_simulate(req, rid):
     """示範：模擬一批會看到這則內容的客戶來訪，讓灰度的比較有數字可看。兩組點擊機率相同，資料標為模擬。"""
@@ -2661,8 +2676,8 @@ def rollouts_simulate(req, rid):
     r = (cfg.get("rollouts") or {}).get(rid)
     if not r or r.get("status") != "灰度中":
         raise Http(400, "只有試用中的項目可以模擬流量")
-    out = rollout.simulate(STORE, cfg, r, n=max(50, min(5000, int(req.body.get("n", 3000)))), lift=max(-5.0, min(10.0, float(req.body.get("lift", 0)))))
-    STORE.audit(req.user, "模擬分批上線流量", r["name"] + (f"（假設新版點擊機率高 {out['lift']} 個百分點）" if out["lift"] else ""), f"{out['visitors']} 位客戶來訪、{out['chats']} 則對話")
+    out = rollout.simulate(STORE, cfg, r, n=max(50, min(5000, int(req.body.get("n", 3000)))), lift=max(-5.0, min(20.0 if r.get("coll") == "skills" else 10.0, float(req.body.get("lift", 0)))))  # 情境回覆的 lift＝沒解決的客戶少幾個百分點
+    STORE.audit(req.user, "模擬分批上線流量", r["name"] + (f"（假設新版{'沒解決的客戶少' if r.get('coll') == 'skills' else '點擊機率高'} {out['lift']} 個百分點）" if out["lift"] else ""), f"{out['visitors']} 位客戶來訪、{out['chats']} 則對話")
     out["stopped"] = rollout.guard(STORE)
     return out
 

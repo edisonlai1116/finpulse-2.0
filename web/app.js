@@ -729,11 +729,11 @@ function traceHtml(t) {
                 : `<div class="kv2"><span class="tag bad">未採用</span><span class="sm">${esc(P.why_not || P.error || '')}</span><span class="mut sm">→ 用規則模式的回覆</span></div>`)
       + (P.rule_reply ? `<details class="rr"><summary>${P.used ? '對照：規則模式原本會這樣回答' : '規則模式的回覆'}</summary><div class="diff">${esc(P.rule_reply)}</div></details>` : ''), !P.used);
   return st(++n, '聽懂問題｜語意層', u.models['意圖判斷'], (t.understand.carried ? `<div class="kv2"><span class="tag m">${esc(t.understand.carried)}</span><span class="mut">實際查詢：${esc(t.understand.asked_as)}</span></div>` : '') + ((t.understand.fixed || []).length ? `<div class="kv2"><span class="tag g">錯字更正：${t.understand.fixed.map(f => esc(f.said) + ' → ' + esc(f.as)).join('、')}</span><span class="mut">實際查詢：${esc(t.understand.asked_as)}</span></div>` : '') + hits + (t.unknown && t.unknown.length ? `<div class="kv2"><span class="tag bad">對不到：${esc(t.unknown.join('、'))}</span><button class="b l s" data-fp="${ONK}" data-onclick="A.open('sem')">到語意層歸入 ›</button></div>` : ''), t.unknown && t.unknown.length)
-    + st(++n, 'Host 路由｜選 Agent 與情境', '', `<div class="kv2">${t.route.agents.map(a => `<span class="tag p">${esc(a)}</span>`).join('')}${sk}${t.route.resumed ? '<span class="tag m">接續上一題的追問</span>' : ''}</div>${t.agent_handoff ? `<div class="kv2"><span class="tag m">Agent 交接</span><b>${esc(t.agent_handoff.from)} → ${esc(t.agent_handoff.to)}</b>${Object.keys(t.agent_handoff.carried || {}).length ? `<span class="mut">帶過去：${Object.entries(t.agent_handoff.carried).map(([k, v]) => esc(k) + ' ' + esc(v)).join('、')}（這段對話客戶講過的，不用重講）</span>` : '<span class="mut">沒有需要帶過去的脈絡</span>'}</div>` : t.carried ? `<div class="kv2"><span class="tag m">沿用脈絡</span><span class="mut">${Object.entries(t.carried).map(([k, v]) => esc(k) + ' ' + esc(v)).join('、')}（這段對話客戶講過的，情境設定了「接手時沿用」）</span></div>` : ''}${t.route.kb_reason ? `<div class="mut">${esc(t.route.kb_reason)}</div>` : ''}` + (t.understand.travel_date ? `<div class="mut">時間解析：出發日 ${mdd(t.understand.travel_date)}</div>` : ''))
+    + st(++n, 'Host 路由｜選 Agent 與情境', '', `<div class="kv2">${t.route.agents.map(a => `<span class="tag p">${esc(a)}</span>`).join('')}${sk}${t.route.resumed ? '<span class="tag m">接續上一題的追問</span>' : ''}</div>${(t.rollout || []).filter(g => g.kind === '情境回覆').map(g => `<div class="kv2"><span class="tag g">分批上線</span>這位客戶分在<b class="navy">${esc(g.arm)}</b><span class="mut">「${esc(g.name)}」新版回覆給 ${g.percent}% 客戶</span></div>`).join('')}${t.agent_handoff ? `<div class="kv2"><span class="tag m">Agent 交接</span><b>${esc(t.agent_handoff.from)} → ${esc(t.agent_handoff.to)}</b>${Object.keys(t.agent_handoff.carried || {}).length ? `<span class="mut">帶過去：${Object.entries(t.agent_handoff.carried).map(([k, v]) => esc(k) + ' ' + esc(v)).join('、')}（這段對話客戶講過的，不用重講）</span>` : '<span class="mut">沒有需要帶過去的脈絡</span>'}</div>` : t.carried ? `<div class="kv2"><span class="tag m">沿用脈絡</span><span class="mut">${Object.entries(t.carried).map(([k, v]) => esc(k) + ' ' + esc(v)).join('、')}（這段對話客戶講過的，情境設定了「接手時沿用」）</span></div>` : ''}${t.route.kb_reason ? `<div class="mut">${esc(t.route.kb_reason)}</div>` : ''}` + (t.understand.travel_date ? `<div class="mut">時間解析：出發日 ${mdd(t.understand.travel_date)}</div>` : ''))
     + plan()
     + st(++n, '工具取得資料', '經工具閘道・唯讀・' + t.accesses.length + ' 次', t.accesses.map(a => `<div class="kv"><b class="navy">${esc(a.what)}</b><span class="tag b">${esc(a.source)}</span><span>${esc(a.result)}</span></div>`).join('') || '<span class="mut">本情境不需查詢資料</span>')
     + st(++n, '依規則比較', '', t.calcs.map(c => `<div>• ${esc(c)}</div>`).join('') || '<span class="mut">無需比較</span>')
-    + st(++n, '個人化推薦', '客戶 360 × 推薦規則', (t.reco.picked ? `<div class="kv2"><span class="tag ok">送出</span><b class="navy">${esc(t.reco.picked.offer)}</b></div><div class="mut">原因：${esc(t.reco.picked.why)}</div>${(t.rollout || []).map(g => `<div class="kv2"><span class="tag g">分批上線</span>這位客戶分在<b class="navy">${esc(g.arm)}</b><span class="mut">「${esc(g.name)}」新版給 ${g.percent}% 客戶</span></div>`).join('')}` : '<span class="mut">沒有與當下情境相關的推薦，不打擾客戶</span>') + t.reco.excluded.map(o => `<div class="kv2"><span class="tag bad">排除</span>${esc(o.offer)}<span class="mut">${esc(o.reason)}</span></div>`).join(''))
+    + st(++n, '個人化推薦', '客戶 360 × 推薦規則', (t.reco.picked ? `<div class="kv2"><span class="tag ok">送出</span><b class="navy">${esc(t.reco.picked.offer)}</b></div><div class="mut">原因：${esc(t.reco.picked.why)}</div>${(t.rollout || []).filter(g => g.kind !== '情境回覆').map(g => `<div class="kv2"><span class="tag g">分批上線</span>這位客戶分在<b class="navy">${esc(g.arm)}</b><span class="mut">「${esc(g.name)}」新版給 ${g.percent}% 客戶</span></div>`).join('')}` : '<span class="mut">沒有與當下情境相關的推薦，不打擾客戶</span>') + t.reco.excluded.map(o => `<div class="kv2"><span class="tag bad">排除</span>${esc(o.offer)}<span class="mut">${esc(o.reason)}</span></div>`).join(''))
     + st(++n, '護欄', u.models['合規檢核'], t.guards.map(g => `<div class="kv2"><span class="tag p">護欄</span>${esc(g)}</div>`).join('') || '<span class="mut">未觸發護欄</span>', t.guards.length)
     + st(++n, '生成回覆', u.models['回覆生成'] + (u.prompt_version ? '・Prompt v' + u.prompt_version : ''), genHtml(u), u.live && (u.live.error || (u.live.rejected || []).length));
 }
@@ -1146,6 +1146,25 @@ async function unfreezeDemo() {
 async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.chan = 'cust'; S.sid = null; S.msgs = []; S.trace = null; S.view = 'front'; await render(); await wait(500); }
 async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
 async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); const l = S.msgs[S.msgs.length - 1]; if (l && !l.a && !l.c) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
+// 示範第 12 段最後一步：情境回覆的分批上線（只換說法，比一次解決率與轉真人）
+async function demoSkillTrial() {
+  const show = async () => { S.tab.reco = 'g'; await toPage('reco', 'u_pm'); };
+  await asUser('u_pm'); await need('skills'); let o = await api('GET', '/api/rollouts'), it = o.items.find(i => i.doc.status === '灰度中' && i.doc.coll === 'skills' && i.doc.target === 'pay_help');
+  if (!it) { const reply = byId('skills', 'pay_help').reply.map(x => Object.assign({}, x)), first = '了解，先別擔心。這期不用一次繳清：在 **{b.due|md}** 前先繳**最低應繳 {b.min|nt}**（本期應繳 {b.amount|nt}）就不會逾期。';
+    reply[0].text = reply[0].text === first ? '了解。這期先不用一次繳清：在 **{b.due|md}** 前繳**最低應繳 {b.min|nt}**（本期應繳 {b.amount|nt}）就不會逾期。' : first;
+    reply[2].text = "想讓每期負擔輕一點，可以按下方「申請分期」把本期帳單改成分期，先試算每期金額{'（需經審核）' if g.no_promise else ''}。";
+    say('陳專員：客戶問「卡費繳不出來怎麼辦」，回覆改得更體貼、直接告訴他下一步——先給 10% 的客戶。只換說法；什麼時候回答、利息的合規說明、按鈕都不變');
+    S.tab.gtgt = 'skills/pay_help'; await show(); await wait(900);
+    const ch = await api('PUT', '/api/cfg/rollouts/' + o.next_id, {body: {name: '繳款困難的回覆更體貼、直接給下一步', coll: 'skills', target: 'pay_help', patch: {reply}, percent: 10, status: '灰度中'}, note: '示範：新的回覆說法先給部分客戶試用'}); await wait(900);
+    if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准（對客說法一定要主管核准）'); await toPage('review', 'u_mgr'); await wait(900); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(700); }
+    o = await api('GET', '/api/rollouts'); it = o.items.find(i => i.doc.status === '灰度中' && i.doc.coll === 'skills' && i.doc.target === 'pay_help'); }
+  else say('「繳款困難」的新回覆已經在試用中（之前示範過），直接看數字');
+  if (!it) throw new Error('回覆的試用沒有開始');
+  await show(); say('模擬客戶真的來問「卡費繳不出來怎麼辦」，各自收到自己那一組的回覆（示範假設：新版讓沒解決的客戶少 15 個百分點）');
+  const r = await api('POST', `/api/rollouts/${it.doc.id}/simulate`, {n: 800, lift: 15}); await renderBack(); const card = $('ro_' + it.doc.id); if (card) card.scrollIntoView({block: 'start'});
+  const st = (await api('GET', '/api/rollouts')).items.find(i => i.doc.id === it.doc.id).stats, [b, a] = st.arms;
+  return {say: `用到這則回覆的對話：新版 ${b.sessions} 段、原版 ${a.sessions} 段。線上一次解決率 新版 ${b.fcr}%、原版 ${a.fcr}%；轉真人率 ${b.handoff_rate}%／${a.handoff_rate}%${st.handoff_per_10k > 0 ? `（換算每 1 萬段對話約少 ${st.handoff_per_10k.toLocaleString()} 通轉真人）` : ''}。效果：${st.effect.state}；服務：${st.safety.map(x => x.name + x.state).join('、')}。（模擬流量：兩組各抽相同人數，客戶收到的回覆是真的，之後有沒有解決是示範假設，用來證明方法抓得到差異）`}; }
+
 const DEMOS = [
   {t: '同一句話，平台怎麼答', d: '以林先生問東京刷卡與額度，再補一句金額。看旁邊的執行軌跡。', done: '畫面停在第一句的回答：平台先聽懂「東京＝日本」「划算＝回饋」，查了林先生的卡、活動與任務進度——幣倍卡較划算，但要先完成指定任務。往下是第二句「大概 5 萬」：客戶沒重講東京與額度，平台接著上一題比對可用額度、算出還差多少，建議調額或改刷另一張（執行軌跡顯示的是這一句）。',
     run: async () => { say('切換到客戶：林先生'); await toFront('C001'); await unfreezeDemo(); await askQ('下週去東京，刷哪張卡最划算？額度夠嗎？', 600); say((innerWidth <= 820 ? '看下方' : '看右邊') + '執行軌跡：先聽懂「東京＝日本」「划算＝回饋」，再查林先生的卡、活動與額度'); await wait(2600); await askQ('大概 5 萬');
@@ -1259,7 +1278,7 @@ const DEMOS = [
           await A.actAsk(l.a.conv_id, '不要再提醒這類事'); await wait(1400); say('確認畫面寫清楚停掉哪一類、哪些通知不受影響；林先生按「同意」才記下（同意內容與時間留紀錄）'); await A.actDo(S.msgs.length - 1, true); await wait(1400);
           say('事件：活動快結束、林先生還沒完成任務 → 這次被「客戶說過不要」擋下（看左邊模擬事件的結果）'); await A.nudgeSim('campaign_ending'); const ev = document.querySelector('.evres'); if (ev) ev.scrollIntoView({block: 'center'}); await wait(1500);
           return {say: '「不要再提醒」是跨對話記住的：換手機、下次再來都算數，治理檢查擋下這一類，其他類照常；繳款截止前、額度這類服務通知客戶說不要也照常送。行員助理的客戶輪廓看得到「不要提醒：活動與加碼」；林先生說「恢復提醒」就恢復。後台「推薦與文案 → 主動提醒」看得到每一類有多少客戶說不要。'}; }}; }}; }},
-  {t: '新文案先給 10% 客戶試用，看數字再全面上線', d: '陳專員把「帳單分期試算」的推薦文案改成生活化說法，先給 10% 的客戶 → 黃經理核准 → 模擬 5,000 位客戶來訪，比較新舊兩版 → 全面上線。', done: '全面上線後，所有客戶都看到新版；原本的文案留在版本紀錄，可以復原。出問題時按「改回原版」立即生效；新版讓服務明顯變差時，系統也會自動改回。',
+  {t: '新文案先給 10% 客戶試用，看數字再全面上線', d: '陳專員把「帳單分期試算」的推薦文案改成生活化說法，先給 10% 的客戶 → 黃經理核准 → 模擬 5,000 位客戶來訪，比較新舊兩版 → 全面上線。最後一步：助理的回覆說法（「卡費繳不出來怎麼辦」）也能這樣試，比的是一次解決率與轉真人。', done: '全面上線後，所有客戶都看到新版；原本的文案留在版本紀錄，可以復原。出問題時按「改回原版」立即生效；新版讓服務明顯變差時，系統也會自動改回。情境回覆也一樣：只換說法、不動條件與按鈕，比「線上一次解決率」（那段對話沒再找真人、沒按倒讚）。',
     run: async () => { const show = async () => { S.tab.reco = 'g'; await toPage('reco', 'u_pm'); };
       const NEW = [{'簡潔': '這期帳單 {bill}，想讓每月負擔輕一點，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。', '親切': '{name}，這期帳單 {bill}，想讓每個月輕鬆一點的話，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。'},
         {'簡潔': '本期帳單 {bill}。想分幾期、每期繳多少，可以先試算看看（年化費率依公告，需經審核）。', '親切': '{name}，本期帳單 {bill}，想分幾期、每期繳多少，可以先試算看看再決定（年化費率依公告，需經審核）。'}];
@@ -1277,7 +1296,8 @@ const DEMOS = [
       return {say: `新版 ${r.new.toLocaleString()} 位、原版 ${r.old.toLocaleString()} 位。效果：${st.effect.state}；服務：${st.safety.map(x => x.name + x.state).join('、')}。${st.advice.text}。（模擬流量，新版較好是示範時的假設，用來證明方法抓得到差異）`,
         btn: '全面上線（送主管核准）', fn: async () => { say('陳專員送出「全面上線」：變更單會附上送出時的數字'); const ch = await api('PUT', '/api/cfg/rollouts/' + it.doc.id, {body: Object.assign({}, it.doc, {status: '已全量'}), note: '示範：全面上線'}); await wait(700);
           if (ch.status !== '已生效') { say('切換身分：黃經理 → 看變更單上的數字 → 核准全面上線'); await toPage('review', 'u_mgr'); await wait(1400); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(900); }
-          await show(); const c2 = $('ro_' + it.doc.id); if (c2) c2.scrollIntoView({block: 'start'}); say('全面上線完成：所有客戶都看到新版；舊文案留在版本紀錄，可以復原。'); }}; }},
+          await show(); const c2 = $('ro_' + it.doc.id); if (c2) c2.scrollIntoView({block: 'start'}); say('全面上線完成：所有客戶都看到新版；舊文案留在版本紀錄，可以復原。');
+          return {say: '推薦文案之外，助理「怎麼回答」也能這樣試：同一個問題換一種說法，看客戶是不是一次就解決、少找真人。', btn: '回覆說法也能分批試用', fn: demoSkillTrial}; }}; }},
   {t: 'Agent 自己想步驟（模型規劃）', d: '林先生問「下個月去東京，用哪張卡、要先做什麼」。接上模型時，Agent 自己決定要查哪些資料、先後順序，每一步都寫下為什麼。', done: '執行軌跡多了一步「模型規劃」：模型查了哪些資料、為什麼要查。它只能用信用卡 Agent 被授權的查詢類工具；代客戶辦理仍要客戶按同意。回答要通過檢查（數字、卡片、活動都要是查到的）才採用，旁邊可以展開「規則模式原本會這樣回答」對照。',
     run: async () => { await asUser('u_pm'); await need('campaigns'); const k1 = byId('campaigns', 'K1');
       if (k1 && k1.cap === 1000) { // 第 4 段把加碼上限改成 NT$1,000（示範用）：照規矩用變更單復原成官網公告的數字
@@ -1407,6 +1427,14 @@ const IOP = {
 /* 文案裡的帶入欄位（{bill}、{name}…）在畫面上改成白話標籤，不露出程式符號 */
 const SLOT = {bill: '本期帳單金額', name: '客戶稱呼', card: '卡片名稱', end: '截止日', camp_name: '活動名稱', rate: '回饋比例', rm: '理專姓名', share: '占比'};
 const slots = t => esc(t).replace(/\{([a-z_]+)\}/g, (m, k) => `<span class="slot">${SLOT[k] || k}</span>`);
+// 情境回覆的樣板：{b.min|nt} 這類查到的資料顯示成「金額」「日期」小標籤，**粗體** 照樣粗體，PM 看得懂改了什麼
+const RSLOT = {nt: '金額', md: '日期', num: '數字', card: '卡名', pct: '比例'};
+// 試答結果：示範客戶用範例問法問一次，原版／新版並排；改過的句子沒出現要講清楚
+const roPvHtml = pv => `<div class="card dt" id="ropv"><div class="h2">試答：示範客戶問「${esc(pv.question)}」<small>設定副本，不寫對話紀錄</small></div>
+  <div class="note ${pv.broken.length ? 'r' : pv.shown ? 'b' : ''}">${pv.broken.length ? `新版答壞了（${esc(pv.broken.join('、'))}）：請檢查 { } 的寫法` : pv.shown ? `${pv.shown}／${pv.rows.length} 位看得到改過的第 ${pv.changed.join('、')} 句` : `改過的第 ${pv.changed.join('、')} 句在這個問法下都沒有出現（只在特定情況才出現）：試用期間只有遇到那種情況的客戶才看得到，數字會累積得很慢`}</div>
+  ${pv.rows.map(x => `<details${x.shows_change ? ' open' : ''}><summary><b>${esc(x.name)}</b> ${x.shows_change ? '<span class="tag g">看得到新說法</span>' : '<span class="tag">回答不變</span>'}</summary><div class="grid" style="grid-template-columns:1fr 1fr"><div><div class="mut sm">原版</div><div class="diff">${esc(x.before)}</div></div><div><div class="mut sm">新版</div><div class="diff" style="background:var(--goldbg)">${esc(x.after)}</div></div></div></details>`).join('')}</div>`;
+const rslots = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\{([^{}]+)\}/g, (m, k) => { const f = (k.match(/\|(\w+)\s*$/) || [])[1];
+  return `<span class="slot" title="${k.replace(/"/g, '&quot;')}">${f && RSLOT[f] ? RSLOT[f] : / if /.test(k) ? '依條件加註' : '查到的資料'}</span>`; });
 /* ===== 分批上線（灰度發布）：新文案先給一部分客戶試用 → 看數字 → 全面上線或改回原版 ===== */
 // 推薦成效（交叉銷售閉環）：看到 → 點擊 → 申辦／登錄；依規則、客群、標籤、語氣拆開看，看到問題直接開分批上線試新文案
 async function funnelPage() {
@@ -1449,46 +1477,56 @@ async function funnelPage() {
 }
 
 async function rolloutPage() {
-  await need('offers', 'nudges');
+  await need('offers', 'nudges', 'skills');
   const o = await api('GET', '/api/rollouts'), u = me(), canEdit = ['pm', 'data'].includes(u.role), set = o.settings;
-  const tgtOpts = [...D.offers.map(x => ['offers', x]), ...D.nudges.filter(x => x.status === '已上架' && x.risk !== '高').map(x => ['nudges', x])];
+  const fixedKind = it => it.kind === 'offer' || it.kind === 'note';  // 核准過的推薦文案、合規說明：不在試用範圍
+  const tgtOpts = [...D.offers.map(x => ['offers', x]), ...D.nudges.filter(x => x.status === '已上架' && x.risk !== '高').map(x => ['nudges', x]),
+    ...D.skills.filter(x => x.risk !== '高' && (x.reply || []).some(it => it.text && !fixedKind(it))).map(x => ['skills', x])];
+  const KIND = {offers: '推薦', nudges: '主動提醒', skills: '情境回覆'};
   const busy = new Set(o.items.filter(i => i.doc.status === '灰度中').map(i => i.doc.coll + '/' + i.doc.target).concat(o.waiting.map(w => w.target)));
   const pick = S.tab.gtgt && tgtOpts.find(([c, x]) => c + '/' + x.id === S.tab.gtgt) || tgtOpts.find(([c, x]) => !busy.has(c + '/' + x.id)) || tgtOpts[0];
-  const cur = pick[1], tones = Object.keys(cur.copy || {});
+  const cur = pick[1], tones = Object.keys(cur.copy || {}), isSkill = pick[0] === 'skills';
   const pct = v => v == null ? '—' : v + '%';
-  const card = it => { const r = it.doc, st = it.stats, on = r.status === '灰度中';
-    const diff = `<div class="rocp nw"><b>${on ? '新版改了這些（其餘照原版）' : '新版內容'}</b>${it.changed.map(c => `<div><span class="tag">${esc(c.tone || c.field)}</span> ${c.old != null ? `<s class="mut">${slots(c.old)}</s><br>` : ''}${slots(c.new)}</div>`).join('')}</div>`;
+  const card = it => { const r = it.doc, st = it.stats, on = r.status === '灰度中', sk = r.coll === 'skills';
+    const sl = sk ? rslots : slots, diff = `<div class="rocp nw"><b>${on ? '新版改了這些（其餘照原版）' : '新版內容'}</b>${it.changed.map(c => `<div><span class="tag">${esc(c.tone || c.field)}</span> ${c.old != null ? `<s class="mut">${sl(c.old)}</s><br>` : ''}${sl(c.new)}</div>`).join('')}</div>`;
     let body = '';
     if (st.error) body = `<div class="note r">${esc(st.error)}</div>`;
     else { const [b, a] = st.arms, lv = {ok: 'b', bad: 'r', wait: ''}[st.advice.level];
-      const rows = [['看過的客戶', x => x.shown.toLocaleString()], ['點擊的客戶', x => x.clicked.toLocaleString()], ['點擊率', x => pct(x.ctr)], ...(r.coll === 'offers' ? [['看過之後完成推薦目標', x => `${x.done.toLocaleString()} 位（${pct(x.done_rate)}）`]] : []), ['看過之後的對話', x => x.conv.toLocaleString()], ['回答率', x => pct(x.answer_rate)], ['轉真人率', x => pct(x.handoff_rate)], ['不滿意比例', x => pct(x.down_rate)], ['線上一次解決率', x => pct(x.fcr)]];
-      body = `<table class="rot"><tr><th>依客戶分組</th><th>新版</th><th>原版</th></tr>${rows.map(([k, f]) => `<tr><td>${k}</td><td><b>${f(b)}</b></td><td>${f(a)}</td></tr>`).join('')}</table>
-      <div class="rov"><div><span class="tag ${st.effect.state === '新版較好' ? 'ok' : st.effect.state === '新版較差' ? 'bad' : ''}">效果：${esc(st.effect.state)}</span> <span class="sm">${esc(st.effect.text)}</span></div>
+      const rows = sk ? [['收到這則回覆的客戶', x => x.shown.toLocaleString()], ['用到這則回覆的對話', x => x.sessions.toLocaleString() + ' 段'], ['一次就解決', x => x.resolved.toLocaleString() + ' 段'], ['線上一次解決率', x => pct(x.fcr)], ['轉真人率', x => pct(x.handoff_rate)], ['不滿意比例', x => pct(x.down_rate)], ['回答率', x => pct(x.answer_rate)]]
+        : [['看過的客戶', x => x.shown.toLocaleString()], ['點擊的客戶', x => x.clicked.toLocaleString()], ['點擊率', x => pct(x.ctr)], ...(r.coll === 'offers' ? [['看過之後完成推薦目標', x => `${x.done.toLocaleString()} 位（${pct(x.done_rate)}）`]] : []), ['看過之後的對話', x => x.conv.toLocaleString()], ['回答率', x => pct(x.answer_rate)], ['轉真人率', x => pct(x.handoff_rate)], ['不滿意比例', x => pct(x.down_rate)], ['線上一次解決率', x => pct(x.fcr)]];
+      const simTag = st.simulated ? '（模擬）' : '';
+      body = `<table class="rot"><tr><th>依客戶分組${st.balanced ? '<br><span class="mut sm">模擬：兩組各抽相同人數</span>' : ''}</th><th>新版</th><th>原版</th></tr>${rows.map(([k, f]) => `<tr><td>${k}</td><td><b>${f(b)}</b></td><td>${f(a)}</td></tr>`).join('')}</table>
+      ${sk ? '<div class="mut sm">一次就解決：用到這則回覆的那段對話，客戶沒有再找真人、沒有按倒讚、每一則都答得出來。</div>' : ''}
+      <div class="rov"><div><span class="tag ${st.simulated ? 'g' : st.effect.state === '新版較好' ? 'ok' : st.effect.state === '新版較差' ? 'bad' : ''}">效果：${esc(st.effect.state)}${simTag}</span> <span class="sm">${esc(st.effect.text)}</span></div>
+        ${st.handoff_per_10k ? `<div class="sm">換算成業務量${simTag}：每 1 萬段用到這則回覆的對話，轉真人約${st.handoff_per_10k > 0 ? '少' : '多'} <b>${Math.abs(st.handoff_per_10k).toLocaleString()}</b> 通</div>` : ''}
         <div class="syn">${st.safety.map(x => `<span class="tag ${x.state === '變差' ? 'bad' : x.state === '沒有變差' ? 'ok' : ''}" title="${esc(x.text)}">${esc(x.name)}：${esc(x.state)}</span>`).join('')}</div>
-        ${on ? `<div class="note ${lv}">${esc(st.advice.text)}</div>` : ''}${st.mixed ? `<div class="mut sm">比例調整後換過組的 ${st.mixed.toLocaleString()} 位客戶不列入比較。</div>` : ''}${st.caveat ? `<div class="mut sm">${esc(st.caveat)}</div>` : ''}</div>`; }
+        ${on ? `<div class="note ${lv}">${st.simulated ? '（模擬資料，只驗證方法）' : ''}${esc(st.advice.text)}</div>` : ''}${st.mixed ? `<div class="mut sm">比例調整後換過組的 ${st.mixed.toLocaleString()} 位客戶不列入比較。</div>` : ''}${st.caveat ? `<div class="mut sm">${esc(st.caveat)}</div>` : ''}</div>`; }
     const next = [10, 25, 50].filter(p => p > r.percent);
     return `<div class="card dt ro" id="ro_${r.id}"><div class="h2">${esc(r.name)}<small>${esc(it.kind_name)}「${esc(it.target_name)}」</small><span class="r"><span class="tag ${on ? 'g' : r.status === '已全量' ? 'ok' : 'bad'}">${esc(it.status_name)}</span></span></div>
       <div class="rosp"><i style="width:${on ? +r.percent || 0 : r.status === '已全量' ? 100 : 0}%"></i><span>${on ? `新版 ${r.percent}%・原版 ${100 - r.percent}%` : r.status === '已全量' ? '已全面上線：當時所有客戶都換成新版（原版在版本紀錄）' : '已改回原版：所有客戶看到原版'}</span></div>
       ${diff}${body}
       ${r.stopped ? `<div class="note r">系統自動改回原版：${esc(r.stopped)}</div>` : ''}
       ${it.pending ? `<div class="note b">已送出「${esc(it.pending.title)}」（#${it.pending.id}），等主管在「覆核與版本」核准。</div>` : ''}
-      ${on && canEdit && !it.pending ? `<div class="syn">${next.map(p => `<button class="b l" data-fp="${ONK}" data-onclick="A.roSet('${r.id}',{percent:${p}})">擴大到 ${p}%</button>`).join('')}<button class="b ok" data-fp="${ONK}" data-onclick="A.roSet('${r.id}',{status:'已全量'})">全面上線</button><button class="b bad" data-fp="${ONK}" data-onclick="A.roSet('${r.id}',{status:'已退回'})">改回原版（立即生效）</button>${demoMode() ? `<button class="b l" data-fp="${ONK}" data-onclick="A.roSim('${r.id}')">模擬 5,000 位客戶來訪</button>` : ''}</div>` : ''}
+      ${on && canEdit && !it.pending ? `<div class="syn">${next.map(p => `<button class="b l" data-fp="${ONK}" data-onclick="A.roSet('${r.id}',{percent:${p}})">擴大到 ${p}%</button>`).join('')}<button class="b ok" data-fp="${ONK}" data-onclick="A.roSet('${r.id}',{status:'已全量'})">全面上線</button><button class="b bad" data-fp="${ONK}" data-onclick="A.roSet('${r.id}',{status:'已退回'})">改回原版（立即生效）</button>${demoMode() ? `<button class="b l" data-fp="${ONK}" data-onclick="A.roSim('${r.id}')">${sk ? '模擬客戶來問（兩組各約 400 位）' : '模擬 5,000 位客戶來訪'}</button>` : ''}</div>` : ''}
       ${on && !canEdit ? `<div class="mut sm">由信用卡部 PM 或數據團隊擴大比例、全面上線或改回原版。</div>` : ''}</div>`; };
   const form = canEdit ? `<div class="card dt"><div class="h2">開一則新的試用<small>新文案要主管核准；改回原版不用等</small></div>
-    <div class="fr"><label>對象</label><div><select class="f" id="ro_tgt" data-fp="${ONK}" data-onchange="S.tab.gtgt=this.value;guard(renderBack)">${tgtOpts.map(([c, x]) => `<option value="${c}/${x.id}"${x === cur ? ' selected' : ''}${busy.has(c + '/' + x.id) ? ' disabled' : ''}>${c === 'offers' ? '推薦' : '主動提醒'}：${esc(x.name)}${busy.has(c + '/' + x.id) ? '（試用中或等核准）' : ''}</option>`).join('')}</select></div></div>
-    <div class="fr"><label>名稱</label><div><input type="text" id="ro_name" placeholder="例如：分期試算改成生活化說法"></div></div>
+    <div class="fr"><label>對象</label><div><select class="f" id="ro_tgt" data-fp="${ONK}" data-onchange="S.tab.gtgt=this.value;guard(renderBack)">${tgtOpts.map(([c, x]) => `<option value="${c}/${x.id}"${x === cur ? ' selected' : ''}${busy.has(c + '/' + x.id) ? ' disabled' : ''}>${KIND[c]}：${esc(x.name)}${busy.has(c + '/' + x.id) ? '（試用中或等核准）' : ''}</option>`).join('')}</select></div></div>
+    <div class="fr"><label>名稱</label><div><input type="text" id="ro_name" placeholder="${isSkill ? '例如：繳款困難的回覆更體貼、直接給下一步' : '例如：分期試算改成生活化說法'}"></div></div>
     <div class="fr"><label>新版給多少客戶</label><div><select class="f" id="ro_pct" style="width:auto">${[5, 10, 20, 50].map(p => `<option value="${p}"${p === 10 ? ' selected' : ''}>${p}%</option>`).join('')}</select> <span class="mut sm">依客戶編號固定分組；之後只能往上調</span></div></div>
-    ${tones.map((k, i) => `<div class="fr"><label>新版（${esc(k)}）</label><div><textarea id="ro_c${i}" rows="3">${esc(cur.copy[k])}</textarea></div></div>`).join('')}
-    <div class="note">只換對客文字；推薦條件、對象與護欄不變。沒改的語氣照原版。禁用詞與樣板寫法照原本文案的規則檢查。試用期間這則的文案先鎖住，要改請先結束。</div>
-    <div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.roNew()">送出覆核</button></div></div>` : '';
+    ${isSkill ? (cur.reply || []).map((it, i) => !it.text ? '' : fixedKind(it) ? `<div class="fr"><label>第 ${i + 1} 句</label><div class="mut sm">${it.kind === 'offer' ? '核准過的推薦文案' : '合規說明'}，不在試用範圍：${rslots(it.text)}</div></div>`
+        : `<div class="fr"><label>第 ${i + 1} 句${it.when ? '<br><span class="mut sm">特定情況才出現</span>' : ''}${it.action ? `<br><span class="tag">按鈕：${esc(it.action)}</span>` : ''}</label><div><textarea id="ro_r${i}" rows="2">${esc(it.text)}</textarea></div></div>`).join('')
+      : tones.map((k, i) => `<div class="fr"><label>新版（${esc(k)}）</label><div><textarea id="ro_c${i}" rows="3">${esc(cur.copy[k])}</textarea></div></div>`).join('')}
+    <div class="note">${isSkill ? '只換回覆文字；什麼時候回答、每一句出現的條件、按鈕與護欄都不變，{ } 裡是查到的資料（照原樣保留）。比的是「線上一次解決率」：用到這則回覆的那段對話，客戶沒有再找真人、沒有按倒讚、都答得出來。高風險情境（盜刷、遺失、客訴）不開放試用。' : '只換對客文字；推薦條件、對象與護欄不變。沒改的語氣照原版。'}禁用詞與樣板寫法照原本的規則檢查。試用期間這則的${isSkill ? '回覆' : '文案'}先鎖住，要改請先結束。</div>
+    ${isSkill && S.tab.roPv && S.tab.roPv.target === cur.id ? roPvHtml(S.tab.roPv) : ''}
+    <div class="syn">${isSkill ? `<button class="b l" data-fp="${ONK}" data-onclick="A.roPreview()">先用示範客戶試答</button>` : ''}<button class="b" data-fp="${ONK}" data-onclick="A.roNew()">送出覆核</button></div></div>` : '';
   const live = o.items.filter(i => i.doc.status === '灰度中'), done = o.items.filter(i => i.doc.status !== '灰度中');
   return `<div class="grid" style="grid-template-columns:repeat(3,1fr)"><div class="card kpi"><b>${live.length}</b><span>試用中</span><i>${o.waiting.length ? `另有 ${o.waiting.length} 則等核准` : '新版只給一部分客戶'}</i></div>
       <div class="card kpi"><b>${done.filter(i => i.doc.status === '已全量').length}</b><span>已全面上線</span><i>舊文案留在版本紀錄，可以復原</i></div>
       <div class="card kpi"><b>${done.filter(i => i.doc.status === '已退回').length}</b><span>已改回原版</span><i>${set.auto_stop ? `其中 ${done.filter(i => i.doc.stopped).length} 則是新版讓服務變差、系統自動改回` : '自動改回已關閉'}</i></div></div>
-    ${o.waiting.map(w => `<div class="note b">「${esc(w.title)}」已送出（#${w.id}），等主管在「覆核與版本」核准後開始分組。</div>`).join('')}
-    ${live.map(card).join('') || '<div class="card dt mut">目前沒有試用中的文案。下方可以開一則：選一則推薦或主動提醒，寫新文案，先給 10% 的客戶。</div>'}
+    ${o.waiting.map(w => `<div class="note b">${esc(w.title)}已送出（#${w.id}），等主管在「覆核與版本」核准後開始分組。</div>`).join('')}
+    ${live.map(card).join('') || '<div class="card dt mut">目前沒有試用中的文案。下方可以開一則：選一則推薦、主動提醒或情境回覆，寫新的說法，先給 10% 的客戶。</div>'}
     ${form}${done.length ? `<div class="h2">已結束</div>${done.map(card).join('')}` : ''}
-    <div class="mut sm" style="margin-top:6px">怎麼判斷：每組至少 ${set.min_per_arm} 位客戶看過才比點擊率，差異要通過 95% 信賴的檢定才算；服務指標每組至少 ${set.conv_min_per_arm} 則對話，而且要差到 ${set.min_harm_pp} 個百分點以上才算變差。</div>`;
+    <div class="mut sm" style="margin-top:6px">怎麼判斷：推薦與提醒每組至少 ${set.min_per_arm} 位客戶看過才比點擊率（情境回覆每組至少 ${set.min_per_arm} 段對話才比一次解決率），差異要通過 95% 信賴的檢定才算；服務指標每組至少 ${set.conv_min_per_arm} 則對話，而且要差到 ${set.min_harm_pp} 個百分點以上才算變差。</div>`;
 }
 
 const P = {
@@ -1585,12 +1623,13 @@ const P = {
   },
 
   async skills() {
-    await need('skills', 'glossary', 'tools', 'agents');
+    await need('skills', 'glossary', 'tools', 'agents', 'rollouts');
     const isNew = S.sel.skills === '__new';
     const s = S.draft.skills || JSON.parse(JSON.stringify(isNew ? {name: '', risk: '低', triggers: [], order: 50, rule: '', examples: [], steps: [], reply: [{text: ''}], action_note: ''} : (byId('skills', S.sel.skills) || D.skills[0])));
     S.draft.skills = s;
     const owner = id => D.agents.filter(a => a.skills.includes(id)).map(a => a.name);
     const pol = S.boot.policies.find(p => p.id === 'skills'), canEdit = pol.editors.includes(me().role);
+    const trial = isNew ? null : (D.rollouts || []).find(r => r.status === '灰度中' && r.coll === 'skills' && r.target === s.id);
     const ub = isNew ? null : await usedBy('skills', s.id);
     const intents = D.glossary.filter(g => g.kind === '意圖');
     const stepRow = (r, i) => `<div class="rw" style="grid-template-columns:1.4fr 90px 1.2fr 26px"><select data-k="tool">${D.tools.map(t => `<option value="${t.id}"${r.tool === t.id ? ' selected' : ''}>${esc(t.title)}（${esc(t.source)}）</option>`).join('')}</select><input data-k="as" value="${esc(r.as || '')}" placeholder="結果代號"><input data-k="when" class="mono" value="${esc(r.when || '')}" placeholder="條件（可空）"><button class="x" data-fp="${ONK}" data-onclick="A.rowDel('steps',${i})">×</button></div>`;
@@ -1598,7 +1637,8 @@ const P = {
       return `<div class="rw" style="grid-template-columns:1fr 1.7fr 110px 96px 26px" data-extra="${esc(JSON.stringify(extra))}"><input data-k="when" class="mono" value="${esc(r.when || '')}" placeholder="條件（可空＝一律顯示）"><textarea data-k="text" rows="2" placeholder="回覆文字，可用 {代號.欄位}">${esc(r.text || '')}</textarea><input data-k="action" value="${esc(r.action || '')}" placeholder="按鈕（可空）"><select data-k="kind">${[['p', '一般段落'], ['cont', '接上一段'], ['note', '備註'], ['followup', '追問']].map(([a, b]) => `<option value="${a}"${(r.kind || 'p') === a ? ' selected' : ''}>${b}</option>`).join('')}</select><button class="x" data-fp="${ONK}" data-onclick="A.rowDel('reply',${i})">×</button>${Object.keys(extra).length ? `<div class="mut sm" style="grid-column:1/-1">進階：${Object.entries(extra).map(([k, v]) => `${k}=${esc(v)}`).join('｜')}</div>` : ''}</div>`; };
     return head('情境 Skills', '每個情境＝觸發概念＋要用的工具＋回覆樣板與條件。由業務維護，覆核後生效', `<span class="mut sm">變更風險 ${riskTag('中')}／高風險情境 ${riskTag('高')}</span><button class="b g" data-fp="${ONK}" data-onclick="A.sel('skills','__new')">＋ 新增情境</button>`)
       + `<div class="two rev"><div class="card"><table><tr><th>情境</th><th>風險</th><th>所屬 Agent</th><th>啟用</th></tr>${D.skills.map(k => `<tr class="c${!isNew && k.id === s.id ? ' sel' : ''}" data-fp="${ONK}" data-onclick="A.sel('skills','${k.id}')"><td><b>${esc(k.name)}</b><div class="mut sm">${esc((k.examples || [])[0] || '')}</div></td><td>${riskTag(k.risk)}</td><td>${owner(k.id).map(n => `<span class="tag p">${esc(n)}</span>`).join(' ') || '<span class="mut">未指派</span>'}</td><td>${k.enabled === false ? '<span class="tag">停用</span>' : '<span class="tag ok">啟用</span>'}</td></tr>`).join('')}</table></div>
-      <div class="card dt"><div class="h2">${isNew ? '新增情境' : esc(s.name)}${isNew ? '' : `<span class="r"><button class="b l s" data-q="${esc((s.examples || [])[0] || '')}" data-fp="${ONK}" data-onclick="A.try(this.dataset.q)">到前台試問</button><button class="b l s" data-fp="${ONK}" data-onclick="A.versions('skills','${s.id}')">版本紀錄</button></span>`}</div>
+      <div class="card dt"><div class="h2">${isNew ? '新增情境' : esc(s.name)}${isNew ? '' : `<span class="r"><button class="b l s" data-q="${esc((s.examples || [])[0] || '')}" data-fp="${ONK}" data-onclick="A.try(this.dataset.q)">到前台試問</button><button class="b l s" data-fp="${ONK}" data-onclick="A.versions('skills','${s.id}')">版本紀錄</button>${canEdit && s.risk !== '高' ? `<button class="b l s" title="新的說法先給一部分客戶，比一次解決率與轉真人" data-fp="${ONK}" data-onclick="A.skillTry('${s.id}')">${trial ? '看試用數字' : '分批試用新說法'}</button>` : ''}</span>`}</div>
+        ${trial ? `<div class="note b">回覆說法「${esc(trial.name)}」正在分批試用（新版給 ${+trial.percent || 0}% 客戶）：試用期間回覆文字先鎖住，其他欄位照常可以改。要改回覆請先在「推薦與文案 → 分批上線」全面上線或改回原版。</div>` : ''}
         ${isNew ? `<div class="fr"><label>代號</label><div><input type="text" id="f_id" value="${esc(s._newId || '')}" placeholder="英數字，例如 autopay"></div></div>` : ''}
         ${field(['name', '名稱', 'text'], s)}${field(['risk', '風險', 'select', ['低', '中', '高'], '高風險情境一律轉真人，變更需風控法遵核准'], s)}
         ${field(['triggers', '觸發概念', 'multi', intents.map(g => [g.id, g.name]), '客戶的問題對到這些概念時啟動（概念在語意層維護）'], s)}
@@ -1996,7 +2036,7 @@ const P = {
         ${p.reco.excluded.map(x => `<div class="kv2 sm"><span class="tag bad">排除</span><b>${esc(x.offer)}</b><span class="mut">${esc(x.reason)}</span></div>`).join('')}</div>
         <div class="card dt"><div class="h2">名單試算<small>${pop.total.toLocaleString()} 位模擬客戶裡，各推薦是多少人首頁的第一則</small><span class="r"><button class="b l s" data-fp="${ONK}" data-onclick="A.popRebuild()">重新試算</button></span></div>${pop.total ? bars(pop.by_offer, r => r.name === '（無）' ? '沒有適合的推薦（含未同意行銷）' : r.name, r => r.n, r => r.n.toLocaleString() + ' 位・' + Math.round(r.n / pop.total * 100) + '%') : '<div class="mut sm">索引建立中，稍後重新整理。</div>'}<div class="mut sm">改了規則、優先序或護欄之後按「重新試算」，可以在送出前先看名單大小有沒有合理。到「客戶 360」可以依推薦篩出名單。</div></div>`; };
     if (tab === 'f') return head('推薦與文案', '推薦被看到 → 點擊 → 申辦或登錄：看哪條規則最有效、哪群客戶沒反應，直接開分批上線試新文案', tabs) + await funnelPage();
-    if (tab === 'g') return head('推薦與文案', '新文案先給一小部分客戶試用，看數字再決定全面上線或改回原版；同一位客戶永遠看到同一版，改回原版立即生效', tabs) + await rolloutPage();
+    if (tab === 'g') return head('推薦與文案', '新文案或新的回覆說法先給一小部分客戶試用，看數字再決定全面上線或改回原版；同一位客戶永遠看到同一版，改回原版立即生效', tabs) + await rolloutPage();
     if (tab === 't') {
       await need('talks', 'offers'); const sigs = {camp_ending: '活動快到期、還沒完成', travel_soon: '最近訂了機票或住宿', limit_tight: '額度快用完', spend_up: '某類消費變多', spend_top: '某類消費占很大比例', points_expiring: '點數快到期', benefit_left: '權益今年還沒用完', no_autopay: '還沒設自動扣繳', market: '市場話題（依 Persona 挑）'};
       const id = S.sel.tk || S.cust || 'C001', [pv, ts] = await Promise.all([api('GET', '/api/customer/' + id).catch(() => ({})), api('GET', '/api/talk-stats').catch(() => ({by_rule: {}}))]);
@@ -2489,15 +2529,18 @@ const A = {
     guard(async () => { await renderBack(); if (innerWidth <= 820) { const d = document.querySelector('#main .two > .card.dt'); if (d) d.scrollIntoView({behavior: 'smooth', block: 'start'}); } }); },
   tabs(k, v) { S.tab[k] = v; guard(renderBack); },
   async roNew() { return guard(async () => { const [c, id] = $('ro_tgt').value.split('/'), cur = byId(c, id), tones = Object.keys(cur.copy || {});
-    const copy = {}; tones.forEach((k, i) => { const v = $('ro_c' + i).value.trim(); if (v !== cur.copy[k]) copy[k] = v; }); const name = $('ro_name').value.trim() || `${esc(cur.name)} 新文案`;
-    if (!Object.keys(copy).length) throw new Error('新版內容和目前的一樣，請先改文案');
+    let patch, n = 0;
+    if (c === 'skills') { const p = A.roPatch(); patch = p.patch; n = p.n; S.tab.roPv = null; }
+    else { const copy = {}; tones.forEach((k, i) => { const v = $('ro_c' + i).value.trim(); if (v !== cur.copy[k]) { copy[k] = v; n++; } }); patch = {copy}; }
+    const name = $('ro_name').value.trim() || `${cur.name} ${c === 'skills' ? '新回覆' : '新文案'}`;
+    if (!n) throw new Error(c === 'skills' ? '新版內容和目前的一樣，請先改回覆文字' : '新版內容和目前的一樣，請先改文案');
     const rid = (await api('GET', '/api/rollouts')).next_id;
-    const ch = await api('PUT', '/api/cfg/rollouts/' + rid, {body: {name, coll: c, target: id, patch: {copy}, percent: +$('ro_pct').value, status: '灰度中'}, note: '新文案先給部分客戶試用'});
+    const ch = await api('PUT', '/api/cfg/rollouts/' + rid, {body: {name, coll: c, target: id, patch, percent: +$('ro_pct').value, status: '灰度中'}, note: c === 'skills' ? '新的回覆說法先給部分客戶試用' : '新文案先給部分客戶試用'});
     toast(ch.status === '已生效' ? '已開始試用' : `已送出覆核（#${ch.id}），主管核准後開始分組`, 'w'); await renderBack(); return ch; }); },
-  async roSet(id, change) { return guard(async () => { const it = (await api('GET', '/api/rollouts')).items.find(i => i.doc.id === id); if (!it) throw new Error('找不到這項灰度');
+  async roSet(id, change) { return guard(async () => { const it = (await api('GET', '/api/rollouts')).items.find(i => i.doc.id === id); if (!it) throw new Error('找不到這項分批上線');
     const ch = await api('PUT', '/api/cfg/rollouts/' + id, {body: Object.assign({}, it.doc, change), note: change.status === '已退回' ? '改回原版' : change.status === '已全量' ? '全面上線' : '擴大比例'});
     toast(ch.status === '已生效' ? (change.status === '已退回' ? '已改回原版：所有客戶看到原版' : '已生效') : `已送出覆核（#${ch.id}），主管核准後生效`, ch.status === '已生效' ? '' : 'w'); await renderBack(); return ch; }); },
-  async roSim(id) { await guard(async () => { toast('模擬中…（約 10–15 秒）'); const r = await api('POST', `/api/rollouts/${id}/simulate`, {n: 5000}); toast(r.stopped && r.stopped.length ? `新版讓服務變差，系統已自動改回原版：${r.stopped[0].why}` : `模擬 ${r.visitors.toLocaleString()} 位客戶來訪（新版 ${r.new.toLocaleString()}、原版 ${r.old.toLocaleString()}），${r.chats} 則對話`, r.stopped && r.stopped.length ? 'r' : ''); await renderBack(); }); },
+  async roSim(id) { await guard(async () => { toast('模擬中…（約 10–15 秒）'); const r = await api('POST', `/api/rollouts/${id}/simulate`, {n: 5000}); toast(r.stopped && r.stopped.length ? `新版讓服務變差，系統已自動改回原版：${r.stopped[0].why}` : r.note ? r.note : `模擬 ${r.visitors.toLocaleString()} 位客戶來${r.balanced ? '問（兩組各抽相同人數' : '訪（'}新版 ${r.new.toLocaleString()}、原版 ${r.old.toLocaleString()}），${r.chats} 則對話`, r.stopped && r.stopped.length ? 'r' : ''); await renderBack(); }); },
   kgAsk(q) { S.view = 'front'; guard(async () => { await render(); await send(q); }); },
   kgHide(t) { const h = S.tab.ghide || (S.tab.ghide = {}); h[t] = !h[t]; guard(renderBack); },
   kgReset() { KG.key = null; guard(renderBack); },
@@ -2511,6 +2554,14 @@ const A = {
   async ctaDone(offer) { return guard(async () => { const r = await api('POST', '/api/funnel/convert', {customer: S.cust, offer, demo: S.demoing || undefined}); $('drawer').classList.remove('on');
     toast(r.counted ? `已記錄：客戶${r.goal}` + (frontOnly() ? '' : r.rule ? `，算進推薦規則〈${r.rule}〉的成效` : '（沒有先點推薦，算其他管道）') : r.reason === '這位客戶最近已經算過一次' ? `已記錄過：同一位客戶 7 天內只算一次${r.goal || ''}` : (r.reason || '沒有記錄'), 'w'); S.lastConvert = r; return r; }); },
   async funnelSim() { return guard(async () => { toast('模擬中…（約 5 秒）'); const r = await api('POST', '/api/funnel/simulate', {n: 3000}); toast(`模擬 ${r.visitors.toLocaleString()} 位客戶：${r.clicks.toLocaleString()} 位點擊、${r.converts.toLocaleString()} 位完成（示範資料）`, 'w'); await renderBack(); return r; }); },
+  skillTry(id) { S.tab.gtgt = 'skills/' + id; S.tab.reco = 'g'; A.open('reco'); },
+  roPatch() { const [c, id] = $('ro_tgt').value.split('/'), cur = byId(c, id); let n = 0;
+    const reply = (cur.reply || []).map((it, i) => { const el = $('ro_r' + i); if (!el) return Object.assign({}, it); const v = el.value.trim(); if (v !== it.text) n++; return Object.assign({}, it, {text: v}); });
+    return {c, id, cur, n, patch: {reply}}; },
+  async roPreview() { await guard(async () => { const p = A.roPatch(); if (!p.n) throw new Error('還沒有改任何一句');
+    toast('試答中…'); const pv = await api('POST', '/api/rollouts/preview', {coll: p.c, target: p.id, patch: p.patch}); S.tab.roPv = Object.assign(pv, {target: p.id});
+    const keep = (p.cur.reply || []).map((it, i) => $('ro_r' + i) ? $('ro_r' + i).value : null), nm = $('ro_name').value;
+    await renderBack(); keep.forEach((v, i) => { if (v != null && $('ro_r' + i)) $('ro_r' + i).value = v; }); $('ro_name').value = nm; const e = $('ropv'); if (e) e.scrollIntoView({block: 'center'}); }); },
   async funnelTry(oid, name, seg) { S.tab.gtgt = 'offers/' + oid; S.tab.reco = 'g'; await guard(renderBack); const n = $('ro_name'), f = $('ro_tgt');
     if (n) { n.value = (name ? name + ' ' : '') + '新文案'; n.closest('.card').scrollIntoView({block: 'start'}); }
     if (f && f.value !== 'offers/' + oid) toast('這則推薦正在試用或等核准，先看上方的試用', 'w');

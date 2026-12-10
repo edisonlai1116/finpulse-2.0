@@ -164,6 +164,7 @@ LABELS = {
     "POST /api/nudge-reset": ("示範工具", "清空主動提醒紀錄"),
     "GET /api/rollouts": ("設定與變更單", "檢視分批上線"),
     "POST /api/rollouts/{x}/simulate": ("示範工具", "模擬分批上線流量"),
+    "POST /api/rollouts/preview": ("設定與變更單", "情境回覆新說法先試答（設定副本）"),
     "GET /api/funnel": ("其他畫面資料", "檢視推薦成效"),
     "POST /api/funnel/convert": ("客戶資料與對話", "示範 App 頁面：客戶完成申辦或登錄"),
     "POST /api/funnel/simulate": ("示範工具", "模擬推薦成效流量"),

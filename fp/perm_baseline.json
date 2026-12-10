@@ -156,6 +156,7 @@
   "POST /api/retention/drill": ["admin", "data", "risk"],
   "POST /api/retention/run": ["admin", "risk"],
   "POST /api/rollback": ["pm"],
+  "POST /api/rollouts/preview": ["data", "pm"],
   "POST /api/rollouts/{x}/simulate": [],
   "POST /api/secalert/test": ["admin", "risk"],
   "POST /api/security/mode": ["admin"],

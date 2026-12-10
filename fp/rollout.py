@@ -1,7 +1,9 @@
 """分批上線（灰度發布）與 A/B：新文案先給一部分客戶試用，看數字再決定全面上線或改回原版。
 
 數百萬客戶不能一次全換。每一項是設定庫 rollouts 集合裡的一份文件，和其他設定一樣走變更單：
-  {id, name, coll: "offers"|"nudges", target: "O6", patch: {"copy": {"簡潔": "..."}}, percent: 10, status: "灰度中"|"已全量"|"已退回", note}
+  {id, name, coll: "offers"|"nudges"|"skills", target: "O6", patch: {"copy": {"簡潔": "..."}}, percent: 10, status: "灰度中"|"已全量"|"已退回", note}
+  （情境回覆：patch 是 {"reply": [...]}，和原本的回覆逐句同長度，只能改每一句的文字；條件、按鈕、順序不變，
+    核准過的推薦文案與合規說明（kind offer／note）不在試用範圍，高風險情境不開放）
   （status 是資料值；畫面上顯示成「試用中／已全面上線／已改回原版」）
 
   - 分組：依「代號＋客戶編號」雜湊，同一位客戶永遠看到同一版；比例只能往上調，往上調只會把人加進新版。
@@ -20,9 +22,11 @@
 import hashlib
 import json
 import math
+import re
 import sys
 import threading
 
+from . import expr
 from .store import now
 
 STATUSES = ("灰度中", "已全量", "已退回")
@@ -30,7 +34,9 @@ SHOW = {"灰度中": "試用中", "已全量": "已全面上線", "已退回": "
 TARGETS = {  # 可以分批上線的設定種類 → 可以換的欄位（只換對客文字，條件與規則不在範圍內）
     "offers": {"name": "推薦文案", "fields": ("copy", "cta")},
     "nudges": {"name": "主動提醒文案", "fields": ("copy", "ask", "cta")},
+    "skills": {"name": "情境回覆", "fields": ("reply",)},  # 比的是「線上一次解決率」與轉真人，不是點擊率
 }
+FIXED_KINDS = ("offer", "note")  # 核准過的推薦文案、合規說明：不交給試用改寫
 ARMS = {"B": "新版", "A": "原版"}
 DEFAULT_AB = {"min_per_arm": 100, "conv_min_per_arm": 30, "min_harm_pp": 3, "auto_stop": True}
 GUARD_USER = {"id": "system", "name": "分批上線自動防護", "role": "data", "role_name": "系統", "approve": [], "review": False, "admin": False, "readonly": False, "front_only": False}
@@ -69,6 +75,10 @@ def changed(cfg, r):
     for k, v in (r.get("patch") or {}).items():
         if isinstance(v, dict) and isinstance(cur.get(k), dict):
             out += [(k, t, cur[k].get(t), x) for t, x in v.items() if cur[k].get(t) != x]
+        elif k == "reply" and isinstance(v, list) and isinstance(cur.get(k), list):  # 情境回覆：逐句列出改了哪幾句
+            old = cur[k]
+            out += [(k, f"第 {i + 1} 句", (old[i] or {}).get("text") if i < len(old) else None, (it or {}).get("text"))
+                    for i, it in enumerate(v) if isinstance(it, dict) and (i >= len(old) or (old[i] or {}).get("text") != it.get("text"))]
         elif cur.get(k) != v:
             out.append((k, "", cur.get(k), v))
     return out
@@ -142,7 +152,7 @@ def locked(cfg, coll, doc_id, body):
     for r in active(cfg):
         if r["coll"] == coll and r["target"] == doc_id and cur is not None:
             if [k for k in TARGETS[coll]["fields"] if (body or {}).get(k) != cur.get(k)]:
-                return f"「{r['name']}」正在分批上線，這則的文案先不能改；請先全面上線或改回原版，再修改"
+                return f"「{r['name']}」正在分批上線，這則的{'回覆文字' if coll == 'skills' else '文案'}先不能改；請先全面上線或改回原版，再修改"
     return None
 
 
@@ -180,6 +190,10 @@ def check(cfg, body):
     if extra:
         return "分批上線只能換對客文字，不能改：" + "、".join(extra)
     cur = cfg[body["coll"]][body["target"]]
+    if body["coll"] == "skills":
+        bad = _reply_check(cur, body["patch"].get("reply"))
+        if bad:
+            return bad
     for k, v in body["patch"].items():
         if isinstance(v, dict):
             if not isinstance(cur.get(k), dict):
@@ -194,6 +208,97 @@ def check(cfg, body):
         if not changed(cfg, body):
             return "新版內容和目前的一樣"
     return None
+
+
+def _reply_check(cur, new):
+    """情境回覆的新版：逐句對照原版，只有文字可以不同（條件、按鈕、護欄、順序一樣），推薦文案與合規說明不能改。"""
+    if cur.get("risk") == "高":
+        return "高風險情境（盜刷、遺失、客訴…）的回覆不開放分批試用：這類回覆要所有客戶一致，改了直接走變更單"
+    old = cur.get("reply") or []
+    if not isinstance(new, list) or len(new) != len(old):
+        return "情境回覆只能改每一句的文字，句數與順序要和原版一樣"
+    for i, (a, b) in enumerate(zip(old, new)):
+        if not isinstance(b, dict):
+            return f"第 {i + 1} 句格式不對"
+        if {k: v for k, v in a.items() if k != "text"} != {k: v for k, v in b.items() if k != "text"}:
+            return f"第 {i + 1} 句只能改文字：出現條件、按鈕、護欄不能在試用裡改（要改請走情境的變更單）"
+        if a.get("kind") in FIXED_KINDS and a.get("text") != b.get("text"):
+            return f"第 {i + 1} 句是核准過的{'推薦文案' if a.get('kind') == 'offer' else '合規說明'}，不在試用範圍"
+        if a.get("text") and not str(b.get("text") or "").strip():
+            return f"第 {i + 1} 句不能留空（不想要這句請走情境的變更單）"
+        if a.get("text") != b.get("text"):
+            bad = _template_issue(a, old, str(b.get("text") or ""))
+            if bad:
+                return f"第 {i + 1} 句{bad}"
+    return None
+
+
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+_REF = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+
+
+def _refs(text):
+    """樣板 { } 裡用到的資料（b.min、o.camp.rate…），引號裡的字不算。"""
+    out = set()
+    for m in expr._SLOT.finditer(text or ""):
+        out |= set(_REF.findall(re.sub(r"\|\s*\w+\s*$", "", _QUOTED.sub("''", m.group(1)))))
+    return out
+
+
+def _template_issue(item, old, text):
+    """新說法的樣板寫法：{ } 要成對，只能用原本這則回覆已經用到的資料（不能憑空多一個查不到的欄位，客戶會看到空白）。"""
+    if "{" in expr._SLOT.sub("", text) or "}" in expr._SLOT.sub("", text):
+        return "的 { } 沒有成對（{ } 裡是查到的資料，要整組保留，例如 {b.min|nt}）"
+    have = set()
+    for it in old:
+        for k in ("text", "action", "guard"):
+            have |= _refs(it.get(k))
+        for k in ("when", "each"):
+            have |= set(_REF.findall(_QUOTED.sub("", str(it.get(k) or ""))))
+    extra = sorted(r for r in _refs(text) if r not in have and not any(h.startswith(r + ".") for h in have))
+    if extra:
+        return "用到原本回覆沒有的資料：" + "、".join("{" + x + "}" for x in extra) + "（試用只能換說法，要多帶資料請走情境的變更單）"
+    return None
+
+
+def reply_idx(cfg, r):
+    """情境回覆的試用改了哪幾句（以目前上線的原版比）：客戶真的看到這幾句之一，才算「看到新說法」。"""
+    old = ((cfg.get("skills") or {}).get(r.get("target")) or {}).get("reply") or []
+    new = (r.get("patch") or {}).get("reply") or []
+    return {i for i, (a, b) in enumerate(zip(old, new)) if isinstance(b, dict) and a.get("text") != b.get("text")}
+
+
+PREVIEW_CIDS = ("C001", "C002", "C003")  # 三位示範客戶（林先生、陳小姐、王先生）
+
+
+def preview(store, cfg, r, cids=PREVIEW_CIDS):
+    """新版回覆先試答：用這個情境的範例問法，讓示範客戶各問一次，原版與新版並排（設定副本，不寫對話紀錄）。
+    回報改過的句子有沒有出現、新版回答有沒有出錯或沒代換的 { }。"""
+    from . import connectors, runtime
+    sk = cfg["skills"][r["target"]]
+    q = (sk.get("examples") or [sk["name"]])[0]
+    doc = merged(cfg, r)
+    new = dict(cfg, skills=dict(cfg["skills"], **{r["target"]: doc}))
+    idx = reply_idx(cfg, r)
+    out = []
+    for cid in cids:
+        try:
+            name = connectors.MockBank(cfg).customer(cid).get("name", cid)
+        except Exception:  # noqa: BLE001
+            name = cid
+        row = {"customer": cid, "name": name, "question": q}
+        try:
+            a = runtime.turn(store, cid, q, cfg=cfg, log=False, rollout=False)
+            b = runtime.turn(store, cid, q, cfg=new, log=False, rollout=False)
+            row.update(before=runtime.reply_text(a), after=runtime.reply_text(b),
+                       answered=r["target"] in b["meta"]["skills"])
+            row["shows_change"] = row["answered"] and row["before"] != row["after"]
+            row["broken"] = bool(re.search(r"[{}]", row["after"])) and not re.search(r"[{}]", row["before"])
+        except Exception as e:  # noqa: BLE001 —— 試答失敗就照實說，不讓送單頁壞掉
+            row.update(before="", after="", answered=False, shows_change=False, broken=True, error=type(e).__name__)
+        out.append(row)
+    return {"question": q, "rows": out, "changed": sorted(i + 1 for i in idx),
+            "shown": sum(1 for x in out if x["shows_change"]), "broken": [x["name"] for x in out if x.get("broken")]}
 
 
 # ---------------------------------------------------------------- 比較
@@ -234,9 +339,46 @@ def _counts(store, rid):
     return out, mixed
 
 
+def _skill_sessions(store, rid):
+    """情境回覆：每位客戶（只算一直在同一組的）「用到這則回覆」的那幾段對話 → {session_id: (組別, 第一次用到的對話編號)}。"""
+    rows = store.q("""SELECT l.arm, l.customer_id, l.conv_id, c.session_id FROM ab_log l JOIN conversations c ON c.id = l.conv_id
+                      WHERE l.exp=? AND l.kind='shown'""", (rid,))
+    arms_of = {}
+    for x in rows:
+        arms_of.setdefault(x["customer_id"], set()).add(x["arm"])
+    out = {}
+    for x in rows:
+        if len(arms_of[x["customer_id"]]) != 1:
+            continue
+        cur = out.get(x["session_id"])
+        if cur is None or x["conv_id"] < cur[1]:
+            out[x["session_id"]] = (x["arm"], x["conv_id"])
+    return out
+
+
+def _effect(st, xb, nb, xa, na, label, unit):
+    """主要指標（推薦、提醒＝點擊率；情境回覆＝線上一次解決率）：雙邊 95%，附信賴區間與「以目前人數測得出的最小差距」。"""
+    if min(nb, na) < st["min_per_arm"]:
+        return {"state": "樣本不足", "text": f"每組至少 {st['min_per_arm']:,} {unit}才比較（目前新版 {nb:,}、原版 {na:,}）"}
+    p1, p2 = xb / nb, xa / na
+    z, diff = _z(xb, nb, xa, na), (p1 - p2) * 100
+    se = math.sqrt(p1 * (1 - p1) / nb + p2 * (1 - p2) / na) * 100
+    lo, hi = round(diff - Z95 * se, 1), round(diff + Z95 * se, 1)
+    pp = (xb + xa) / (nb + na)
+    mde = round(2.8 * math.sqrt(max(pp * (1 - pp), 1e-9) * (1 / nb + 1 / na)) * 100, 1)  # 80% 檢定力
+    side = lambda v: f"{'低' if v < 0 else '高'} {abs(v)}"
+    rng = f"新版{label}比原版{side(lo)} 到{side(hi)} 個百分點之間（95% 信賴區間）"
+    if abs(z) >= Z95:
+        return {"state": "新版較好" if z > 0 else "新版較差", "z": round(z, 2), "diff": round(diff, 1), "ci": [lo, hi], "mde": mde,
+                "text": f"新版{label}{'高' if z > 0 else '低'} {abs(round(diff, 1))} 個百分點，差異在統計上站得住；{rng}"}
+    return {"state": "還分不出來", "z": round(z, 2), "diff": round(diff, 1), "ci": [lo, hi], "mde": mde,
+            "text": f"目前相差 {round(diff, 1):+} 個百分點，可能只是隨機波動：{rng}。以現在的人數，要差到約 {mde} 個百分點才測得出來"}
+
+
 def stats(store, cfg, r):
     st = ab_settings(cfg)
     cnt, mixed = _counts(store, r["id"])
+    skill = r.get("coll") == "skills"
     arms = {a: dict(cnt[a], arm=a, name=ARMS[a], conv=0, ok=0, handoff=0, down=0, sessions=0, resolved=0, done=0) for a in ("B", "A")}
     if r.get("coll") == "offers":  # 看過之後完成推薦目標（申辦、登錄…，App 回報、記在 reco_funnel）：依第一次看到時的組別
         for x in store.q("""SELECT f.a arm, COUNT(*) n FROM (SELECT customer_id, MIN(arm) a, MAX(arm) b, MIN(at) t FROM ab_log WHERE exp=? AND kind='shown' GROUP BY customer_id) f
@@ -245,6 +387,9 @@ def stats(store, cfg, r):
             if x["arm"] in arms:
                 arms[x["arm"]]["done"] = x["n"]
     conv = store.q("SELECT x.arm, c.id, c.session_id, c.ok, c.handoff, c.simulated FROM ab_conv x JOIN conversations c ON c.id = x.conv_id WHERE x.exp=?", (r["id"],))
+    if skill:  # 情境回覆：只看「用到這則回覆」的那段對話（從那一則起到對話結束），別的時候來問別的事不算
+        ses = _skill_sessions(store, r["id"])
+        conv = [c for c in conv if c["session_id"] in ses and ses[c["session_id"]][0] == c["arm"] and c["id"] >= ses[c["session_id"]][1]]
     down = set()
     for e in store.q("SELECT e.conv_id, e.data FROM events e JOIN ab_conv x ON x.conv_id = e.conv_id WHERE x.exp=? AND e.type='feedback'", (r["id"],)):
         try:
@@ -261,7 +406,7 @@ def stats(store, cfg, r):
         d["ok"] += c["ok"]
         d["handoff"] += c["handoff"]
         d["down"] += c["id"] in down
-        d["sim"] += c["simulated"]
+        d["sim"] += c["simulated"] if not skill else 0  # 情境回覆的模擬與否以「用到這則回覆」那一則為準（已算在看過的客戶裡）
         key = (c["arm"], c["session_id"])
         sess[key] = sess.get(key, True) and bool(c["ok"]) and not c["handoff"] and c["id"] not in down
     for a, d in arms.items():
@@ -270,24 +415,11 @@ def stats(store, cfg, r):
         d.update(done_rate=_pct(d["done"], d["shown"]), ctr=_pct(d["clicked"], d["shown"]), answer_rate=_pct(d["ok"], d["conv"]), handoff_rate=_pct(d["handoff"], d["conv"]),
                  down_rate=_pct(d["down"], d["conv"]), fcr=_pct(d["resolved"], d["sessions"]))
     b, a = arms["B"], arms["A"]
-    # 效果：點擊率（雙邊 95%），附信賴區間與「以目前人數測得出的最小差距」
-    if min(b["shown"], a["shown"]) < st["min_per_arm"]:
-        effect = {"state": "樣本不足", "text": f"每組至少 {st['min_per_arm']:,} 位客戶看過才比較（目前新版 {b['shown']:,} 位、原版 {a['shown']:,} 位）"}
+    if skill:
+        effect = _effect(st, b["resolved"], b["sessions"], a["resolved"], a["sessions"], "線上一次解決率", "段用到這則回覆的對話")
     else:
-        p1, p2 = b["clicked"] / b["shown"], a["clicked"] / a["shown"]
-        z, diff = _z(b["clicked"], b["shown"], a["clicked"], a["shown"]), (p1 - p2) * 100
-        se = math.sqrt(p1 * (1 - p1) / b["shown"] + p2 * (1 - p2) / a["shown"]) * 100
-        lo, hi = round(diff - Z95 * se, 1), round(diff + Z95 * se, 1)
-        pp = (b["clicked"] + a["clicked"]) / (b["shown"] + a["shown"])
-        mde = round(2.8 * math.sqrt(max(pp * (1 - pp), 1e-9) * (1 / b["shown"] + 1 / a["shown"])) * 100, 1)  # 80% 檢定力
-        side = lambda v: f"{'低' if v < 0 else '高'} {abs(v)}"
-        rng = f"新版點擊率比原版{side(lo)} 到{side(hi)} 個百分點之間（95% 信賴區間）"
-        if abs(z) >= Z95:
-            effect = {"state": "新版較好" if z > 0 else "新版較差", "z": round(z, 2), "diff": round(diff, 1), "ci": [lo, hi], "mde": mde,
-                      "text": f"新版點擊率{'高' if z > 0 else '低'} {abs(round(diff, 1))} 個百分點，差異在統計上站得住；{rng}"}
-        else:
-            effect = {"state": "還分不出來", "z": round(z, 2), "diff": round(diff, 1), "ci": [lo, hi], "mde": mde,
-                      "text": f"目前相差 {round(diff, 1):+} 個百分點，可能只是隨機波動：{rng}。以現在的人數，要差到約 {mde} 個百分點才測得出來"}
+        effect = _effect(st, b["clicked"], b["shown"], a["clicked"], a["shown"], "點擊率", "位客戶看過")
+    label = "線上一次解決率" if skill else "點擊率"
     # 服務：新版有沒有讓服務變差（單邊、三項校正，而且要差到最小有意義差距）
     safety = []
     for k, name, sign in (("handoff", "轉真人率", 1), ("down", "不滿意比例", 1), ("ok", "回答率", -1)):
@@ -308,12 +440,20 @@ def stats(store, cfg, r):
     elif effect["state"] == "新版較好":
         advice = {"level": "ok", "text": "新版較好、服務沒有變差：可以擴大比例或全面上線"}
     elif effect["state"] == "新版較差":
-        advice = {"level": "bad", "text": "建議改回原版：新版點擊率較低"}
+        advice = {"level": "bad", "text": f"建議改回原版：新版{label}較低"}
     else:
         advice = {"level": "wait", "text": "服務沒有變差，但還分不出哪一版較好：可以擴大比例累積樣本；要全面上線請依品牌與合規考量判斷"}
     sim = b["sim"] + a["sim"]
-    return {"arms": [b, a], "effect": effect, "safety": safety, "advice": advice, "settings": st, "simulated": sim, "mixed": mixed,
-            "caveat": "含模擬流量：看到、點擊與對話是模擬產生的（示範時可能另外假設新版點擊機率較高），只用來驗證分流與統計方法，不能當成文案成效。" if sim else ""}
+    if skill:
+        caveat = "含模擬流量：模擬時兩組各抽相同人數，客戶問的是真的、收到的回覆也是真的，但之後有沒有轉真人、按倒讚是依假設產生的（示範時可能另外假設新版比較少），只用來驗證分流與統計方法，不能當成回覆成效。" if sim else ""
+    else:
+        caveat = "含模擬流量：看到、點擊與對話是模擬產生的（示範時可能另外假設新版點擊機率較高），只用來驗證分流與統計方法，不能當成文案成效。" if sim else ""
+    per10k = None
+    if skill and effect["state"] != "樣本不足" and b["conv"] and a["conv"]:  # 換成業務語言：每 1 萬段用到這則回覆的對話，轉真人多或少幾通
+        per10k = round((a["handoff"] / a["sessions"] - b["handoff"] / b["sessions"]) * 10000) if a["sessions"] and b["sessions"] else None
+    balanced = bool(skill and sim and b["shown"] == a["shown"])
+    return {"arms": [b, a], "effect": effect, "safety": safety, "advice": advice, "settings": st, "simulated": sim, "mixed": mixed, "metric": label, "caveat": caveat,
+            "handoff_per_10k": per10k, "balanced": balanced}
 
 
 def guard(store, cfg=None):
@@ -370,6 +510,8 @@ def overview(store, cfg):
             st = {"error": f"這一項的數字暫時算不出來：{e}"}
         if r.get("status") == "灰度中":
             diff = [{"field": f, "tone": t, "old": o, "new": n} for f, t, o, n in changed(cfg, r)]
+        elif r.get("coll") == "skills":  # 已結束的情境回覆：和試用前的原版逐句比（改回原版＝現在的設定；全面上線＝版本紀錄裡上一版）
+            diff = _ended_reply_diff(store, cfg, r)
         else:  # 已結束：原版已經不是現在的設定，只列新版內容（原版在版本紀錄）
             diff = [{"field": k, "tone": t, "old": None, "new": x} for k, v in (r.get("patch") or {}).items() for t, x in (v.items() if isinstance(v, dict) else [("", v)])]
         out.append({"doc": r, "status_name": SHOW.get(r.get("status"), r.get("status")), "target_name": tgt.get("name", r["target"]),
@@ -379,6 +521,20 @@ def overview(store, cfg):
         a = json.loads(c["after"] or "{}") or {}
         waiting.append({"id": c["id"], "title": c["title"], "target": f"{a.get('coll')}/{a.get('target')}"})
     return {"items": out, "waiting": waiting, "targets": {k: v["name"] for k, v in TARGETS.items()}, "settings": ab_settings(cfg), "next_id": next_id(store, cfg)}
+
+
+def _ended_reply_diff(store, cfg, r):
+    new = (r.get("patch") or {}).get("reply") or []
+    base = ((cfg.get("skills") or {}).get(r["target"]) or {}).get("reply") or []
+    if r.get("status") == "已全量" or base == new:
+        for v in store.versions("skills", r["target"]):  # 新到舊：第一個和新版不一樣的就是試用前的原版
+            rep = (v.get("body") or {}).get("reply") or []
+            if rep != new and len(rep) == len(new):
+                base = rep
+                break
+    out = [{"field": "reply", "tone": f"第 {i + 1} 句", "old": (base[i] or {}).get("text") if i < len(base) else None, "new": (it or {}).get("text")}
+           for i, it in enumerate(new) if isinstance(it, dict) and (i >= len(base) or (base[i] or {}).get("text") != it.get("text"))]
+    return out
 
 
 def next_id(store, cfg):
@@ -401,6 +557,8 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chat_rat
 
     from . import population, runtime
     rnd = random.Random(f"{seed}|{r['id']}|{store.q('SELECT COUNT(*) n FROM ab_log WHERE exp=?', (r['id'],))[0]['n']}")
+    if r["coll"] == "skills":
+        return _simulate_skill(store, cfg, r, rnd, lift)
     picked, rule_of = [], {}
     if r["coll"] == "offers":
         name = cfg["offers"][r["target"]]["name"]
@@ -450,3 +608,46 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chat_rat
                 down = not res["meta"]["ok"] or (j // 4) % 8 == 3
                 store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "feedback", '{"value": "' + ("down" if down else "up") + '"}'))
     return {"visitors": len(picked), "new": len(by_arm["B"]), "old": len(by_arm["A"]), "chats": chats, "lift": lift}
+
+
+SKILL_BASE_UNRESOLVED = 0.3  # 模擬：用到這則回覆後，約三成客戶沒被解決（一半接著找真人、一半按倒讚）；兩組相同，只有 lift 是示範假設
+
+
+def _simulate_skill(store, cfg, r, rnd, lift, per_arm=None, max_sec=20):
+    """情境回覆：模擬客戶真的來問這個情境的問題（例句），收到的回覆是他那一組的真實回覆（經對話引擎、記錄曝光）；
+    之後有沒有被解決是假設：約三成沒解決（一半說要找真人＝轉真人、一半按倒讚），lift＝新版少幾個百分點沒解決（示範用，預設 0）。
+    兩組各抽相同人數（實際流量依比例分組；統計只比各組的比例，抽樣比例不影響比較），比例小的那組才湊得到夠判斷的樣本。"""
+    import time
+
+    from . import population, runtime
+    sk = cfg["skills"][r["target"]]
+    qs = [q for q in (sk.get("examples") or []) if q] or [sk["name"]]
+    k = per_arm or max(400, int(ab_settings(cfg)["min_per_arm"]) + 50)  # 每組 400 段對話：一次解決率差 10 個百分點以上幾乎一定測得出來
+    by_arm, tries, t0 = {"A": [], "B": []}, 0, time.time()
+    seen = set()
+    while min(len(v) for v in by_arm.values()) < k and tries < k * 60:
+        cid = population.cid_of(rnd.randint(1, population.N))
+        tries += 1
+        a = arm(r, cid)
+        if cid in seen or len(by_arm[a]) >= k:
+            continue
+        seen.add(cid)
+        by_arm[a].append(cid)
+    chats, hit = 0, {"A": 0, "B": 0}
+    order = [(a, c) for i in range(k) for a in ("B", "A") for c in by_arm[a][i:i + 1]]  # 兩組交錯跑：時間到了兩組人數仍相近
+    for a, cid in order:
+        if time.time() - t0 > max_sec:
+            break
+        res = runtime.turn(store, cid, qs[rnd.randrange(len(qs))], channel="cust", simulated=True, review=False)
+        chats += 1
+        if not res["conv_id"] or not store.q("SELECT 1 FROM ab_log WHERE exp=? AND conv_id=? AND kind='shown' LIMIT 1", (r["id"], res["conv_id"])):
+            continue  # 這位客戶的回答沒有出現改過的句子（例如那句只在特定情況才出現）：不算看到新說法
+        hit[a] += 1
+        if rnd.random() < SKILL_BASE_UNRESOLVED - (lift / 100 if a == "B" else 0):
+            if rnd.random() < 0.5:
+                runtime.turn(store, cid, "我要找真人客服", channel="cust", session_id=res["session_id"], simulated=True, review=False)
+                chats += 1
+            else:
+                store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), res["conv_id"], "feedback", '{"value": "down"}'))
+    note = "" if hit["A"] + hit["B"] else f"模擬客戶問「{qs[0]}」時，改過的句子都沒有出現（那幾句只在特定情況才出現），所以沒有數字可比；可以改常出現的句子，或在情境加上會出現那句的範例問法"
+    return {"visitors": hit["A"] + hit["B"], "new": hit["B"], "old": hit["A"], "chats": chats, "lift": lift, "balanced": True, "note": note}

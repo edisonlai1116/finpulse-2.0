@@ -219,6 +219,7 @@ def validate(cfg, coll, body, before=_CUR):
                 raise Invalid("對客通路一定要有 AI 揭露文字：以 AI 與客戶直接互動時要讓客戶知道對方是 AI，並告知可以改找真人")
         elif coll == "skills":
             _need(body, "name", "risk", "reply")
+            _not_in_rollout(cfg, coll, body)  # 回覆正在分批試用：先全面上線或改回原版再改
             if not body.get("triggers") and not body.get("trigger_kinds"):
                 raise Invalid("缺少必要欄位「觸發概念」")
             if body["risk"] not in ("低", "中", "高"):
@@ -421,7 +422,9 @@ def _describe_rollout(cfg, before, after, store=None):
                 st = None
             if st:
                 b, a = st["arms"]
-                why += f"。送出時的數字：看過 新版 {b['shown']:,}／原版 {a['shown']:,} 位，點擊率 {b['ctr']}%／{a['ctr']}%；效果「{st['effect']['state']}」；{st['advice']['text']}" + ("（含模擬流量）" if st["simulated"] else "")
+                nums = (f"用到這則回覆的對話 新版 {b['sessions']:,}／原版 {a['sessions']:,} 段，線上一次解決率 {b['fcr']}%／{a['fcr']}%，轉真人率 {b['handoff_rate']}%／{a['handoff_rate']}%" if before.get("coll") == "skills"
+                        else f"看過 新版 {b['shown']:,}／原版 {a['shown']:,} 位，點擊率 {b['ctr']}%／{a['ctr']}%")
+                why += f"。送出時的數字：{nums}；效果「{st['effect']['state']}」；{st['advice']['text']}" + ("（含模擬流量）" if st["simulated"] else "")
         return f"分批上線「{after['name']}」{act}", f"{what}：{why}"
     if before.get("percent") != after.get("percent"):
         return f"分批上線「{after['name']}」擴大比例", f"{what}：新版 {before.get('percent')}% → {after['percent']}%（原本在新版的客戶不會換回原版）"
@@ -454,14 +457,36 @@ def describe(cfg, coll, before, after, store=None):
 
 def submit(store, user, coll, doc_id, body, op="update", note=""):
     cfg = store.snapshot()
+    extra = ""
     if user["role"] in editors_of(policy(cfg, coll), coll, doc_id) and (op == "delete" or isinstance(body, dict)):
         # 先在鎖外做內容檢查＋試跑幾句代表性對話（約 0.5 秒，不擋住其他人的對話寫入）；鎖內再做一次快的檢查
         precheck(cfg, coll, doc_id, None if op == "delete" else body, store=store)
+        extra = _rollout_preview(store, cfg, doc_id, body) if coll == "rollouts" and isinstance(body, dict) else ""
     with store.lock:  # 驗證到寫入整段不讓別的變更插進來（例如全面上線核准與改回原版同時發生）
-        return _submit(store, user, coll, doc_id, body, op, note)
+        return _submit(store, user, coll, doc_id, body, op, note, extra)
 
 
-def _submit(store, user, coll, doc_id, body, op, note):
+def _rollout_preview(store, cfg, doc_id, body):
+    """情境回覆的新說法：送單前用示範客戶試答一次（設定副本），答壞了（出錯、{ } 沒代換）直接擋下；試答結果附在變更單上給主管看。"""
+    from . import rollout as _ro
+    old = (cfg.get("rollouts") or {}).get(doc_id)
+    if body.get("coll") != "skills" or body.get("status") != "灰度中" or old is not None or body.get("target") not in (cfg.get("skills") or {}):
+        return ""
+    try:
+        validate(cfg, "rollouts", dict(body, id=doc_id))
+    except Invalid:
+        return ""  # 格式問題由後面的檢查回白話訊息
+    pv = _ro.preview(store, cfg, dict(body, id=doc_id))
+    if pv["broken"]:
+        raise Invalid(f"用示範客戶試答新版時答壞了（{'、'.join(pv['broken'])}）：請檢查改過的句子裡 {{ }} 的寫法")
+    seen = [x for x in pv["rows"] if x["shows_change"]]
+    if not seen:
+        return f"。試答：示範客戶問「{pv['question']}」時，改過的第 {'、'.join(map(str, pv['changed']))} 句都沒有出現（那幾句只在特定情況才出現），試用期間只有遇到那種情況的客戶才看得到"
+    x = seen[0]
+    return f"。試答（{x['name']}問「{pv['question']}」，{len(seen)}／{len(pv['rows'])} 位示範客戶看得到改過的句子）新版回答：{x['after'][:160]}"
+
+
+def _submit(store, user, coll, doc_id, body, op, note, extra=""):
     cfg = store.snapshot()
     pol = policy(cfg, coll)
     if user["role"] not in editors_of(pol, coll, doc_id):
@@ -490,6 +515,12 @@ def _submit(store, user, coll, doc_id, body, op, note):
     _no_new_breaks(cfg, coll, doc_id, after)
     risk = risk_of(cfg, coll, before, after)
     title, detail = describe(cfg, coll, before, after, store)
+    detail += extra
+    if coll == "rollouts" and before is None and after:  # 同一則內容已經有一張「等核准」的試用：不要重複送（核准一張後其他張也只能作廢）
+        dup = [c["id"] for c in store.q("SELECT id, after FROM changes WHERE coll='rollouts' AND status='待覆核' AND doc_id<>?", (doc_id,))
+               if (lambda a: a.get("coll") == after.get("coll") and a.get("target") == after.get("target"))(json.loads(c["after"] or "{}") or {})]
+        if dup:
+            raise Invalid(f"這則內容已經有一張等主管核准的試用（#{dup[0]}），請先核准或退回那一張")
     status = "已生效" if risk == "低" else "待覆核"
     cid = store.x("INSERT INTO changes(coll,doc_id,op,before,after,risk,title,detail,by,at,status,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                   (coll, doc_id, "delete" if after is None else ("create" if before is None else "update"),
@@ -507,7 +538,7 @@ def _apply(store, user, coll, doc_id, after, note):
         from . import rollout as _ro  # 全面上線：同一張變更單把新版內容寫回原本的設定，之後所有客戶都看到新版
         doc = _ro.merged(store.snapshot(), after)
         if doc is not None:
-            store.put(after["coll"], after["target"], doc, user["name"], f"灰度「{after['name']}」全量（{note}）")
+            store.put(after["coll"], after["target"], doc, user["name"], f"分批上線「{after['name']}」全面上線（{note}）")
             store.audit(user, "分批上線全面上線", f"{_ro.TARGETS[after['coll']]['name']}「{doc.get('name', after['target'])}」", f"新版內容套用給所有客戶：{after['name']}")
     if after is None:
         store.delete(coll, doc_id)
@@ -628,4 +659,9 @@ def candidate_cfg(store, ch):
         cfg[ch["coll"]].pop(ch["doc_id"], None)
     else:
         cfg[ch["coll"]][ch["doc_id"]] = ch["after"]
+        if ch["coll"] == "rollouts" and ch["after"].get("coll") == "skills" and ch["after"].get("status") == "灰度中":
+            from . import rollout as _ro  # 情境回覆的試用：影響評估看「如果所有客戶都換成新說法」，題庫哪些答案會變、有沒有退步
+            doc = _ro.merged(cfg, ch["after"])
+            if doc is not None:
+                cfg["skills"] = dict(cfg["skills"], **{ch["after"]["target"]: doc})
     return cfg

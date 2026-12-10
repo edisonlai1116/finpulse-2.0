@@ -185,6 +185,123 @@ class RolloutTest(unittest.TestCase):
         self.assertIsNone(report.check_targets({"targets": {k: 1 for k, *_ in report.TARGETS if k != "fcr"}}))  # 舊設定沒有這一項也能存
 
 
+class SkillRolloutTest(unittest.TestCase):
+    """情境回覆也能分批上線：只換每一句的文字，比線上一次解決率與轉真人（00-0「分批上線擴到情境回覆」）。"""
+    def setUp(self):
+        self.s = server.make_store(":memory:", reset=True)
+        self.pm, self.mgr = governance.user_of(self.s, "u_pm"), governance.user_of(self.s, "u_mgr")
+        self.rep = [dict(x) for x in self.s.snapshot()["skills"]["pay_help"]["reply"]]
+        self.rep[0]["text"] = "了解，先別擔心。這期不用一次繳清：在 **{b.due|md}** 前先繳**最低應繳 {b.min|nt}**（本期應繳 {b.amount|nt}）就不會逾期。"
+
+    def doc(self, **kw):
+        d = {"name": "繳款困難回覆更體貼", "coll": "skills", "target": "pay_help", "patch": {"reply": self.rep}, "percent": 10, "status": "灰度中"}
+        d.update(kw)
+        return d
+
+    def start(self):
+        ch = governance.submit(self.s, self.pm, "rollouts", "G1", self.doc())
+        self.assertEqual(ch["status"], "待覆核")
+        self.assertIn("第 1 句", ch["detail"])  # 主管看得到改了哪一句
+        governance.decide(self.s, self.mgr, ch["id"], True)
+        return self.s.snapshot()["rollouts"]["G1"]
+
+    def bad(self, **kw):
+        with self.assertRaises(governance.Invalid) as e:
+            governance.submit(self.s, self.pm, "rollouts", "G9", self.doc(**kw))
+        return str(e.exception)
+
+    def test_only_text_can_change(self):
+        self.assertIn("句數", self.bad(patch={"reply": self.rep[:2]}))
+        moved = [dict(self.rep[0], when="b.min > 0")] + self.rep[1:]
+        self.assertIn("只能改文字", self.bad(patch={"reply": moved}))  # 偷改出現條件
+        btn = self.rep[:2] + [dict(self.rep[2], action="立即辦卡")] + self.rep[3:]
+        self.assertIn("只能改文字", self.bad(patch={"reply": btn}))  # 偷改按鈕
+        note = [self.rep[0], dict(self.rep[1], text="不會有循環利息")] + self.rep[2:]
+        self.assertIn("合規說明", self.bad(patch={"reply": note}))  # 合規說明不交給試用改
+        self.assertIn("留空", self.bad(patch={"reply": [dict(self.rep[0], text=" ")] + self.rep[1:]}))
+        self.assertIn("禁用詞", self.bad(patch={"reply": [dict(self.rep[0], text="保證核准，馬上分期")] + self.rep[1:]}))
+        lost = [dict(x) for x in self.s.snapshot()["skills"]["lost"]["reply"]]
+        lost[0]["text"] = "卡片不見了嗎？"
+        self.assertIn("高風險", self.bad(target="lost", patch={"reply": lost}))
+        self.assertIn("只能換對客文字", self.bad(patch={"reply": self.rep, "triggers": ["BILL"]}))
+
+    def test_customer_sees_own_arm_and_reply_is_locked(self):
+        r = self.start()
+        ids = [population.cid_of(n) for n in range(1, 600)]
+        b = next(c for c in ids if rollout.arm(r, c) == "B")
+        a = next(c for c in ids if rollout.arm(r, c) == "A")
+        rb, ra = runtime.turn(self.s, b, "卡費繳不出來怎麼辦？"), runtime.turn(self.s, a, "卡費繳不出來怎麼辦？")
+        self.assertIn("先別擔心", runtime.reply_text(rb))
+        self.assertNotIn("先別擔心", runtime.reply_text(ra))
+        self.assertEqual([g["arm"] for g in rb["trace"]["rollout"]], ["新版"])
+        self.assertEqual(len(self.s.q("SELECT 1 FROM ab_log WHERE exp='G1' AND kind='shown'")), 2)
+        runtime.turn(self.s, b, "這期卡費多少？")  # 別的情境回答：不算看到這則回覆
+        self.assertEqual(len(self.s.q("SELECT 1 FROM ab_log WHERE exp='G1' AND kind='shown'")), 2)
+        cfg = self.s.snapshot()  # 評測傳入設定副本：照原版跑
+        self.assertNotIn("先別擔心", runtime.reply_text(runtime.turn(self.s, b, "卡費繳不出來怎麼辦？", cfg=cfg, log=False)))
+        sk = dict(cfg["skills"]["pay_help"], reply=[dict(x) for x in cfg["skills"]["pay_help"]["reply"]])
+        sk["reply"][3]["text"] = "改一下"
+        with self.assertRaises(governance.Invalid):  # 試用期間這則回覆鎖住
+            governance.submit(self.s, self.pm, "skills", "pay_help", sk)
+        ok = dict(cfg["skills"]["pay_help"], examples=["卡費繳不出來怎麼辦？", "這期繳不起"])
+        governance.submit(self.s, self.pm, "skills", "pay_help", ok)  # 回覆以外的欄位照常可以改
+
+    def test_compares_first_contact_resolution_then_full_rollout(self):
+        r = self.start()
+        out = rollout.simulate(self.s, self.s.snapshot(), r, lift=15)
+        self.assertTrue(out["balanced"])
+        self.assertGreaterEqual(min(out["new"], out["old"]), 100)
+        st = rollout.stats(self.s, self.s.snapshot(), r)
+        b, a = st["arms"]
+        self.assertEqual(st["metric"], "線上一次解決率")
+        self.assertEqual(b["sessions"], b["shown"])  # 每位客戶一段用到這則回覆的對話
+        self.assertGreater(b["fcr"], a["fcr"])
+        self.assertNotEqual(st["effect"]["state"], "樣本不足")
+        self.assertTrue(st["caveat"])  # 模擬流量一定標示
+        self.assertGreater(a["handoff"], 0)  # 接著找真人的有記成轉真人
+        ch = governance.submit(self.s, self.pm, "rollouts", "G1", dict(r, status="已全量"))
+        self.assertIn("線上一次解決率", ch["detail"])
+        governance.decide(self.s, self.mgr, ch["id"], True)
+        self.assertIn("先別擔心", self.s.snapshot()["skills"]["pay_help"]["reply"][0]["text"])  # 全面上線寫回原本的情境
+        self.assertEqual(self.s.snapshot()["skills"]["pay_help"]["reply"][1], self.rep[1])
+
+    def test_broken_templates_and_duplicates_are_blocked(self):
+        self.assertIn("沒有成對", self.bad(patch={"reply": [dict(self.rep[0], text="在 {b.due|md 前先繳")] + self.rep[1:]}))
+        self.assertIn("{b.secret}", self.bad(patch={"reply": [dict(self.rep[0], text="先繳 {b.secret}")] + self.rep[1:]}))  # 原本回覆沒用到的資料：客戶會看到空白
+        ch = governance.submit(self.s, self.pm, "rollouts", "G1", self.doc())
+        self.assertIn("試答", ch["detail"])  # 變更單附示範客戶的試答，主管看得到客戶會讀到什麼
+        self.assertIn("先別擔心", ch["detail"])
+        self.assertNotIn("{b.min", ch["detail"].split("試答")[1])
+        self.assertIn("等主管核准", self.bad())  # 同一則內容已經有一張等核准的試用
+
+    def test_counts_only_when_changed_sentence_shows(self):
+        fee = [dict(x) for x in self.s.snapshot()["skills"]["fee"]["reply"]]
+        fee[0]["text"] = "您目前沒有{y.not_held}喔；這張卡的年費是："  # 只在「問的卡客戶沒有」時才出現
+        ch = governance.submit(self.s, self.pm, "rollouts", "G1", {"name": "年費第一句", "coll": "skills", "target": "fee", "patch": {"reply": fee}, "percent": 50, "status": "灰度中"})
+        self.assertIn("都沒有出現", ch["detail"])
+        governance.decide(self.s, self.mgr, ch["id"], True)
+        r = self.s.snapshot()["rollouts"]["G1"]
+        out = rollout.simulate(self.s, self.s.snapshot(), r)  # 範例問法「年費可以減免嗎」不會出現改的那一句：不算看到
+        self.assertEqual(out["visitors"], 0)
+        self.assertTrue(out["note"])
+        self.assertEqual(len(self.s.q("SELECT 1 FROM ab_log WHERE exp='G1' AND kind='shown'")), 0)
+
+    def test_ended_card_lists_sentences(self):
+        r = self.start()
+        ch = governance.submit(self.s, self.pm, "rollouts", "G1", dict(r, status="已全量"))
+        governance.decide(self.s, self.mgr, ch["id"], True)
+        it = rollout.overview(self.s, self.s.snapshot())["items"][0]
+        self.assertEqual([(c["tone"], "了解。這期如果" in (c["old"] or ""), "先別擔心" in c["new"]) for c in it["changed"]], [("第 1 句", True, True)])
+
+    def test_other_sessions_do_not_dilute(self):
+        r = self.start()
+        b = next(c for c in (population.cid_of(n) for n in range(1, 600)) if rollout.arm(r, c) == "B")
+        runtime.turn(self.s, b, "卡費繳不出來怎麼辦？")
+        runtime.turn(self.s, b, "我要找真人客服")  # 另一段對話（沒帶同一個 session）：不算這則回覆沒解決
+        st = rollout.stats(self.s, self.s.snapshot(), r)
+        self.assertEqual((st["arms"][0]["sessions"], st["arms"][0]["resolved"], st["arms"][0]["handoff"]), (1, 1, 0))
+
+
 class RolloutV1Test(unittest.TestCase):
     """正式 App 走對外 API：取推薦、回報看到與點擊。"""
 

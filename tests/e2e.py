@@ -451,6 +451,33 @@ async def main():
         await settle()
         assert "已改回原版" in await pg.inner_text("#main")
         await shot("rollout")
+        # 情境回覆也能分批上線：從情境頁按「分批試用新說法」→ 逐句改文字（合規說明鎖住）→ 核准 → 模擬客戶來問 → 比一次解決率
+        await open_("skills")
+        await pg.evaluate("A.sel('skills','pay_help')")
+        await settle()
+        await pg.click("button:has-text('分批試用新說法')")
+        await settle()
+        main = await pg.inner_text("#main")
+        assert "情境回覆：繳款困難" in await pg.evaluate("$('ro_tgt').selectedOptions[0].text") and "合規說明，不在試用範圍" in main and "線上一次解決率" in main, main[-800:]
+        await pg.fill("#ro_name", "端對端測試新回覆")
+        await pg.evaluate("$('ro_r0').value='了解，先別擔心：在 **{b.due|md}** 前先繳**最低應繳 {b.min|nt}**（本期應繳 {b.amount|nt}）就不會逾期。'")
+        await pg.evaluate("A.roPreview()")  # 送出前先用示範客戶試答：原版／新版並排
+        await pg.wait_for_selector("#ropv", timeout=20000)
+        pv = await pg.inner_text("#ropv")
+        assert "看得到新說法" in pv and "先別擔心" in pv and "{b." not in pv, pv[:600]
+        await shot("rollout_skill_preview")
+        await pg.evaluate("A.roNew()")
+        await settle()
+        rid = await pg.evaluate("(async()=>{const c=(await api('GET','/api/changes')).items.find(x=>x.coll==='rollouts'&&x.status==='待覆核'); await asUser('u_mgr'); await api('POST',`/api/changes/${c.id}/approve`,{}); await asUser('u_pm'); await renderBack(); return c.doc_id})()")
+        await settle()
+        await pg.evaluate(f"A.roSim('{rid}')")
+        await pg.wait_for_function("document.querySelector('#main').innerText.includes('用到這則回覆的對話')", timeout=40000)
+        await settle()
+        main = await pg.inner_text("#main")
+        assert "線上一次解決率" in main and "第 1 句" in main and "含模擬流量" in main, main[-800:]
+        await shot("rollout_skill")
+        await pg.evaluate(f"A.roSet('{rid}',{{status:'已退回'}})")
+        await settle()
         # 推薦成效閉環（ROADMAP 00-0）：模擬一批客戶看到首頁推薦 → 漏斗、該看哪裡、各規則成效 → 「試新文案」帶到分批上線
         await pg.evaluate("A.tabs('reco','f')")
         await settle()

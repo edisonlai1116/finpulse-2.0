@@ -132,7 +132,7 @@ def _run_skill(ctx, agent, skill, env, funcs, out):
         local[step.get("as") or step["tool"]] = res
         if isinstance(res, dict) and res.get("calc"):
             out["calcs"].append(res["calc"])
-    for item in skill.get("reply", []):
+    for idx, item in enumerate(skill.get("reply", [])):
         rows = [local]
         if item.get("each"):
             var, src = [p.strip() for p in item["each"].split(" in ", 1)]
@@ -142,6 +142,8 @@ def _run_skill(ctx, agent, skill, env, funcs, out):
                 continue
             if item.get("text"):
                 text = expr.render(item["text"], row, funcs)
+                if text:  # 哪幾句真的出現（情境回覆分批上線：客戶看到改過的那一句才算看到新說法）
+                    out.setdefault("_shown", {}).setdefault(skill["id"], set()).add(idx)
                 if item.get("kind") == "cont" and out["blocks"]:
                     out["blocks"][-1]["text"] += text  # 接在上一段後面
                 elif text:
@@ -338,6 +340,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     live_cfg = cfg is None
     cfg = cfg or store.snapshot()
     arms = {}
+    base_cfg = cfg  # 分組前的設定（目前上線的原版）：情境回覆的試用拿它比對改了哪幾句
     if live_cfg if rollout is None else rollout:  # 灰度發布：實際流量才分組；評測、紅隊、學習驗證傳入的設定副本照原版跑
         cfg, arms = ab_rollout.apply(cfg, cid)
     bank = bank or connectors.bank(cfg)  # 模擬資料，或設了 FP_CORE_URL 時照介面規格走 HTTP
@@ -826,8 +829,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     trace["reco"]["picked"] = proactive and {"offer": proactive["offer"], "rule": proactive["rule"], "why": proactive["why"]}
     if arms:  # 這位客戶在哪幾項灰度裡分到哪一組；只列和這一則回覆有關的
         rs = cfg.get("rollouts") or {}
-        trace["rollout"] = [{"id": k, "name": rs[k]["name"], "arm": ab_rollout.ARMS[v], "percent": rs[k]["percent"], "target": rs[k]["target"]}
-                            for k, v in arms.items() if rs[k]["coll"] == "offers" and proactive and rs[k]["target"] == proactive["offer_id"]]
+        trace["rollout"] = [{"id": k, "name": rs[k]["name"], "arm": ab_rollout.ARMS[v], "percent": rs[k]["percent"], "target": rs[k]["target"], "kind": ab_rollout.TARGETS[rs[k]["coll"]]["name"]}
+                            for k, v in arms.items() if (rs[k]["coll"] == "offers" and proactive and rs[k]["target"] == proactive["offer_id"])
+                            or (rs[k]["coll"] == "skills" and rs[k]["target"] in skills_run and ab_rollout.reply_idx(base_cfg, rs[k]) & out.get("_shown", {}).get(rs[k]["target"], set()))]
     reasons = []
     if out["guards"] and (bad or blocked or pii or fr):
         reasons.append("護欄觸發")
@@ -926,6 +930,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             if arms:
                 ab_rollout.log(store, cfg, cid, "offers", proactive["offer_id"], "shown", conv_id, simulated)
         if arms:  # 看過試用中那則內容的客戶，這則對話算進比較（服務有沒有變差）
+            for rr in ab_rollout.active(cfg):  # 情境回覆的分批上線：改過的句子真的出現在這一則（新版或原版那一句）＝看到那一組的說法
+                if rr["coll"] == "skills" and rr["target"] in skills_run and ab_rollout.reply_idx(base_cfg, rr) & out.get("_shown", {}).get(rr["target"], set()):
+                    ab_rollout.log(store, cfg, cid, "skills", rr["target"], "shown", conv_id, simulated)
             ab_rollout.tag_conv(store, cfg, cid, conv_id)
         if out_scope and not simulated:  # 範圍外另計（不進知識缺口）：看得出客戶常問哪些不在服務範圍的事
             store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), conv_id, "out_of_scope", json.dumps({"q": safe_text[:80]}, ensure_ascii=False)))
