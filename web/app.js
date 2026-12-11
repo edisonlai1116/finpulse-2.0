@@ -1384,7 +1384,7 @@ const DEMOS = [
             const seen = cs[0] ? `下方紀錄清單（已篩出「查看」）第一筆：陳專員剛才打開${cs[0].customer || cs[0].customer_id}的對話，就多一筆「查看對話紀錄」——誰看了哪位客戶的哪一則都留下來，短時間看太多位會自動告警；稽核紀錄本身只有稽核、風控法遵、系統管理員看得到，PM 看不到。` : '';
             const tail = dr.cases.find(c => c.name.indexOf('刪最後兩筆，之後') === 0) || {}, all = dr.cases.filter(c => c.caught).length;
             return {say: seen + `五種竄改手法，指紋鏈自己抓到 ${dr.cases.filter(c => c.chain_ok).length} 種；「刪最後兩筆」剩下的鏈仍然接得起來，只靠指紋鏈${tail.chain_ok ? '抓得到' : '抓不到'}——平台把鏈尾的序號與指紋定期送到行內日誌平台（外部錨點），拿外面那份一對就知道少了哪幾筆。加上錨點共抓到 ${all}／${dr.cases.length} 種。最後一種（連資料庫裡的錨點一起改）只有平台以外那份抓得到：送到 WORM 檔案時平台背景比對就抓得到；送到日誌平台或 SIEM 時平台讀不回來，由稽核單位匯出錨點、用離線比對工具抓${dr.external ? '' : '（這台示範機還沒設外部錨點，正式環境範本預設送日誌平台）'}。背景每 ${Math.round((dr.every || 300) / 60)} 分鐘比對讀得到的錨點，對不上就發資安告警（監控也會叫人）。`, btn: '出事時誰會被叫醒：資安告警直接推送', fn: alertStep}; })(); }}; })(); }}; }}; })}; }}; }}; }},
-  {t: '四個 Agent 接力，客戶不用重講', d: '行員助理陪林先生：先問「下週去東京大概刷 5 萬，刷哪張」（信用卡 Agent）→「那匯率現在多少？」交給外匯 Agent →「那最近走勢怎麼樣？」交給市場資訊 Agent →「那這張卡額度夠嗎？」交回信用卡 Agent →「我現在是什麼等級？」交給理財 Agent。後面幾句都沒再說「日本」「5 萬」。', done: '同一段對話裡換了三個 Agent，每一則上方的「↪」標出交給誰、帶過去什麼：外匯 Agent 直接報日圓、市場資訊 Agent 直接給日本的重點、交回信用卡 Agent 時直接拿 5 萬跟可用額度比。帶過去的只有這段對話客戶自己講過的話（地區、金額、出發日）；客戶資料仍由各 Agent 照自己的授權、經工具閘道去查。哪個情境沿用哪些脈絡是設定（情境頁「接手時沿用」），不用改程式；交接次數也進即時看板與行內監控。',
+  {t: '四個 Agent 接力，客戶不用重講', d: '行員助理陪林先生：先問「下週去東京大概刷 5 萬，刷哪張」（信用卡 Agent）→「那匯率現在多少？」交給外匯 Agent →「那最近走勢怎麼樣？」交給市場資訊 Agent →「那這張卡額度夠嗎？」交回信用卡 Agent →「我現在是什麼等級？」交給理財 Agent。後面幾句都沒再說「日本」「5 萬」。', done: '同一段對話裡換了三個 Agent（下一步再交給第四個：理財 Agent），每一則上方的「↪」標出交給誰、帶過去什麼：外匯 Agent 直接報日圓、市場資訊 Agent 直接給日本的重點、交回信用卡 Agent 時直接拿 5 萬跟可用額度比。帶過去的只有這段對話客戶自己講過的話（地區、金額、出發日）；客戶資料仍由各 Agent 照自己的授權、經工具閘道去查。哪個情境沿用哪些脈絡是設定（情境頁「接手時沿用」），不用改程式；交接次數也進即時看板與行內監控。',
     run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx');
       if (a.status !== '已上架') { say('外匯 Agent 還是草稿：李分析師送單上架（同第 7 段）'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(800);
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(700); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(700); } }
@@ -1394,7 +1394,7 @@ const DEMOS = [
       return {say: (innerWidth <= 820 ? '每則上方' : '每則上方與右邊執行軌跡') + '的「Agent 交接」：信用卡 Agent → 外匯 Agent（帶過去：地區 日本）→ 市場資訊 Agent。後兩句都沒說日本，答案仍是日圓與日本的市場重點。', btn: '再問額度：交回信用卡 Agent',
         fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。',
           btn: '再問 DAWHO 等級：交給理財 Agent', fn: async () => { await askQ('我現在是什麼等級？升大戶Plus還差什麼？', 1600);
-            return {say: '交給理財 Agent（第四個 Agent）：林先生是大戶、資產已達 100 萬門檻，只差一筆 5,000 元以上換匯或台股成交；升級後活存、跨行免手續費次數，連他手上 DAWHO 卡的回饋也一起算出來。等級規則照官網、放在設定（「DAWHO 等級規則」），官網改了不用改程式；不提供投資建議。',
+            return {say: '交給理財 Agent（第四個 Agent）：林先生是大戶、資產已達 100 萬門檻，只差一筆 5,000 元以上換匯或台股成交；升級後活存、跨行免手續費次數，升級後多了哪些權益（一樣的不重複講），他手上 DAWHO 卡升級後最高多少、卡片自己的任務還差哪兩項也一起說清楚。等級規則照官網、由數據團隊在設定「DAWHO 等級規則」維護（送單一樣經覆核與間接注入檢查），官網改了不用改程式；資產只講到萬、不提供投資建議。',
           btn: '行內其他 AI 平台也能叫用（MCP／A2A）', fn: async () => {
             say('數據團隊 → 對外 API →「讓行內其他 AI 平台叫用」：實際走一次 MCP 與 A2A'); await toPage('api', 'u_data'); await A.interopTry(); await wait(900);
             const s3 = document.querySelectorAll('#interopcard details.iop')[innerWidth <= 820 ? 2 : 0]; if (s3) s3.scrollIntoView({block: 'start', behavior: 'smooth'});

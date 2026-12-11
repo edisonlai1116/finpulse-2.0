@@ -115,6 +115,7 @@ def _not_in_rollout(cfg, coll, body):
 
 _CUR = object()
 FIELD_NAMES = {"how": "怎麼用、共通條件", "others": "其他適用卡別", "cust": "客戶 App 看到的說法", "ask": "客戶點了會問助理的話", "say": "建議開場白", "text": "說法", "name": "名稱", "body": "內容", "title": "標題", "desc": "說明"}  # 擋下時用白話欄位名
+INJECT_SETTINGS = ("wealth",)  # 平台設定裡會講給客戶聽的（DAWHO 等級規則的權益說明）
 INJECT_SCAN = ("market", "products", "campaigns", "offers", "nudges", "talks", "skills", "personas")  # 知識筆記另外以段落為單位檢查
 
 
@@ -127,7 +128,7 @@ def validate(cfg, coll, body, before=_CUR):
     bad = integrity.check_shape(cfg, coll, body, (cfg.get(coll) or {}).get(body["id"]) if before is _CUR else before)  # 欄位型別由種子資料推出；平台設定不能新增項目、不能拿掉欄位（審查 T7）
     if bad:
         raise Invalid(bad)
-    if coll in INJECT_SCAN and body.get("enabled", True) is not False:  # 間接注入（G14）：這些文字會交給模型或直接給客戶看
+    if (coll in INJECT_SCAN or (coll == "settings" and body.get("id") in INJECT_SETTINGS)) and body.get("enabled", True) is not False:  # 間接注入（G14）：這些文字會交給模型或直接給客戶看
         from . import guards as _g
         hit = _g.doc_inject(cfg, body, skip=("id", "when", "let", "vars", "apply_url") if coll != "market" else ("id",))
         if hit:

@@ -288,12 +288,34 @@ def get_points(ctx):
     return p
 
 
+TIER_PERK_WORDS = ("利率", "好處", "權益", "優惠", "手續費", "福利", "有什麼", "差在", "差別", "免費")
+TIER_KEEP_WORDS = ("維持", "掉級", "降級", "掉回", "保持")
+
+
+def _wan(v, up=False):
+    """資產只講到萬（不到 1 萬就說不到 1 萬）：客戶自己的資產不需要報到千元，也避免級距資料被講成精確數字。"""
+    import math
+    if v < 10000:
+        return "不到 1 萬"
+    n = math.ceil(v / 10000) if up else int(round(v / 10000))
+    return format(n, ",") + " 萬"
+
+
 @tool("wealth_tier")
 def wealth_tier(ctx):
     """理財 Agent：DAWHO 數位帳戶等級。規則在 settings/wealth（官網〈DAWHO 大戶分級制度〉），等級與資產由客戶主檔來（查不到就整個查不到）；
-    持有的卡若有等級加碼（商品欄位 tier_bonus），算出升到下一級後的最高回饋——發卡系統查不到只是不講卡，等級照答。"""
+    持有的卡若有等級加碼（商品欄位 tier_bonus），算出升到下一級後的最高回饋與卡片任務還差什麼——發卡系統查不到只是不講卡，等級照答。
+    規則文字會講給客戶聽：送單時做間接注入檢查，這裡再擋一次（被竄改的那一級改說依官網公告）；優惠期間過了也改說依官網公告。"""
     rules = (ctx.cfg.get("settings") or {}).get("wealth") or {}
-    levels = [dict(x) for x in rules.get("levels") or []]
+    expired = bool(rules.get("until")) and str(rules["until"]) < ctx.today
+    levels = []
+    for x in rules.get("levels") or []:
+        x = dict(x)
+        if guards.doc_inject(ctx.cfg, x, skip=("tier", "need")):  # 被竄改的那一級：文字全部不用，改說依官網公告（紅隊 J08）
+            x.update(rate="利率依官網公告", remit="跨國匯款優惠依官網公告", task="完成官網公告的指定任務")
+        elif expired:
+            x.update(rate="利率依官網公告", remit="跨國匯款優惠依官網公告")
+        levels.append(x)
     p = ctx.bank.profile(ctx.cid)
     names = [x.get("tier") for x in levels]
     tier = p.get("tier") or (names[0] if names else "")
@@ -301,15 +323,35 @@ def wealth_tier(ctx):
     i = names.index(tier) if tier in names else 0
     cur = levels[i] if levels else {}
     nxt = levels[i + 1] if i + 1 < len(levels) else {}
-    # 問題點名更高的等級（陳小姐問「大戶Plus 要怎麼升級」）就講那一級；名字長的先比（「大戶Plus」不要被當成「大戶」）
     said = guards.norm(ctx.text or "")
+    # 問題點名更高的等級（陳小姐問「大戶Plus 要怎麼升級」）就講那一級；名字長的先比（「大戶Plus」不要被當成「大戶」）
     for j in sorted(range(len(levels)), key=lambda j: -len(names[j] or "")):
         if names[j] and guards.norm(names[j]) in said:
             if j > i + 1:
                 nxt = levels[j]
             break
     gap = max(0, int(nxt.get("aum") or 0) - aum) if nxt else 0
-    ctx.access("客戶主檔", "DAWHO 等級與資產", f"{tier}・資產約 {expr.fmt_wan(aum)}")
+    ctx.access("客戶主檔", "DAWHO 等級與資產", f"{tier}・資產約 {_wan(aum)}")
+    t = ctx.text or ""
+    ask_perk = any(w in t for w in TIER_PERK_WORDS)
+    # 等級怎麼維持：問到維持／掉級，或目前等級不是靠資產撐住的（例如靠換匯任務才是大戶），就提醒每月要再做一次
+    keep = ""
+    if cur.get("need") and (any(w in t for w in TIER_KEEP_WORDS) or aum < int(cur.get("aum") or 0) or not nxt):
+        amt = _wan(int(cur.get("aum") or 0))
+        keep = (f"月平均財富 {amt}以上，或{cur.get('task', '')}" if cur["need"] == "any" else f"月平均財富 {amt}以上，而且{cur.get('task', '')}")
+    # 升下一級才多的權益（一樣的就不講，例如大戶與大戶Plus 的活存利率相同）
+    ups = []
+    if nxt:
+        if nxt.get("rate") and nxt.get("rate") != cur.get("rate"):
+            ups.append(nxt["rate"])
+        if nxt.get("atm") and nxt.get("atm") != cur.get("atm"):
+            ups.append(f"跨行提款與轉帳每月免手續費 {nxt['atm']} 次（目前 {cur.get('atm', 0)} 次）")
+        if nxt.get("remit") and nxt.get("remit") != cur.get("remit"):
+            ups.append(nxt["remit"])
+    # 大大要升大戶Plus（資產與任務都差）：先做任務就能先升大戶
+    step = ""
+    if nxt and nxt.get("need") == "all" and gap and i + 1 < len(levels) and levels[i + 1] is not nxt and levels[i + 1].get("need") == "any":
+        step = f"{levels[i + 1].get('task', '')}，下個月就能先升{levels[i + 1].get('tier', '')}。"
     card, card_unknown = {}, False
     if nxt:
         cards, card_unknown = ctx.soft([], ctx.bank.cards, ctx.cid)
@@ -317,11 +359,27 @@ def wealth_tier(ctx):
             prod = ctx.cfg["products"].get(k["id"]) or {}
             nb = (prod.get("tier_bonus") or {}).get(nxt.get("tier")) or {}
             if nb.get("add"):
-                card = {"name": _nm(ctx, k["id"]), "dom": round(prod.get("domestic", 0) + nb["add"], 2), "ov": round(prod.get("overseas", 0) + nb["add"], 2),
-                        "cap": nb.get("cap", 0), "task": prod.get("tier_task", "")}
+                c360, _miss = ctx.soft(None, ctx.bank.customer, ctx.cid)
+                left, act = [], ""
+                if c360 is not None:  # 卡片自己的指定任務（商品欄位 tier_checks），逐項看還差什麼
+                    env = {"c": c360, "f": {"aum": aum, "tier": tier}}
+                    for ck in prod.get("tier_checks") or []:
+                        try:
+                            done = bool(expr.evaluate(ck["when"], env))
+                        except Exception:  # noqa: BLE001  資料查不到就當還沒完成，不說已完成
+                            done = False
+                        if not done:
+                            left.append(ck["name"])
+                            act = act or ck.get("action", "")
+                else:
+                    left = [prod.get("tier_task", "") or "指定任務"]
+                card = {"name": _nm(ctx, k["id"]), "tier": nxt.get("tier", ""), "dom": round(prod.get("domestic", 0) + nb["add"], 2),
+                        "ov": round(prod.get("overseas", 0) + nb["add"], 2), "cap": nb.get("cap", 0), "left": "、".join(x for x in left if x), "action": act}
                 break
-    return {"tier": tier, "aum": aum, "cur": cur, "next": nxt, "top": not nxt and bool(levels), "need": nxt.get("need", ""), "gap": gap,
-            "card": card, "card_unknown": card_unknown, "until": rules.get("until", ""), "checked": rules.get("checked", "")}
+    return {"tier": tier, "aum": aum, "aum_txt": _wan(aum), "cur": cur, "next": nxt, "top": not nxt and bool(levels), "need": nxt.get("need", ""),
+            "gap": gap, "gap_txt": _wan(gap, up=True), "show_aum": not ask_perk or any(w in t for w in ("升", "差", "資產", "等級")),
+            "ask_perk": ask_perk, "keep": keep, "ups": "、".join(ups), "step": step, "card": card, "card_unknown": card_unknown,
+            "until": rules.get("until", ""), "expired": expired}
 
 
 @tool("list_campaigns")
