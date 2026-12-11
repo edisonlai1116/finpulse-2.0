@@ -39,6 +39,22 @@ class TalkTest(unittest.TestCase):
         r = talk.points(self.cfg, bank, "C001", reco.features(self.cfg, bank, "C001"), limit=9)
         self.assertIn("年費 NT$3,000 還沒免：改成電子或行動帳單（取消紙本）就能免", " ".join(x["text"] for x in r["items"]))
 
+    def test_points_worth_and_ways(self):
+        """點數那則：快到期的換算成刷卡金價值，點了問「怎麼辦」助理列出官網的兌換方式（獨立審查 0.27.67 應做：只回餘額）。"""
+        bank = connectors.MockBank(self.cfg, drill=False)
+        app = talk.points(self.cfg, bank, "C003", dict(reco.features(self.cfg, bank, "C003"), consent=True), limit=9, app=True)
+        one = [x for x in app["items"] if x["id"] == "T6"][0]
+        self.assertIn("換成刷卡金約值 NT$250", one["text"])
+        ans = runtime.reply_text(runtime.turn(self.s, "C003", one["ask"], log=False))
+        self.assertIn("約值 NT$250", ans)
+        self.assertIn("折抵帳單", ans)
+        self.cfg["mock_customers"]["C003"]["points"] = {"balance": 900, "expiring": 600}  # 不到 1,000 點：換不了刷卡金，不寫 NT$0
+        bank = connectors.MockBank(self.cfg, drill=False)
+        sig = talk._signals(self.cfg, bank, "C003", reco.features(self.cfg, bank, "C003"), "points_expiring",
+                            self.cfg["settings"]["business"]["today"], self.cfg["settings"]["business"]["this_month"])
+        self.assertEqual(sig[0]["worth"], "")
+        self.assertNotIn("NT$0", talk.points(self.cfg, bank, "C003", dict(reco.features(self.cfg, bank, "C003"), consent=True), limit=9, app=True)["items"][-1]["text"])
+
     def test_c001_points_from_data(self):
         r = self.pts("C001")
         names = [x["name"] for x in r["items"]]
