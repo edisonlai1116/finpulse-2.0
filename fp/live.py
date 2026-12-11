@@ -4,6 +4,7 @@
 """
 import json
 import re
+import time
 
 # 執行軌跡裡的資料來源，歸成看板左側的三個節點（語意層另外算）
 SRC_GROUPS = (("acct", "客戶與帳務", re.compile("帳務|發卡|客戶|T24|交易|權益系統")), ("kb", "知識庫", re.compile("知識")),
@@ -26,8 +27,10 @@ def biz(store, cfg):
     top = store.q("SELECT MAX(id) m FROM reco_funnel")[0]["m"] or 0
     key = (id(store), top, since[:10], days)
     hit = _BIZ.get(id(store))
-    if hit and hit[0] == key:
+    # 沒有新紀錄就沿用；資料多到一次要算超過 0.05 秒時（正式環境客戶一直在看推薦、表一直在長），15 秒內算過也沿用，看板輪詢不會每次重數
+    if hit and (hit[0] == key or (hit[0][2:] == key[2:] and hit[3] > 0.05 and time.time() - hit[2] < 15)):
         return hit[1]
+    t0 = time.time()
     st = {r["stage"]: r for r in store.q("SELECT stage, COUNT(DISTINCT customer_id) n, MAX(simulated) s FROM reco_funnel WHERE at>=? AND rule<>'' GROUP BY stage", (since,))}
     shown, done = (st.get(k, {"n": 0})["n"] for k in ("shown", "convert"))
     offers = cfg.get("offers") or {}
@@ -35,9 +38,12 @@ def biz(store, cfg):
     for r in store.q("SELECT offer, COUNT(DISTINCT customer_id) n FROM reco_funnel WHERE at>=? AND rule<>'' AND stage='convert' GROUP BY offer", (since,)):
         g = funnel.goal(offers.get(r["offer"]))
         goals[g] = goals.get(g, 0) + r["n"]
-    out = {"days": days, "shown": shown, "done": done, "rate": round(done / shown * 100, 1) if shown else None,
-           "sim": any(r["s"] for r in st.values()), "goals": [{"goal": g, "n": n} for g, n in sorted(goals.items(), key=lambda e: -e[1])][:3]}
-    _BIZ[id(store)] = (key, out)
+    sim = any(r["s"] for r in st.values())
+    # 首屏也照標（和成效報告同一套判斷）：含模擬＝示範資料、看到的人不夠＝樣本不足，不能讀成成果
+    state = "" if not shown else "樣本不足" if shown < int(fs["min_shown"]) else "示範資料" if sim else ""
+    out = {"days": days, "shown": shown, "done": done, "rate": round(done / shown * 100, 1) if shown else None, "sim": sim, "state": state,
+           "min_shown": int(fs["min_shown"]), "goals": [{"goal": g, "n": n} for g, n in sorted(goals.items(), key=lambda e: -e[1])][:3]}
+    _BIZ[id(store)] = (key, out, time.time(), time.time() - t0)
     return out
 
 

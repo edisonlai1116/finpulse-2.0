@@ -437,6 +437,17 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 U["ids"].append(i)
                 U["kinds"].append("意圖")
         carried = "沿用上一句的問題：" + "、".join(gl[i]["name"] for i in last_int if i in gl)
+    # 短追問接上一個情境（「點數有多少」→「那可以換什麼」）：上一句由某情境回答、這句短而且沒有別的意圖，又帶有那個情境設定的追問字（follow_words）
+    last_sk = (cfg["skills"].get(session.get("last_skill") or "") or {})
+    if last_sk.get("follow_words") and not carried and not (blk or fr or courtesy or yes) and not session.get("await") and len(q_text) <= 14 \
+            and not any(h["kind"] == "意圖" for h in U["hits"]) and any(w in q_text for w in last_sk["follow_words"]):
+        gl = cfg.get("glossary", {})
+        for i in last_sk.get("triggers", []):
+            if i in gl and i not in U["ids"]:
+                U["hits"].append({"id": i, "name": gl[i]["name"], "kind": "意圖", "said": "（沿用上一句）", "value": gl[i].get("value")})
+                U["ids"].append(i)
+                U["kinds"].append("意圖")
+        carried = "沿用上一句的問題：" + last_sk.get("name", "")
     ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
     ctx.store = store
     span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"], carried=carried, fixed=len(fixed))

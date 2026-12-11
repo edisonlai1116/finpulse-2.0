@@ -800,8 +800,9 @@ const LV = {
     [['n', k.n], ['ok', ok], ['handoff', k.handoff], ['blocked', k.blocked], ['excluded', k.excluded], ['nudge', k.nudge_sent || 0]].forEach(([id, v]) => LV.num($('lvk_' + id), v, x => Math.round(x).toLocaleString()));
     $('lvki_handoff').textContent = '高風險或客戶要求'; $('lvki_blocked').textContent = '不當輸入、禁用詞'; $('lvki_excluded').textContent = '不該推的商品沒推'; $('lvki_n').textContent = ''; $('lvki_ok').textContent = ''; $('lvki_nudge').textContent = `點開 ${k.nudge_open || 0}・治理擋下 ${k.nudge_blocked || 0}`;
     const rc = k.reco || {}; LV.num($('lvk_reco'), +rc.done || 0, x => Math.round(x).toLocaleString() + ' 人');
-    $('lvki_reco').textContent = rc.shown ? `看到 ${(+rc.shown).toLocaleString()} 人・轉換 ${rc.rate}%` : `近 ${rc.days || 30} 天還沒有推薦被看到`;
-    const rk = document.querySelector('.lvkc.reco'); if (rk) rk.title = `近 ${rc.days || 30} 天、以人數計：點了推薦後完成申辦或登錄才算${(rc.goals || []).length ? '（' + rc.goals.map(g => g.goal + ' ' + g.n + ' 人').join('、') + '）' : ''}${rc.sim ? '；含模擬客戶，不能當成果' : ''}。點一下看成效報告。`;
+    $('lvki_reco').innerHTML = (rc.state ? `<span class="tag g lvdemo" title="${rc.state === '樣本不足' ? '看到推薦的人少於 ' + (+rc.min_shown || 0) + ' 位，還不能下結論' : '含模擬客戶，數字只示範算得出來，不能當成果'}">${esc(rc.state)}</span> ` : '')
+      + esc(rc.shown ? `看到 ${(+rc.shown).toLocaleString()} 人・轉換 ${rc.rate}%` : `近 ${rc.days || 30} 天還沒有推薦被看到`);
+    const rk = document.querySelector('.lvkc.reco'); if (rk) rk.title = `近 ${rc.days || 30} 天、以人數計：點了推薦後完成推薦目標（申辦、完成任務、分期、升級…）才算${(rc.goals || []).length ? '（' + rc.goals.map(g => g.goal + ' ' + g.n + ' 人').join('、') + '）' : ''}${rc.sim ? '；含模擬客戶，不能當成果' : ''}。點一下看成效報告。`;
   },
   drip(left) { const b = $('lvPlay'); if (!b) return; LV.left = left; b.textContent = left ? `■ 停止播放（剩 ${left} 則）` : '▶ 播放模擬流量'; b.classList.toggle('g', !!left); },
   async play() { await guard(async () => { if (LV.left) { await api('POST', '/api/simulate', {drip: 1, stop: 1}); LV.drip(0); toast('已停止播放'); return; }
@@ -1464,7 +1465,7 @@ async function funnelPage() {
     <div class="grid" style="grid-template-columns:1fr 1.25fr">
       <div class="card dt"><div class="h2">推薦漏斗<small>以人數計</small></div>${stage(T.shown, '看到', '首頁推薦、對話裡的提醒')}${stage(T.click, '點擊', pc(T.ctr))}${stage(T.convert, '完成', pc(T.cvr) + '（點了之後）', 'ok')}
         <div class="h2" style="margin-top:8px">推薦帶來的業務<small>點擊後 ${F.window_days} 天內完成才算</small></div>
-        ${F.goals.length ? `<div class="syn">${F.goals.map(g => `<span class="tag ok">${esc(g.goal)} ${g.reco.toLocaleString()} 人</span>`).join('')}</div>${F.goals.some(g => g.other) ? `<div class="mut sm">另有 ${F.goals.reduce((a, g) => a + g.other, 0).toLocaleString()} 件沒點推薦、從其他管道完成，不算推薦的成效。</div>` : ''}` : '<div class="mut sm">還沒有客戶完成申辦或登錄。正式環境由 App 在客戶送出申辦、完成登錄時回報（對外 API 的 /v1/events）。</div>'}</div>
+        ${F.goals.length ? `<div class="syn">${F.goals.map(g => `<span class="tag ok">${esc(g.goal)} ${g.reco.toLocaleString()} 人</span>`).join('')}</div>${F.goals.some(g => g.other) ? `<div class="mut sm">另有 ${F.goals.reduce((a, g) => a + g.other, 0).toLocaleString()} 位沒點推薦、從其他管道完成，不算推薦的成效。</div>` : ''}` : '<div class="mut sm">還沒有客戶完成申辦或登錄。正式環境由 App 在客戶送出申辦、完成登錄時回報（對外 API 的 /v1/events）。</div>'}</div>
       <div class="card dt"><div class="h2">該看哪裡<small>只看樣本夠的地方；沒做統計檢定，要確認新文案較好請用分批上線比較</small></div>
         ${F.insights.map(i => `<div class="fins"><div>${kindTag[i.kind] || ''} ${esc(i.text)}</div><div class="mut sm">${esc(i.hint)}</div>${i.kind === 'best' ? '' : `<div class="syn">${tryBtn(i.offer_id, (F.rules.find(r => r.id === i.rule_id) || {}).name || '', i.seg)}<button class="b l s" data-r="${esc(i.rule_id)}" data-fp="${ONK}" data-onclick="S.tab.fsel=this.dataset.r;guard(renderBack)">看細項</button></div>`}</div>`).join('')
           || `<div class="mut sm">樣本還不夠下結論（每一格至少 ${F.min_shown} 人看到）。${demoMode() ? '示範時可以按下方「模擬客戶打開 App」產生一批模擬流量。' : ''}</div>`}</div></div>

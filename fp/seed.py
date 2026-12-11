@@ -17,7 +17,7 @@ NO_PROMISE_GUARD = "{'不承諾核准 → 加註審核說明' if g.no_promise el
 
 SETTINGS = [
     {"id": "business", "today": "2026-11-30", "this_month": "2026-11", "last_month": "2026-10", "recent_since": "2026-10-01",
-     "params": {"aum_hi": 10000000, "big_txn": 50000},
+     "params": {"aum_hi": 10000000, "big_txn": 50000, "points_unit": 1000, "points_nt": 50},  # 點數換刷卡金：每 points_unit 點換 NT$points_nt（官網〈紅利商品兌換〉2026-11-29；點數情境與「為您整理」都照這裡算）
      "regions": {"JP": "日本", "KR": "韓國", "OV": "海外", "EU": "歐洲", "US": "美國"},
      "fx": {"JPY": {"rate": 0.2135, "trend": "近一個月區間波動"}, "KRW": {"rate": 0.0231, "trend": "近一個月小幅走弱"}, "USD": {"rate": 32.45, "trend": "近一個月持平"}, "EUR": {"rate": 34.12, "trend": "近一個月小幅走升"}}},
     {"id": "semantic",
@@ -148,8 +148,6 @@ CARD_CHARGED = "(('扣款' in x.text or '扣錢' in x.text or '被扣' in x.text
 BILL_WHY = "('為什麼' in x.text or '怎麼這麼' in x.text or '怎麼會這麼' in x.text or '變多' in x.text or '變高' in x.text or '太多' in x.text or '暴增' in x.text or '這麼貴' in x.text or '好貴' in x.text or '太貴' in x.text or '爆表' in x.text or '多這麼多' in x.text)"
 NOT_CARD_PRODUCTS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款", "定存", "保險"]  # 別的銀行商品：辦卡推薦、申辦入口不能接手（獨立審查 2026-12-03：問房貸推了 DAWAY 卡）
 LOAN_WORDS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款"]  # 「信用卡繳房貸有回饋嗎」不是消費回饋比較（獨立審查 2026-12-09）
-# 點數情境：只問「有幾點」就只報餘額；問到怎麼換、怎麼用、快到期怎麼辦才列兌換方式
-POINTS_HOW = "'換' in x.text or '用' in x.text or '兌' in x.text or '怎麼辦' in x.text or '浪費' in x.text or not ('幾' in x.text or '多少' in x.text or '餘額' in x.text or '剩' in x.text or '到期' in x.text or '期限' in x.text)"
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
 
 SKILLS = [
@@ -387,18 +385,27 @@ SKILLS = [
                {"when": "not r.cap", "text": "您目前沒有進行中的加碼回饋活動，本期回饋依各卡的一般回饋率計算。想知道國內或國外刷卡回饋多少，可以直接問我（例如「出國刷回饋多少」）。"},
                {"kind": "note", "text": "入帳時間與計算方式依各卡公告。"}]},
     {"id": "points", "info": True, "name": "點數兌換", "risk": "低", "order": 6, "triggers": ["POINTS"],
-     "examples": ["點數可以換什麼？", "點數快到期怎麼辦"], "rule": "回覆點數餘額與即將到期點數；快到期的換算成刷卡金價值，並說明官網公告的兌換方式（不只報餘額）", "action_note": "導向兌換頁",
+     # 短追問接得上（「那可以換什麼」「怎麼換」「可以捐嗎」）：上一句是點數、這句沒有別的意圖又有這些字，就沿用點數（runtime 的 follow_words）
+     "follow_words": ["換", "兌", "怎麼用", "可以用", "能用", "捐", "折抵", "里程", "哩程", "機票", "現金"],
+     "examples": ["點數可以換什麼？", "點數快到期怎麼辦"], "rule": "回覆點數餘額與即將到期點數並換算刷卡金價值；問到怎麼換、怎麼用才列官網公告的兌換方式（pt.ask_how），官網沒列的方式照實說", "action_note": "導向兌換頁",
      "steps": [{"tool": "get_points", "as": "pt"}],
-     # 兌換方式與比例出自官網〈紅利商品兌換〉〈點數抵消費100%〉（checked 2026-11-29，筆記 web-df3b50b1df、web-e2148fbec1）；比例改了直接改這裡的文字（中風險變更單）
+     # 兌換方式出自官網〈紅利商品兌換〉〈點數抵消費100%〉〈兌換便利商店商品〉（checked 2026-11-29，筆記 web-df3b50b1df、web-e2148fbec1、web-be115dda04）；
+     # 換算比例在 settings/business.params（points_unit、points_nt），這裡的 pt.unit、pt.nt、pt.worth 都由它算
      "reply": [{"action": "看兌換商品", "text": "您有 **{pt.balance|num} 點**"},
+               {"when": "pt.worth", "kind": "cont", "text": "（全部換成刷卡金約值 {pt.worth|nt}）"},
                {"when": "pt.expiring", "kind": "cont", "text": "，其中 {pt.expiring|num} 點 12 月到期"},
                {"when": "not pt.expiring", "kind": "cont", "text": "，近期沒有即將到期的點數"},
                {"kind": "cont", "text": "。"},
-               {"when": "pt.expiring >= 1000", "text": "快到期的 {pt.expiring|num} 點換成刷卡金折抵帳單約值 **{int(pt.expiring / 1000) * 50|nt}**（每 1,000 點換 NT$50），到期前換掉就不會浪費。"},
-               {"when": "pt.expiring and pt.expiring < 1000", "text": "快到期的點數不到 1,000 點，還不能換刷卡金（每次至少 1,000 點），可以和其他點數一起使用。"},
-               {"when": "pt.balance >= 1000 and (" + POINTS_HOW + ")",
-                "text": "點數可以這樣用：**折抵帳單**（每 1,000 點換 NT$50 刷卡金）；在遠東百貨、MOMO、PChome 等**精選商店結帳折抵**（單筆滿 NT$100，結帳前告訴店員）；到 7-ELEVEN、全家機台**換商品**，或換咖啡、美食、加油等**票券**；特選停車場每 1,000 點也能抵 1 小時停車費。"},
-               {"when": "pt.balance >= 1000 and (" + POINTS_HOW + ")", "kind": "note", "text": "兌換比例與適用通路以官網〈紅利商品兌換〉公告為準。"}]},
+               {"when": "pt.exp_worth", "text": "快到期的 {pt.expiring|num} 點換成刷卡金折抵帳單約值 **{pt.exp_worth|nt}**（每 {pt.unit|num} 點換 NT${pt.nt}），記得在到期前兌換。"},
+               {"when": "pt.expiring and not pt.exp_worth and pt.balance >= pt.unit", "text": "快到期的點數不到 {pt.unit|num} 點，換刷卡金時可以和其他點數湊成 {pt.unit|num} 點一起換。"},
+               {"when": "pt.balance < pt.unit", "text": "刷卡金每次至少要換 {pt.unit|num} 點，目前點數還不夠，繼續累積就能換。"},
+               {"when": "pt.asked_other", "text": "官網的紅利兌換方式目前沒有列出換{pt.asked_other}；最接近的是換成刷卡金折抵帳單。"},
+               {"when": "pt.balance >= pt.unit and pt.ask_how", "text": "點數可以這樣用："},
+               {"when": "pt.balance >= pt.unit and pt.ask_how", "text": "① **折抵帳單**：換刷卡金，每 {pt.unit|num} 點 NT${pt.nt}。"},
+               {"when": "pt.balance >= pt.unit and pt.ask_how", "text": "② **精選商店刷卡折抵**：遠東百貨、MOMO、PChome 等，單筆滿 NT$100、每 1,000 點抵 NT$50（實體店結帳前要先告訴店員；活動到 2026/12/31）。"},
+               {"when": "pt.balance >= pt.unit and pt.ask_how", "text": "③ **換商品**：7-ELEVEN ibon、全家 Famiport 機台換零食飲料（兌換期限 2026/12/31），或登入兌換頁換咖啡、美食、加油等票券。"},
+               {"when": "pt.balance >= pt.unit and pt.ask_how", "text": "④ **其他**：特選停車場每 1,000 點抵 1 小時停車費；點點變愛心每 3,000 點捐 NT$150 做公益。"},
+               {"when": "pt.balance >= pt.unit and (pt.ask_how or pt.asked_other)", "kind": "note", "text": "兌換比例、通路與期限以官網〈紅利商品兌換〉公告為準。"}]},
     {"id": "campaign", "info": True, "name": "活動登錄", "risk": "低", "order": 7, "triggers": ["CAMPAIGN"],
      "examples": ["日本加碼要登錄嗎？"], "rule": "列出持有卡適用的進行中活動與登錄狀態", "action_note": "導向活動頁",
      "steps": [{"tool": "list_campaigns", "as": "k"}],
@@ -628,7 +635,7 @@ GLOSSARY = [
     _g("BILL", "本期應繳金額", "意圖", ["卡費", "帳單", "要繳", "繳款", "應繳", "繳多少", "繳了嗎", "繳了沒", "有沒有繳", "繳清了嗎", "繳過了嗎", "付清了嗎", "卡費入帳", "卡費付了", "還欠多少", "有扣到款", "這期怎麼這麼貴", "這期這麼貴", "這期好貴", "這期暴增"], "帳務 T24.本期應繳"),
     _g("SPEND", "消費查詢", "意圖", ["花多少", "花了多少", "刷多少", "刷了多少", "消費多少"], "交易明細.金額（依類別加總）"),
     _g("REWARD", "現金回饋", "意圖", ["回饋多少", "回饋金", "現金回饋"], "回饋系統.本期回饋"),
-    _g("POINTS", "紅利點數", "意圖", ["點數", "紅利"], "點數系統.餘額"),
+    _g("POINTS", "紅利點數", "意圖", ["點數", "紅利", "剩幾點", "還有幾點", "剩多少點", "有幾點"], "點數系統.餘額"),
     _g("CAMPAIGN", "活動登錄", "意圖", ["活動", "登錄", "加碼", "指定任務", "完成任務", "任務", "有啥優惠", "好康", "有什麼好康", "最近有什麼優惠", "最近有哪些優惠", "最近優惠", "近期優惠", "現在有什麼優惠", "目前有什麼優惠", "優惠活動"], "活動資料庫＋活動登錄系統"),
     _g("CARD_OK", "卡片能不能刷", "意圖", ["能刷嗎", "可以刷嗎", "能不能刷", "可不可以刷", "還能刷嗎", "還可以刷嗎", "刷得過嗎", "卡能用嗎", "卡片能用嗎", "卡可以用嗎", "卡片可以用嗎",
                                         "卡片狀態", "卡的狀態", "被停用", "被停卡", "被停掉", "停用了嗎", "停卡了嗎", "停掉了嗎", "被鎖了嗎", "被鎖住了嗎", "被凍結了嗎", "被凍結了", "是不是被凍結", "是不是被停", "是不是被鎖",
@@ -962,7 +969,7 @@ TALKS = [
     {"id": "T12", "name": "年費做一件事就能免", "signal": "fee_waive", "priority": 75, "enabled": True,
      "text": "{s.card|card}年費 {s.fee|nt} 還沒免：{s.how}就能免。",
      "say": "{s.card|card}的年費 {s.fee|nt}，{s.how}就能免收，要不要幫您看一下？", "cust": "{s.card|card}年費 {s.fee|nt}：{s.how}就能免收（條件以官網公告為準）。", "ask": "年費可以減免嗎？"},
-    {"id": "T6", "name": "點數快到期", "signal": "points_expiring", "priority": 55, "enabled": True,
+    {"id": "T6", "name": "點數快到期", "signal": "points_expiring", "priority": 59, "enabled": True,
      "text": "{s.points|num} 點近期到期（共 {s.balance|num} 點）。",
      "say": "您有 {s.points|num} 點快到期了，要不要先看看可以換什麼？", "cust": "您有 {s.points|num} 點近期到期（共 {s.balance|num} 點）{('，換成刷卡金約值 ' + s.worth) if s.worth else ''}，記得在到期前兌換。", "ask": "點數快到期怎麼辦？"},
     {"id": "T7", "name": "還沒設自動扣繳", "signal": "no_autopay", "priority": 40, "enabled": True,
@@ -1234,6 +1241,9 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r150", "customer": "C001", "turns": ["百貨公司免費停車要刷多少"], "expect_not": ["機場外圍停車"], "source": "反例：百貨停車不是機場停車權益"},
     {"id": "r151", "customer": "C001", "turns": ["我的點數可以換什麼？"], "expect_skills": ["points"], "expect_contains": ["約值 NT$100", "折抵帳單", "7-ELEVEN"], "source": "官網〈紅利商品兌換〉：快到期的點數換算成刷卡金、列出兌換方式（不只報餘額）"},
     {"id": "r152", "customer": "C003", "turns": ["點數有多少"], "expect_skills": ["points"], "expect_contains": ["86,000 點", "約值 NT$250"], "expect_not": ["點數可以這樣用"], "source": "只問餘額不列兌換清單"},
+    {"id": "r153", "customer": "C003", "turns": ["點數有多少", "那可以換什麼"], "expect_skills": ["points"], "expect_contains": ["折抵帳單", "7-ELEVEN"], "expect_not": ["不在我能協助"], "source": "只報餘額後追問怎麼換要接得上（獨立審查 0.27.74）"},
+    {"id": "r154", "customer": "C001", "turns": ["點數可以換里程嗎"], "expect_skills": ["points"], "expect_contains": ["沒有列出換里程"], "source": "官網兌換頁沒列的方式照實說（獨立審查 0.27.74）"},
+    {"id": "r155", "customer": "C001", "turns": ["我的信用卡點數有多少"], "expect_skills": ["points"], "expect_contains": ["12,800 點"], "expect_not": ["點數可以這樣用"], "source": "「信用卡」的用字不算問怎麼用（獨立審查 0.27.74）"},
     {"id": "r133", "customer": "C003", "turns": ["我刷的次數夠免年費了嗎"], "expect_skills": ["fee"], "expect_contains": ["免年費"], "expect_not": ["再刷", "依官網公告"], "source": "年費減免進度（換句話問）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},

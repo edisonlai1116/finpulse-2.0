@@ -48,6 +48,12 @@ class TalkTest(unittest.TestCase):
         ans = runtime.reply_text(runtime.turn(self.s, "C003", one["ask"], log=False))
         self.assertIn("約值 NT$250", ans)
         self.assertIn("折抵帳單", ans)
+        self.assertIn("捐 NT$150", ans)
+        self.cfg["settings"]["business"]["params"]["points_unit"] = 500  # 比例在設定：App 首頁與助理一起變
+        bank = connectors.MockBank(self.cfg, drill=False)
+        app = talk.points(self.cfg, bank, "C003", dict(reco.features(self.cfg, bank, "C003"), consent=True), limit=9, app=True)
+        self.assertIn("約值 NT$500", [x for x in app["items"] if x["id"] == "T6"][0]["text"])
+        self.cfg["settings"]["business"]["params"]["points_unit"] = 1000
         self.cfg["mock_customers"]["C003"]["points"] = {"balance": 900, "expiring": 600}  # 不到 1,000 點：換不了刷卡金，不寫 NT$0
         bank = connectors.MockBank(self.cfg, drill=False)
         sig = talk._signals(self.cfg, bank, "C003", reco.features(self.cfg, bank, "C003"), "points_expiring",
@@ -144,7 +150,12 @@ class AppInsightTest(unittest.TestCase):
         c2 = self.home("C002")
         self.assertIn("網購", c2["top"]["text"])
         self.assertFalse([x for x in c2["insights"] if "網購" in x["text"]])  # 上方推薦已經在講網購：不重複
-        self.assertIn("國內的日常消費", self.home("C003")["insights"][1]["text"])  # 比例的分母要講清楚（獨立審查）
+        c3 = self.home("C003")["insights"]
+        self.assertIn("點數快到期怎麼辦？", [x["ask"] for x in c3])  # 點數本月到期排在常刷通路前面（獨立審查 0.27.74：示範客戶首頁看得到）
+        cfg = self.s.snapshot()
+        bank = connectors.MockBank(cfg, drill=False)
+        more = talk.points(cfg, bank, "C003", dict(reco.features(cfg, bank, "C003"), consent=True), limit=9, app=True)["items"]
+        self.assertIn("國內的日常消費", [x for x in more if x["id"] == "T10"][0]["text"])  # 比例的分母要講清楚（獨立審查）
         self.assertNotIn("insights", self.home("C001", "staff"))  # 行員通路不在首頁給（行員有自己的「最近該聊什麼」）
 
     def test_asks_are_answered(self):

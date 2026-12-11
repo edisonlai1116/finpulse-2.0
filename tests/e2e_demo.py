@@ -74,7 +74,7 @@ async def main():
         await run(5, ["把「熊貓」歸入〈外送平台〉"], "回前台再問一次", ["foodpanda"])
         await run(6, ["王先生"])
         home = await pg.inner_text(".ph")
-        assert "為您整理" in home and "休閒" in home, ("王先生 App 首頁要有「為您整理」（依消費算出）", home[:600])
+        assert "為您整理" in home and "換成刷卡金約值" in home, ("王先生 App 首頁要有「為您整理」（點數本月到期、換算刷卡金價值）", home[:600])
         assert "NT$800" not in home, ("第 4 段核准 NT$1,000 後，首頁推薦文案不能還是 NT$800（審查 U9）", home[:600])
         await pg.click("#demobar button:has-text('看為什麼推、為什麼不推')")
         await pg.wait_for_function("!S.demoing", timeout=90000)

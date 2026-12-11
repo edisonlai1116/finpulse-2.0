@@ -28,7 +28,6 @@ SIGNALS = {
     "fee_waive": "年費還沒免、做一件事就能免",
     "market": "市場話題（依 Persona 挑）",
 }
-PTS_UNIT, PTS_NT = 1000, 50  # 點數換刷卡金比例（官網〈紅利商品兌換〉checked 2026-11-29；和點數情境的回覆文字一致）
 # 每種訊號查得到哪些資料（樣板與條件裡的 s.…）：送單時照這份檢查，打錯欄位不會變成空白（獨立審查 2026-12-07）
 FIELDS = {
     "camp_ending": {"name": "活動名稱", "card": "卡片", "end": "到期日", "days": "剩幾天", "rate": "最高回饋 %", "cap": "加碼每期上限", "scope": "適用範圍", "todo": "要做的事"},
@@ -129,7 +128,9 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
         c = bank.customer(cid)
         pt = c.get("points") or {}
         ok = pt.get("expiring") and pt["expiring"] <= pt.get("balance", 0)  # 資料不一致（到期比總點數多）就不提，免得行員講錯
-        worth = (pt["expiring"] // PTS_UNIT) * PTS_NT if ok else 0  # 官網〈紅利商品兌換〉：每 1,000 點換 NT$50 刷卡金
+        from .tools import points_rate
+        unit, nt = points_rate(cfg)  # 換算比例在 settings/business.params，和點數情境同一份
+        worth = (pt["expiring"] // unit) * nt if ok else 0
         return [{"points": pt["expiring"], "balance": pt.get("balance", 0), "worth": ("NT$" + format(worth, ",")) if worth else "",
                  "why": f"點數系統：{format(pt['expiring'], ',')} 點近期到期"}] if ok else []
     if sig == "benefit_left":

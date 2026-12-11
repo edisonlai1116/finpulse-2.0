@@ -263,10 +263,28 @@ def get_rewards(ctx):
     return dict(r, left=max(0, r["cap"] - r["month"]), capped=r["month"] >= r["cap"])
 
 
+# 點數情境：問到怎麼換、怎麼用才列兌換方式（只問「有幾點」只報餘額）；問官網兌換頁沒列的方式要照實說
+POINTS_HOW_WORDS = ("換", "兌", "怎麼用", "可以用", "能用", "拿來", "使用", "怎麼辦", "浪費", "捐", "折抵", "抵")
+POINTS_BAL_WORDS = ("幾點", "多少", "餘額", "剩", "到期", "期限")
+POINTS_OTHER = (("里程", "里程"), ("哩程", "里程"), ("機票", "機票"), ("現金", "現金"))
+
+
+def points_rate(cfg):
+    """點數換刷卡金比例（settings/business.params 的 points_unit／points_nt；官網〈紅利商品兌換〉每 1,000 點 NT$50）。"""
+    pr = ((cfg.get("settings") or {}).get("business") or {}).get("params") or {}
+    unit, nt = int(pr.get("points_unit") or 1000), int(pr.get("points_nt") or 50)
+    return max(1, unit), max(0, nt)
+
+
 @tool("get_points")
 def get_points(ctx):
-    p = ctx.bank.points(ctx.cid)
+    p = dict(ctx.bank.points(ctx.cid))
     ctx.access("點數系統", "點數餘額", f"{p['balance']:,} 點")
+    unit, nt = points_rate(ctx.cfg)
+    t = (ctx.text or "").replace("信用卡", "").replace("信用", "")
+    other = "、".join(dict.fromkeys(n for w, n in POINTS_OTHER if w in t))
+    p.update(unit=unit, nt=nt, worth=(p.get("balance", 0) // unit) * nt, exp_worth=(p.get("expiring", 0) // unit) * nt,
+             asked_other=other, ask_how=any(w in t for w in POINTS_HOW_WORDS) or not any(w in t for w in POINTS_BAL_WORDS))
     return p
 
 
