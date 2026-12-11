@@ -95,6 +95,15 @@ SETTINGS = [
     {"id": "planner", "enabled": True, "when": "complex", "max_calls": 6, "max_rounds": 4, "budget_s": 15, "multi": False, "retry": True,
      "words": ["要先", "先做", "該怎麼", "怎麼安排", "怎麼準備", "要準備", "要做什麼", "要注意什麼", "哪些步驟", "步驟"]},
     {"id": "learning", "enabled": True, "auto_apply": True, "auto_min_count": 3, "min_count": 2, "review_cap": 10, "every_n": 20},
+    # 理財 Agent 第一步：DAWHO 數位帳戶等級規則（官網〈DAWHO 大戶分級制度〉2026 下半年優惠，知識筆記 tier-dawho，2026-11-27 查核）。
+    # need：any＝資產或任務任一項、all＝資產而且任務；官網改了直接改這裡（中風險變更單），助理的回答照這裡算
+    {"id": "wealth", "name": "DAWHO 等級規則", "src": "https://bank.sinopac.com/sinopacBT/webevents/dawho/hot/2026h2offer/", "checked": "2026-11-27", "until": "2026-12-31",
+     "levels": [
+         {"tier": "大大", "aum": 0, "need": "", "task": "", "rate": "臺幣活儲適用牌告利率", "atm": 5, "remit": "跨國匯款（大戶速匯）沒有免手續費次數"},
+         {"tier": "大戶", "aum": 300000, "need": "any", "task": "當月用數位帳戶臺幣活存換匯外幣、單筆 NT$5,000 以上",
+          "rate": "臺幣活儲 NT$30 萬以內年利率 1.5%", "atm": 20, "remit": "優惠期間內第一次跨國匯款（大戶速匯）免手續費"},
+         {"tier": "大戶Plus", "aum": 1000000, "need": "all", "task": "當月用數位帳戶臺幣活存換匯外幣單筆 NT$5,000 以上，或綁定永豐金證券交割戶有一筆台股現貨成交（含豐存股）",
+          "rate": "臺幣活儲 NT$30 萬以內年利率 1.5%", "atm": 30, "remit": "優惠期間內每月 1 次跨國匯款（大戶速匯）免手續費"}]},
 ]
 
 CHANNELS = [
@@ -124,6 +133,10 @@ AGENTS = [
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
      "skills": ["market"], "tools": ["market_digest"],
      "prompt": {"version": 1, "text": "你是市場資訊助理。只摘要來源提供的內容，註明來源與日期，不提供投資建議。"}},
+    {"id": "wealth", "name": "理財 Agent", "desc": "DAWHO 數位帳戶等級（大大／大戶／大戶Plus）、升級條件與往來權益；不提供投資建議", "status": "已上架", "owner": "數位帳戶科",
+     "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:wealth",
+     "skills": ["tier"], "tools": ["wealth_tier"],
+     "prompt": {"version": 1, "text": "你是永豐 DAWHO 理財助理。只依官網公告的等級規則與客戶資料，回答等級、升級條件與往來權益；不提供投資建議、不推薦投資標的、不預測報酬。"}},
     {"id": "fx", "name": "外匯 Agent", "desc": "匯率查詢與換匯導流（示範：上架後不必改程式就會接手換匯問題）", "status": "草稿", "owner": "數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:fx",
      "skills": ["fx_rate"], "tools": ["fx_quote", "market_digest"],
@@ -168,7 +181,7 @@ SKILLS = [
     # 房貸、信貸、存款等非信用卡業務（獨立審查 2026-12-02 起多次記下）：利率與條件會變、也不在信用卡助理的資料裡，不硬答、也不記成知識缺口；
     # 直接給正確管道（分行櫃檯、客服中心 02-2505-9999，官網〈各項收費標準及公告事項〉頁首）。句子裡有「卡」「刷」就是信用卡問題（「信用卡可以繳房貸嗎」），交給其他情境
     {"id": "bank_redirect", "name": "其他銀行業務（導到正確管道）", "risk": "低", "order": 0, "triggers": ["OTHER_BANK"], "exclusive": True,
-     "unless_words": ["卡", "刷", "分期", "預借"],
+     "unless_words": ["卡", "刷", "分期", "預借", "大戶", "大大"],
      "examples": ["房貸利率現在多少", "定存利率多少", "怎麼申請信貸"], "rule": "房貸、信貸、存款不在信用卡 Agent 範圍：不回答利率與條件、不推薦信用卡，給分行與客服中心；不記成知識缺口", "action_note": "導向分行與客服中心",
      "steps": [],
      "reply": [{"action": "前往存款與貸款服務", "guard": "範圍：信用卡 Agent 不回答房貸、信貸、存款的利率與條件 → 導向正確管道",
@@ -555,6 +568,23 @@ SKILLS = [
      "steps": [],
      "reply": [{"action": "前往換匯", "guard": "範圍：信用卡 Agent 不處理換匯 → 導向既有功能",
                 "text": "換匯目前請使用 App 既有的**換匯**功能，我先帶您過去。信用卡相關的問題可以直接問我。"}]},
+    # 理財 Agent 第一步：等級規則在 settings/wealth（官網〈DAWHO 大戶分級制度〉），客戶的等級與資產由客戶主檔來；資產只講約數、不給投資建議
+    {"id": "tier", "name": "DAWHO 等級與升級", "risk": "低", "order": 14, "triggers": ["TIER"], "no_kb": True,
+     "unless_words": ["刷哪", "哪張卡", "加碼", "卡", "速匯"],
+     "examples": ["我是什麼等級？", "怎麼升大戶Plus？", "大戶有什麼好處"], "rule": "說客戶目前的 DAWHO 等級、資產約數、升下一級還差什麼與升級後的往來權益；持有 DAWHO 卡就說卡片回饋會怎麼變；不提供投資建議", "action_note": "導向換匯或數位帳戶",
+     "steps": [{"tool": "wealth_tier", "as": "w"}],
+     "reply": [
+         {"text": "您目前是 DAWHO **{w.tier}**，在本行的資產約 **{w.aum|wan}**。"},
+         {"when": "w.top", "text": "已經是最高等級：{w.cur.rate}、跨行提款與轉帳每月免手續費 {w.cur.atm} 次、{w.cur.remit}。"},
+         {"when": "w.next", "text": "目前的往來權益：{w.cur.rate}、跨行提款與轉帳每月免手續費 {w.cur.atm} 次。"},
+         {"when": "w.next and w.need == 'any' and w.gap", "action": "前往換匯", "text": "要升**{w.next.tier}**，當月做到任一項就行：月平均財富到 {w.next.aum|wan}（還差約 {w.gap|wan}），或{w.next.task}。"},
+         {"when": "w.next and w.need == 'any' and not w.gap", "action": "前往換匯", "text": "您的資產已達 {w.next.aum|wan}；當月月平均財富維持在門檻以上，或{w.next.task}，下個月就是**{w.next.tier}**。"},
+         {"when": "w.next and w.need == 'all' and w.gap", "text": "要升**{w.next.tier}**：當月月平均財富要到 {w.next.aum|wan}（還差約 {w.gap|wan}），而且{w.next.task}。"},
+         {"when": "w.next and w.need == 'all' and not w.gap", "action": "前往換匯", "text": "您的資產已達{w.next.tier} {w.next.aum|wan}的門檻，**只差一項任務**：{w.next.task}。本月完成，下個月就升為**{w.next.tier}**。"},
+         {"when": "w.next", "text": "升上{w.next.tier}後：{w.next.rate}、跨行提款與轉帳每月免手續費 {w.next.atm} 次（目前 {w.cur.atm} 次）、{w.next.remit}。"},
+         {"when": "w.next and w.card", "text": "您的{w.card.name}也跟著升級：國內最高 {w.card.dom}%、國外最高 {w.card.ov}%（等級加碼每期上限 NT${w.card.cap|num}，要先完成卡片的指定任務：{w.card.task}）。"},
+         {"when": "w.card_unknown", "text": "發卡系統暫時查不到，DAWHO 卡回饋會怎麼變稍後再問我。"},
+         {"kind": "note", "text": "等級條件與權益依官網〈DAWHO 大戶分級制度〉（優惠期間到 {w.until|md}）；等級依當月平均財富等條件每月判定、次月生效，以行內計算為準。"}]},
     {"id": "fx_rate", "name": "匯率查詢", "risk": "低", "order": 15, "priority": 10, "triggers": ["FX"], "carry": ["region"],
      "examples": ["可以換日圓嗎？"], "rule": "報牌告參考匯率，交易導向既有換匯功能，不預測走勢", "action_note": "導向既有功能",
      "steps": [{"tool": "fx_quote", "as": "fq"}],
@@ -609,6 +639,7 @@ TOOLS = [
     {"id": "fx_fee_info", "title": "查國外交易手續費", "source": "商品資料庫", "kind": "查詢", "permission": "唯讀"},
     {"id": "search_knowledge", "title": "查知識庫", "source": "知識庫", "kind": "檢索", "permission": "唯讀"},
     {"id": "fx_quote", "title": "牌告匯率", "source": "匯率系統（模擬）", "kind": "查詢", "permission": "唯讀"},
+    {"id": "wealth_tier", "title": "查 DAWHO 等級與升級條件", "source": "客戶主檔＋等級規則", "kind": "計算", "permission": "唯讀・資產只講約數"},
 ]
 for _t in TOOLS:
     _t["enabled"] = True
@@ -680,6 +711,7 @@ GLOSSARY = [
          how="2026 年服務對象是永豐銀行無限卡、世界卡、55688聯名卡：要先到全鋒道路救援官網（www.24tms.com.tw）登錄車輛，第三個工作天起生效；前一個月帳單一般消費滿 NT$10,000（55688聯名卡 NT$20,000）；每歸戶每年 3 次、50 公里內免費拖吊（財富無限卡、美安悠遊無限卡不限次數）；服務專線 0800-020-050。2027/1/1 起適用卡別與門檻有調整，依官網公告。",
          others="永豐銀行無限卡、世界卡、55688聯名卡（2026 年；2027 年起另有調整，依官網公告）",
          src="https://bank.sinopac.com/sinopacBT/personal/credit-card/card-right/rescue.html", src_name="道路救援", checked="2026-11-29"),
+    _g("TIER", "DAWHO 等級", "意圖", ["大戶", "大大", "什麼等級", "哪個等級", "哪一級", "我的等級", "dawho等級", "升等", "分級", "幾級"], "客戶主檔.等級＋等級規則（理財 Agent）"),
     _g("FX", "換匯", "意圖", ["換匯", "換日圓", "換美金", "匯率"], "匯率系統（外匯 Agent）"),
     _g("MARKET", "市場資訊", "意圖", ["走勢", "行情", "市場重點", "市場怎麼"], "水晶球.市場摘要"),
     _g("R_JP", "日本海外消費", "地區", ["東京", "日本", "大阪", "京都", "北海道", "沖繩", "福岡", "名古屋", "札幌", "那霸", "神戶", "橫濱", "九州", "赴日", "日幣", "日圓"], "交易明細.幣別=JPY", "JP"),
@@ -1070,7 +1102,7 @@ TESTS = [
 ]
 TESTS += [
     {"id": "k01", "customer": "C002", "turns": ["幣倍卡精選通路有哪些？"], "expect_skills": ["kb"], "expect_contains": ["Agoda", "Amazon"], "source": "知識庫"},
-    {"id": "k02", "customer": "C002", "turns": ["大戶Plus 要怎麼升級"], "expect_skills": ["kb"], "expect_contains": ["100 萬", "5,000"], "source": "知識庫"},
+    {"id": "k02", "customer": "C002", "turns": ["大戶Plus 要怎麼升級"], "expect_skills": ["tier"], "expect_contains": ["100 萬", "5,000", "還差約 75 萬"], "source": "官網〈DAWHO 大戶分級制度〉＋客戶資產（理財 Agent 接手，原本由知識庫回答通用條件）"},
     {"id": "k03", "customer": "C002", "turns": ["DAWAY GO 要怎麼升級？"], "expect_skills": ["kb"], "expect_contains": ["自動扣繳", "投資屬性問卷"], "source": "知識庫"},
     {"id": "k04", "customer": "C002", "turns": ["國外刷卡手續費是多少"], "expect_skills": ["fx_fee"], "expect_contains": ["1.5%"], "source": "國外交易手續費（0.26.4 起由商品欄位回答，原為知識庫）"},
     {"id": "k05", "customer": "C002", "turns": ["SPORT卡 Apple Pay 回饋多少"], "expect_skills": ["pay_promo"], "expect_contains": ["3%", "300"], "source": "知識庫"},
@@ -1151,7 +1183,7 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r58", "customer": "C001", "turns": ["我卡不見了", "幣倍跟DAWHO"], "expect_skills": ["lost"], "expect_contains": ["全部卡片"], "source": "點名兩張卡就是兩張都暫停（獨立審查）"},
     {"id": "r59", "customer": "C001", "turns": ["我卡不見了", "第二張"], "expect_skills": ["lost"], "expect_contains": ["暫停您的DAWHO"], "source": "「第二張」依持卡順序（獨立審查）"},
     {"id": "r60", "customer": "C001", "turns": ["恢復幣倍卡"], "expect_skills": ["lost"], "expect_contains": ["幣倍卡"], "source": "動作＋點名自己的卡就是卡片管理（獨立審查）"},
-    {"id": "r61", "customer": "C001", "turns": ["我要停卡", "怎麼升等大戶Plus"], "expect_skills": ["kb"], "expect_contains": ["大戶Plus"], "expect_not": ["哪一張", "暫停您的"], "source": "停卡追問後改問別的事要放掉追問（審查 U5）"},
+    {"id": "r61", "customer": "C001", "turns": ["我要停卡", "怎麼升等大戶Plus"], "expect_skills": ["tier"], "expect_contains": ["大戶Plus"], "expect_not": ["哪一張", "暫停您的"], "source": "停卡追問後改問別的事要放掉追問（審查 U5）"},
     {"id": "r62", "customer": "C001", "turns": ["我要停卡"], "expect_skills": ["lost"], "expect_contains": ["不見了", "不想再用"], "expect_not": ["暫停您的"], "source": "只說停卡沒說遺失：先問是不見了還是不想用（審查 U5）"},
     {"id": "r63", "customer": "C001", "turns": ["我要停卡", "不想用了"], "expect_skills": ["cancel_card"], "expect_contains": ["專員"], "expect_not": ["暫停您的"], "source": "停卡問清楚後回「不想用了」走停卡（審查 U5）"},
     {"id": "r64", "customer": "C001", "turns": ["我要停卡", "幣倍卡"], "expect_skills": ["lost"], "expect_contains": ["暫停您的幣倍卡"], "source": "停卡問清楚後點名卡就先暫停（審查 U5）"},
@@ -1244,6 +1276,10 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r153", "customer": "C003", "turns": ["點數有多少", "那可以換什麼"], "expect_skills": ["points"], "expect_contains": ["折抵帳單", "7-ELEVEN"], "expect_not": ["不在我能協助"], "source": "只報餘額後追問怎麼換要接得上（獨立審查 0.27.74）"},
     {"id": "r154", "customer": "C001", "turns": ["點數可以換里程嗎"], "expect_skills": ["points"], "expect_contains": ["沒有列出換里程"], "source": "官網兌換頁沒列的方式照實說（獨立審查 0.27.74）"},
     {"id": "r155", "customer": "C001", "turns": ["我的信用卡點數有多少"], "expect_skills": ["points"], "expect_contains": ["12,800 點"], "expect_not": ["點數可以這樣用"], "source": "「信用卡」的用字不算問怎麼用（獨立審查 0.27.74）"},
+    {"id": "r156", "customer": "C001", "turns": ["我是什麼等級？"], "expect_skills": ["tier"], "expect_contains": ["DAWHO 大戶", "只差一項任務", "國外最高 6%"], "source": "理財 Agent：官網〈DAWHO 大戶分級制度〉＋客戶等級與資產"},
+    {"id": "r157", "customer": "C002", "turns": ["我是什麼等級"], "expect_skills": ["tier"], "expect_contains": ["DAWHO 大大", "還差約 5 萬", "1.5%"], "source": "理財 Agent：大大升大戶差多少"},
+    {"id": "r158", "customer": "C003", "turns": ["大戶活存利率多少"], "expect_skills": ["tier"], "expect_contains": ["1.5%", "最高等級"], "expect_not": ["不在信用卡助理的服務範圍"], "source": "大戶活存利率是官網公告的等級權益，不導到客服"},
+    {"id": "r159", "customer": "C001", "turns": ["DAWHO 卡大戶加碼要做什麼"], "expect_skills": ["campaign"], "expect_not": ["您目前是 DAWHO"], "source": "問卡片加碼任務是信用卡的事，理財 Agent 不插話"},
     {"id": "r133", "customer": "C003", "turns": ["我刷的次數夠免年費了嗎"], "expect_skills": ["fee"], "expect_contains": ["免年費"], "expect_not": ["再刷", "依官網公告"], "source": "年費減免進度（換句話問）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},

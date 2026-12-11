@@ -393,7 +393,7 @@ class LoginApiTest(unittest.TestCase):
             self.assertNotIn(t["password"], csv)
             # 合規對照與自評報告
             code, cmp_, _ = self.call(b, "GET", "/api/compliance")
-            self.assertEqual((code, len(cmp_["scenarios"])), (200, 3))
+            self.assertEqual((code, len(cmp_["scenarios"])), (200, 4))  # 每個 Agent 一個場景（0.27.76 起有理財 Agent）
             self.assertEqual(next(r for r in cmp_["items"] if r["ask"] == "存取控管")["status"], "已具備")  # 帳號密碼登入中
             code, rep, hdr = self.call(b, "GET", "/api/compliance/report")
             self.assertIn("text/html", hdr["Content-Type"])

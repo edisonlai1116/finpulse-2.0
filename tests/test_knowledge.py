@@ -276,6 +276,7 @@ class VectorTest(unittest.TestCase):
         from fp import semantic
         r = knowledge.search(cfg, q, semantic.understand(cfg, q), vec=vec)
         self.assertEqual((r["via"], r["top"]["title"], r["top"]["heading"]), ("vector", "DAWHO大戶分級制度", "大戶Plus 怎麼升級"))  # 關鍵字名次把對的段落排上來
+        self.s.delete("skills", "tier")  # 0.27.76 起這題由理財 Agent 依客戶等級回答；拿掉它才測得到知識庫的排序
         self.assertIn("來源：DAWHO大戶分級制度〈大戶Plus 怎麼升級〉", self.ask(q)[0])
 
     def test_keyword_hits_keep_working_and_index_follows_note_changes(self):

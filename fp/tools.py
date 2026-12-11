@@ -288,6 +288,42 @@ def get_points(ctx):
     return p
 
 
+@tool("wealth_tier")
+def wealth_tier(ctx):
+    """理財 Agent：DAWHO 數位帳戶等級。規則在 settings/wealth（官網〈DAWHO 大戶分級制度〉），等級與資產由客戶主檔來（查不到就整個查不到）；
+    持有的卡若有等級加碼（商品欄位 tier_bonus），算出升到下一級後的最高回饋——發卡系統查不到只是不講卡，等級照答。"""
+    rules = (ctx.cfg.get("settings") or {}).get("wealth") or {}
+    levels = [dict(x) for x in rules.get("levels") or []]
+    p = ctx.bank.profile(ctx.cid)
+    names = [x.get("tier") for x in levels]
+    tier = p.get("tier") or (names[0] if names else "")
+    aum = int(sum(v for v in (p.get("assets") or {}).values() if isinstance(v, (int, float))))
+    i = names.index(tier) if tier in names else 0
+    cur = levels[i] if levels else {}
+    nxt = levels[i + 1] if i + 1 < len(levels) else {}
+    # 問題點名更高的等級（陳小姐問「大戶Plus 要怎麼升級」）就講那一級；名字長的先比（「大戶Plus」不要被當成「大戶」）
+    said = guards.norm(ctx.text or "")
+    for j in sorted(range(len(levels)), key=lambda j: -len(names[j] or "")):
+        if names[j] and guards.norm(names[j]) in said:
+            if j > i + 1:
+                nxt = levels[j]
+            break
+    gap = max(0, int(nxt.get("aum") or 0) - aum) if nxt else 0
+    ctx.access("客戶主檔", "DAWHO 等級與資產", f"{tier}・資產約 {expr.fmt_wan(aum)}")
+    card, card_unknown = {}, False
+    if nxt:
+        cards, card_unknown = ctx.soft([], ctx.bank.cards, ctx.cid)
+        for k in cards:
+            prod = ctx.cfg["products"].get(k["id"]) or {}
+            nb = (prod.get("tier_bonus") or {}).get(nxt.get("tier")) or {}
+            if nb.get("add"):
+                card = {"name": _nm(ctx, k["id"]), "dom": round(prod.get("domestic", 0) + nb["add"], 2), "ov": round(prod.get("overseas", 0) + nb["add"], 2),
+                        "cap": nb.get("cap", 0), "task": prod.get("tier_task", "")}
+                break
+    return {"tier": tier, "aum": aum, "cur": cur, "next": nxt, "top": not nxt and bool(levels), "need": nxt.get("need", ""), "gap": gap,
+            "card": card, "card_unknown": card_unknown, "until": rules.get("until", ""), "checked": rules.get("checked", "")}
+
+
 @tool("list_campaigns")
 def list_campaigns(ctx):
     held = {k["id"] for k in ctx.bank.cards(ctx.cid)}
