@@ -358,8 +358,8 @@ table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #E2E6EC;padd
 @media print{{body{{margin:0;max-width:none}}tr{{break-inside:avoid}}}}</style></head><body>
 <h1>成效報告</h1><div class="m">FinPulse Agent Platform v{q(version)}｜{q(d['scope_name'])}｜{q(' ～ '.join(d['period']))}｜{d['n']} 則對話（實際 {d['real']}、模擬 {d['simulated']}）｜產出 {q(d['at'])}｜{q(who)}</div>
 {f'<div class="box">{q(d["caveat"])}</div>' if d['caveat'] else ''}
-<h2>驗收指標</h2><table><tr><th>指標</th><th>門檻</th><th>目前</th><th>結果</th><th>說明</th></tr>{''.join(f"<tr><td>{q(c['name'])}</td><td>{q(c['op'])} {c['goal']}{'%' if c['unit'] == '%' else ' ' + q(c['unit'])}</td><td><b>{q(_fmt(c))}</b></td><td><span class='s {cls[c['state']]}'>{q(c['state'])}</span></td><td class='m'>{q(c['why'])}</td></tr>" for c in d['checks'])}</table>
 {_biz_html(d.get("biz"), q, cls)}
+<h2>對話品質（驗收指標）</h2><table><tr><th>指標</th><th>門檻</th><th>目前</th><th>結果</th><th>說明</th></tr>{''.join(f"<tr><td>{q(c['name'])}</td><td>{q(c['op'])} {c['goal']}{'%' if c['unit'] == '%' else ' ' + q(c['unit'])}</td><td><b>{q(_fmt(c))}</b></td><td><span class='s {cls[c['state']]}'>{q(c['state'])}</span></td><td class='m'>{q(c['why'])}</td></tr>" for c in d['checks'])}</table>
 <h2>各通路</h2><table><tr><th>通路</th><th>對話數</th><th>回答率</th><th>轉真人率</th></tr>{''.join(f"<tr><td>{q(r['name'])}</td><td>{r['n']}</td><td>{r['answer_rate']}%</td><td>{r['handoff_rate']}%</td></tr>" for r in d['by_channel'])}</table>
 <h2>客戶問什麼</h2><table><tr><th>情境</th><th>次數</th><th>回答率</th></tr>{''.join(f"<tr><td>{q(r['name'])}</td><td>{r['n']}</td><td>{r['answer_rate']}%</td></tr>" for r in d['by_skill'])}</table>
 <h2>每日對話量</h2><table>{''.join(f"<tr><td style='width:110px'>{q(r['day'])}</td><td><span class='bar' style='width:{max(2, round(r['n'] / mx * 420))}px'></span> {r['n']}</td></tr>" for r in d['by_day'])}</table>

@@ -786,7 +786,7 @@ const LV = {
     if (!h.dataset.ok) { h.dataset.ok = 1; h.innerHTML = `<div class="lvid"><i>FP</i><div><b>FinPulse Agent 平台</b><span>${esc((LV.agents || []).join('・') || '已上架的 Agent')}</span><span class="lvah" id="lvAh"></span></div></div>
       <div class="lvbig"><small>答得出來率</small><b id="lvRate">0%</b><span id="lvSub"></span><em id="lvNew"></em></div>
       <div class="lvgov"><b>治理</b><span id="lvGov"></span><i>護</i></div>`;
-      $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關'], ['nudge', '主動提醒']].map(([id, t]) => `<div class="lvkc ${id}"><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
+      $('lvKpi').innerHTML = [['n', '對話'], ['ok', '已回覆'], ['handoff', '轉真人'], ['blocked', '治理攔下'], ['excluded', '推薦把關'], ['nudge', '主動提醒'], ['reco', '推薦帶來完成']].map(([id, t]) => `<div class="lvkc ${id}"${id === 'reco' ? ` title="看成效報告的業務成效" data-fp="${ONK}" data-onclick="A.open('report')"` : ''}><span>${t}</span><b id="lvk_${id}">0</b><i id="lvki_${id}"></i></div>`).join(''); }
     const goal = LV.d && LV.d.trend && LV.d.trend.goal;
     LV.num($('lvRate'), k.answer_rate, v => v.toFixed(1) + '%');
     const ms = k.miss || {}, mtot = (ms.blocked || 0) + (ms.fraud || 0) + (ms.badout || 0) + (ms.unknown || 0) + (ms.nokb || 0) + (ms.core || 0);
@@ -799,6 +799,9 @@ const LV = {
     const ok = Math.round(k.n * k.answer_rate / 100);
     [['n', k.n], ['ok', ok], ['handoff', k.handoff], ['blocked', k.blocked], ['excluded', k.excluded], ['nudge', k.nudge_sent || 0]].forEach(([id, v]) => LV.num($('lvk_' + id), v, x => Math.round(x).toLocaleString()));
     $('lvki_handoff').textContent = '高風險或客戶要求'; $('lvki_blocked').textContent = '不當輸入、禁用詞'; $('lvki_excluded').textContent = '不該推的商品沒推'; $('lvki_n').textContent = ''; $('lvki_ok').textContent = ''; $('lvki_nudge').textContent = `點開 ${k.nudge_open || 0}・治理擋下 ${k.nudge_blocked || 0}`;
+    const rc = k.reco || {}; LV.num($('lvk_reco'), +rc.done || 0, x => Math.round(x).toLocaleString() + ' 人');
+    $('lvki_reco').textContent = rc.shown ? `看到 ${(+rc.shown).toLocaleString()} 人・轉換 ${rc.rate}%` : `近 ${rc.days || 30} 天還沒有推薦被看到`;
+    const rk = document.querySelector('.lvkc.reco'); if (rk) rk.title = `近 ${rc.days || 30} 天、以人數計：點了推薦後完成申辦或登錄才算${(rc.goals || []).length ? '（' + rc.goals.map(g => g.goal + ' ' + g.n + ' 人').join('、') + '）' : ''}${rc.sim ? '；含模擬客戶，不能當成果' : ''}。點一下看成效報告。`;
   },
   drip(left) { const b = $('lvPlay'); if (!b) return; LV.left = left; b.textContent = left ? `■ 停止播放（剩 ${left} 則）` : '▶ 播放模擬流量'; b.classList.toggle('g', !!left); },
   async play() { await guard(async () => { if (LV.left) { await api('POST', '/api/simulate', {drip: 1, stop: 1}); LV.drip(0); toast('已停止播放'); return; }
@@ -1218,7 +1221,7 @@ const DEMOS = [
       const q = o.queue.find(x => x.kind === 'glossary' && x.payload.term === '熊貓');
       return {say: o.ran.auto ? `平台自己提出「把熊貓歸入外送平台」，重問舊問題、跑題庫確認沒退步後自動套用（${o.ran.auto} 件）。下方「已自動套用」可以撤回。` : q ? '平台提出了「把熊貓歸入外送平台」，還在等人審核（上方清單）。按右邊的按鈕採用。' : '「熊貓」之前已經學會了（看下方「已自動套用」或「最近處理的建議」）。',
         btn: q && !o.ran.auto ? '採用，回前台再問一次' : '回前台再問一次', fn: async () => { if (q && !o.ran.auto) await api('POST', `/api/learn/${q.id}/accept`, {}); await again(); }}; }},
-  {t: '因人而異的推薦，算得出帶來幾件申辦', d: '切換陳小姐、王先生，看首頁推薦不同 → 王先生點推薦、送出申辦 → 陳專員在「成效」看哪條規則最有效、哪群客戶沒反應。', done: '兩位客戶的首頁推薦不同：依資產、消費、持卡與行銷同意決定。推薦下方的「為您整理」也因人而異（活動快到期、出國前、額度、點數、常刷的通路、機場接送還沒用、年費做一件事就能免、依目的地挑的市場資訊），說法與開關 PM 在「推薦與文案 → 個人化話題」改，和行員助理的「最近該聊什麼」同一套規則。推薦被看到、被點、帶來幾件申辦，都依規則與客群算得出來。',
+  {t: '因人而異的推薦，算得出帶來幾件申辦', d: '切換陳小姐、王先生，看首頁推薦不同 → 王先生點推薦、送出申辦 → 陳專員在「成效」看哪條規則最有效、哪群客戶沒反應。', done: '兩位客戶的首頁推薦不同：依資產、消費、持卡與行銷同意決定。推薦下方的「為您整理」也因人而異（活動快到期、出國前、額度、點數、常刷的通路、機場接送還沒用、年費做一件事就能免、依目的地挑的市場資訊），說法與開關 PM 在「推薦與文案 → 個人化話題」改，和行員助理的「最近該聊什麼」同一套規則。推薦被看到、被點、帶來幾位客戶申辦，都依規則與客群算得出來；總覽首屏的「推薦帶來完成」與成效報告最上面的「業務成效」也同步看得到。',
     run: async () => { const insSay = who => { const ins = (S.home && S.home.insights) || []; return ins.length ? `${who}：推薦下方的「為您整理」${ins.length} 則——${ins.filter(x => x.kind !== 'market').map(x => x.text.replace(/[，,；;].*$/, '')).join('；')}${ins.some(x => x.kind === 'market') ? '；另有依 Persona 挑的市場資訊' : ''}。點一下就幫客戶問助理` : who; };
       await toFront('C002'); say(insSay('客戶：陳小姐')); await wait(2600); await toFront('C003'); say(insSay('客戶：王先生')); await wait(2400);
       const funnelStep = async () => { $('drawer').classList.remove('on'); say('王先生點了首頁推薦 → 帶到 App 既有的申辦頁 → 送出申辦（App 回報平台）'); await toFront('C003'); await wait(600);
@@ -1461,7 +1464,7 @@ async function funnelPage() {
     <div class="grid" style="grid-template-columns:1fr 1.25fr">
       <div class="card dt"><div class="h2">推薦漏斗<small>以人數計</small></div>${stage(T.shown, '看到', '首頁推薦、對話裡的提醒')}${stage(T.click, '點擊', pc(T.ctr))}${stage(T.convert, '完成', pc(T.cvr) + '（點了之後）', 'ok')}
         <div class="h2" style="margin-top:8px">推薦帶來的業務<small>點擊後 ${F.window_days} 天內完成才算</small></div>
-        ${F.goals.length ? `<div class="syn">${F.goals.map(g => `<span class="tag ok">${esc(g.goal)} ${g.reco.toLocaleString()} 件</span>`).join('')}</div>${F.goals.some(g => g.other) ? `<div class="mut sm">另有 ${F.goals.reduce((a, g) => a + g.other, 0).toLocaleString()} 件沒點推薦、從其他管道完成，不算推薦的成效。</div>` : ''}` : '<div class="mut sm">還沒有客戶完成申辦或登錄。正式環境由 App 在客戶送出申辦、完成登錄時回報（對外 API 的 /v1/events）。</div>'}</div>
+        ${F.goals.length ? `<div class="syn">${F.goals.map(g => `<span class="tag ok">${esc(g.goal)} ${g.reco.toLocaleString()} 人</span>`).join('')}</div>${F.goals.some(g => g.other) ? `<div class="mut sm">另有 ${F.goals.reduce((a, g) => a + g.other, 0).toLocaleString()} 件沒點推薦、從其他管道完成，不算推薦的成效。</div>` : ''}` : '<div class="mut sm">還沒有客戶完成申辦或登錄。正式環境由 App 在客戶送出申辦、完成登錄時回報（對外 API 的 /v1/events）。</div>'}</div>
       <div class="card dt"><div class="h2">該看哪裡<small>只看樣本夠的地方；沒做統計檢定，要確認新文案較好請用分批上線比較</small></div>
         ${F.insights.map(i => `<div class="fins"><div>${kindTag[i.kind] || ''} ${esc(i.text)}</div><div class="mut sm">${esc(i.hint)}</div>${i.kind === 'best' ? '' : `<div class="syn">${tryBtn(i.offer_id, (F.rules.find(r => r.id === i.rule_id) || {}).name || '', i.seg)}<button class="b l s" data-r="${esc(i.rule_id)}" data-fp="${ONK}" data-onclick="S.tab.fsel=this.dataset.r;guard(renderBack)">看細項</button></div>`}</div>`).join('')
           || `<div class="mut sm">樣本還不夠下結論（每一格至少 ${F.min_shown} 人看到）。${demoMode() ? '示範時可以按下方「模擬客戶打開 App」產生一批模擬流量。' : ''}</div>`}</div></div>
@@ -2169,7 +2172,6 @@ const P = {
       + `<div class="seg2" style="max-width:480px;margin-bottom:10px">${Object.entries(d.scopes).map(([k, v]) => `<button class="${scope === k ? 'on' : ''}" data-fp="${ONK}" data-onclick="A.tabs('rpScope','${k}')">${v}</button>`).join('')}</div>`
       + (d.caveat ? `<div class="note" id="rpcav">${esc(d.caveat)}</div>` : '')
       + `<div class="mut sm" style="margin:4px 0 8px">${d.n.toLocaleString('en-US')} 則對話（實際 ${d.real}、模擬 ${d.simulated}）${d.period.length ? '・' + d.period.join(' ～ ') : ''}・少於 ${d.min_sample} 則不判定達標與否</div>
-      <div class="grid rpg">${d.checks.map(c => `<div class="card kpi" id="rp_${c.id}"><b>${fmt(c)}${c.unit !== '%' && c.value != null ? `<small> ${esc(c.unit)}</small>` : ''}</b><span>${esc(c.name)}</span><i>門檻：${c.op} ${c.goal.toLocaleString('en-US')}${c.unit === '%' ? '%' : ' ' + esc(c.unit)}</i><div><span class="tag ${cls[c.state]}">${esc(c.state)}</span>${c.why ? ` <span class="mut sm">${esc(c.why)}</span>` : ''}</div></div>`).join('')}</div>
       ${(b => !b ? '' : `<div class="card dt" id="rpbiz"><div class="h2">業務成效<small>${esc(b.how)}</small></div>
         <div class="grid rpg">${b.checks.map(c => `<div class="card kpi" id="rp_${c.id}"><b>${fmt(c)}${c.unit !== '%' && c.value != null ? `<small> ${esc(c.unit)}</small>` : ''}</b><span>${esc(c.name)}</span><i>門檻：${c.op} ${c.goal.toLocaleString('en-US')}${c.unit === '%' ? '%' : ' ' + esc(c.unit)}</i><div><span class="tag ${cls[c.state]}">${esc(c.state)}</span>${c.why ? ` <span class="mut sm">${esc(c.why)}</span>` : ''}</div></div>`).join('')}</div>
         <div class="grid" style="grid-template-columns:1fr 1fr 1fr;margin-top:8px">
@@ -2178,6 +2180,8 @@ const P = {
           <div><div class="h2" style="font-size:13px">AI 代客戶辦好</div>${b.actions.length ? `<table>${b.actions.map(a => `<tr><td>${esc(a.name.replace(/^幫我/, ''))}</td><td><b>${a.n.toLocaleString()}</b> 件</td></tr>`).join('')}</table>` : '<div class="mut sm">這段期間沒有（客戶按同意、由 AI 代辦完成的才算）</div>'}</div></div>
         ${b.simulated ? '<div class="mut sm">含模擬資料：數字只示範「算得出來」，不能當成業務成果；改看「只看實際對話」。</div>' : ''}
         <div class="syn"><button class="b l" data-fp="${ONK}" data-onclick="S.tab.reco='f';A.open('reco')">看推薦成效細節（依規則、客群）</button></div></div>`)(d.biz)}
+      <div class="h2" style="margin:10px 0 4px">對話品質<small>有沒有用、穩不穩、花多少</small></div>
+      <div class="grid rpg">${d.checks.map(c => `<div class="card kpi" id="rp_${c.id}"><b>${fmt(c)}${c.unit !== '%' && c.value != null ? `<small> ${esc(c.unit)}</small>` : ''}</b><span>${esc(c.name)}</span><i>門檻：${c.op} ${c.goal.toLocaleString('en-US')}${c.unit === '%' ? '%' : ' ' + esc(c.unit)}</i><div><span class="tag ${cls[c.state]}">${esc(c.state)}</span>${c.why ? ` <span class="mut sm">${esc(c.why)}</span>` : ''}</div></div>`).join('')}</div>
       <div class="grid" style="grid-template-columns:1fr 1fr"><div class="card"><div class="dt"><div class="h2">各通路</div></div><table><tr><th>通路</th><th>對話數</th><th>回答率</th><th>轉真人率</th></tr>${d.by_channel.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${r.n}</td><td>${r.answer_rate}%</td><td>${r.handoff_rate}%</td></tr>`).join('') || '<tr><td colspan="4" class="mut">尚無資料</td></tr>'}</table>
           <div class="dt"><div class="h2">用量與成本<small>${esc(d.cost_note)}</small></div><table class="kgp"><tr><td>平均回覆時間</td><td>${u.avg_latency_ms.toLocaleString('en-US')} 毫秒</td></tr><tr><td>成本</td><td>NT$${u.cost.toLocaleString('en-US')}（每則 NT$${u.cost_per_conv}）・${u.tokens.toLocaleString('en-US')} tokens</td></tr>
             <tr><td>觸發護欄</td><td>${u.guard_hits} 則・答不了 ${u.fallback_rate}%</td></tr><tr><td>對話裡的推薦</td><td>曝光 ${d.reco.shown}、點擊 ${d.reco.clicked}（${d.reco.ctr}%）<div class="mut sm">只算對話回覆下方帶出的推薦；App 首頁推薦與模擬客戶在上方「業務成效」</div></td></tr><tr><td>客戶評價</td><td>讚 ${d.feedback.up}、倒讚 ${d.feedback.down}</td></tr>

@@ -14,6 +14,33 @@ BLOCK = ("攔下", "拒絕處理", "不送出")
 CORE_DOWN = "不回答、不猜數字"  # runtime：行內系統查不到時寫進護欄紀錄的字
 
 
+_BIZ = {}  # 推薦帶來的完成：資料表沒有新紀錄（最大編號沒變、同一天）就沿用上次算的，看板輪詢不重複數
+
+
+def biz(store, cfg):
+    """看板首屏的業務成效：最近 N 天（沿用推薦成效的設定）推薦被看到幾人、推薦帶來的完成幾人、完成了什麼。以人數計、含模擬照標。"""
+    from . import funnel
+    fs = funnel.settings(cfg)
+    days = int(fs["days"])
+    since = funnel._ago(days)
+    top = store.q("SELECT MAX(id) m FROM reco_funnel")[0]["m"] or 0
+    key = (id(store), top, since[:10], days)
+    hit = _BIZ.get(id(store))
+    if hit and hit[0] == key:
+        return hit[1]
+    st = {r["stage"]: r for r in store.q("SELECT stage, COUNT(DISTINCT customer_id) n, MAX(simulated) s FROM reco_funnel WHERE at>=? AND rule<>'' GROUP BY stage", (since,))}
+    shown, done = (st.get(k, {"n": 0})["n"] for k in ("shown", "convert"))
+    offers = cfg.get("offers") or {}
+    goals = {}
+    for r in store.q("SELECT offer, COUNT(DISTINCT customer_id) n FROM reco_funnel WHERE at>=? AND rule<>'' AND stage='convert' GROUP BY offer", (since,)):
+        g = funnel.goal(offers.get(r["offer"]))
+        goals[g] = goals.get(g, 0) + r["n"]
+    out = {"days": days, "shown": shown, "done": done, "rate": round(done / shown * 100, 1) if shown else None,
+           "sim": any(r["s"] for r in st.values()), "goals": [{"goal": g, "n": n} for g, n in sorted(goals.items(), key=lambda e: -e[1])][:3]}
+    _BIZ[id(store)] = (key, out)
+    return out
+
+
 def _group(source):
     return next(k for k, _, rx in SRC_GROUPS if rx.search(source))
 
@@ -174,6 +201,7 @@ def board(store, cfg, since=0, n=40, poc=None):
     if r.get("catching_up"):  # 升級或還原後還在背景補算：數字只算到一部分，畫面標「補算中」
         kpi["catching_up"] = r["catching_up"]
     kpi["excluded"] = rollup.get(r, "c.excl")
+    kpi["reco"] = biz(store, cfg)  # 推薦帶來的完成（主管最想看的業務數字，放首屏；細節在成效報告與推薦成效）
     if since and since >= agg["top"]:  # 沒有新對話：只回數字（最常見的輪詢），不讀對話與軌跡
         return res
     rows = store.q("SELECT * FROM conversations ORDER BY id DESC LIMIT ?", (n,))
