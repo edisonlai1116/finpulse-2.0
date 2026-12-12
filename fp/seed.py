@@ -17,7 +17,8 @@ NO_PROMISE_GUARD = "{'不承諾核准 → 加註審核說明' if g.no_promise el
 
 SETTINGS = [
     {"id": "business", "today": "2026-11-30", "this_month": "2026-11", "last_month": "2026-10", "recent_since": "2026-10-01",
-     "params": {"aum_hi": 10000000, "big_txn": 50000, "points_unit": 1000, "points_nt": 50},  # 點數換刷卡金：每 points_unit 點換 NT$points_nt（官網〈紅利商品兌換〉2026-11-29；點數情境與「為您整理」都照這裡算）
+     "params": {"aum_hi": 10000000, "big_txn": 50000, "points_unit": 1000, "points_nt": 50,
+                "talk_spend_up": 50, "talk_spend_min": 2000, "talk_top_share": 40, "talk_camp_days": 45, "talk_tight": 30, "talk_fee_soon": 120, "talk_tier_gap": 100000},  # 點數換刷卡金：每 points_unit 點換 NT$points_nt（官網〈紅利商品兌換〉2026-11-29；點數情境與「為您整理」都照這裡算）
      "regions": {"JP": "日本", "KR": "韓國", "OV": "海外", "EU": "歐洲", "US": "美國"},
      "fx": {"JPY": {"rate": 0.2135, "trend": "近一個月區間波動"}, "KRW": {"rate": 0.0231, "trend": "近一個月小幅走弱"}, "USD": {"rate": 32.45, "trend": "近一個月持平"}, "EUR": {"rate": 34.12, "trend": "近一個月小幅走升"}}},
     {"id": "semantic",
@@ -61,7 +62,7 @@ SETTINGS = [
     {"id": "nudge", "weekly_cap": 3, "quiet_start": 21, "quiet_end": 8, "dedupe_days": 7},
     # 個資保存期限（fp/retention.py）：對話內容到期先去識別化、統計列再過更久才刪；天數是示意值，正式上線前由法遵核定。改這份屬高風險（縮短＝提早刪資料，不可復原）
     {"id": "retention", "name": "資料保存期限", "enabled": True, "run_hour": 3,
-     "days": {"conv_content": 180, "conv_row": 1825, "sessions": 1, "events": 365, "nudges": 365, "gaps": 180, "ab": 365, "funnel": 365, "prefs": 1825, "consents": 1825, "consent_asks": 7},
+     "days": {"conv_content": 180, "conv_row": 1825, "sessions": 1, "events": 365, "nudges": 365, "gaps": 180, "ab": 365, "funnel": 365, "prefs": 1825, "consents": 1825, "shadow": 180, "consent_asks": 7},
      "note": "天數為示意值，正式上線前由法遵依行內個資保存規範核定"},
     # 保全名單（legal hold）：訴訟、爭議、主管機關調閱中的客戶，保存期限到了也不動；各環境自己的（不跟著環境搬遷）
     {"id": "legal_hold", "name": "保全名單", "customers": [], "note": ""},
@@ -137,7 +138,7 @@ AGENTS = [
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:wealth",
      "skills": ["tier"], "tools": ["wealth_tier"],
      "prompt": {"version": 1, "text": "你是永豐 DAWHO 理財助理。只依官網公告的等級規則與客戶資料，回答等級、升級條件與往來權益；不提供投資建議、不推薦投資標的、不預測報酬。"}},
-    {"id": "fx", "name": "外匯 Agent", "desc": "匯率查詢與換匯導流（示範：上架後不必改程式就會接手換匯問題）", "status": "草稿", "owner": "數據團隊",
+    {"id": "fx", "name": "外匯 Agent", "desc": "匯率查詢與換匯導流（示範：先影子試跑、和現行回答並排比過，再上架；上架不必改程式）", "status": "影子試跑", "owner": "數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:fx",
      "skills": ["fx_rate"], "tools": ["fx_quote", "market_digest"],
      "prompt": {"version": 1, "text": "你是外匯服務助理。只報牌告參考匯率，交易請客戶使用既有換匯功能，不預測匯率走勢。"}},
@@ -723,7 +724,7 @@ GLOSSARY = [
     _g("R_JP", "日本海外消費", "地區", ["東京", "日本", "大阪", "京都", "北海道", "沖繩", "福岡", "名古屋", "札幌", "那霸", "神戶", "橫濱", "九州", "赴日", "日幣", "日圓"], "交易明細.幣別=JPY", "JP"),
     _g("R_KR", "韓國海外消費", "地區", ["韓國", "釜山", "濟州", "仁川", "韓元"], "交易明細.幣別=KRW", "KR"),
     _g("R_EU", "歐洲海外消費", "地區", ["歐洲", "法國", "德國", "英國", "義大利", "西班牙", "瑞士", "巴黎", "倫敦", "歐元"], "交易明細.幣別=EUR/GBP/CHF", "EU"),
-    _g("R_US", "美國海外消費", "地區", ["美國", "紐約", "洛杉磯", "舊金山", "夏威夷", "關島", "美元"], "交易明細.幣別=USD", "US"),
+    _g("R_US", "美國海外消費", "地區", ["美國", "紐約", "洛杉磯", "舊金山", "夏威夷", "關島", "美元", "美金"], "交易明細.幣別=USD", "US"),
     _g("R_OV", "海外消費", "地區", ["出國", "海外", "國外"], "交易明細.幣別≠TWD", "OV"),
     _g("C_FOOD", "外送平台", "消費類別", ["外送", "Uber Eats", "ubereats", "foodpanda"], "交易明細.MCC 5814＋商店名", "外送"),
     _g("C_SHOP", "網路購物", "消費類別", ["網購", "蝦皮", "momo", "pchome"], "交易明細.MCC 5399＋商店名", "網購"),
@@ -1007,6 +1008,10 @@ TALKS = [
     {"id": "T12", "name": "年費做一件事就能免", "signal": "fee_waive", "priority": 75, "enabled": True,
      "text": "{s.card|card}年費 {s.fee|nt} 還沒免：{s.how}就能免。",
      "say": "{s.card|card}的年費 {s.fee|nt}，{s.how}就能免收，要不要幫您看一下？", "cust": "{s.card|card}年費 {s.fee|nt}：{s.how}就能免收（條件以官網公告為準）。", "ask": "年費可以減免嗎？"},
+    {"id": "T13", "name": "DAWHO 升級只差一步", "signal": "tier_near", "priority": 55, "enabled": True, "offer": "O9",
+     "text": "DAWHO 目前{s.tier}，{s.how}，就能升{s.next}。",
+     "say": "您的 DAWHO 帳戶目前是{s.tier}，{s.how}，下個月就能升{s.next}{('（' + s.ups + '）') if s.ups else ''}，要不要我帶您看一下？",
+     "cust": "您的 DAWHO 帳戶目前是{s.tier}，{s.how}，下個月就能升{s.next}{('（' + s.up + '）') if s.up else ''}。", "ask": "我現在是什麼等級？升級還差什麼？"},
     {"id": "T6", "name": "點數快到期", "signal": "points_expiring", "priority": 59, "enabled": True,
      "text": "{s.points|num} 點近期到期（共 {s.balance|num} 點）。",
      "say": "您有 {s.points|num} 點快到期了，要不要先看看可以換什麼？", "cust": "您有 {s.points|num} 點近期到期（共 {s.balance|num} 點）{('，換成刷卡金約值 ' + s.worth) if s.worth else ''}，記得在到期前兌換。", "ask": "點數快到期怎麼辦？"},

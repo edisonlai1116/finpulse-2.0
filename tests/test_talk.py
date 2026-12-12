@@ -1,4 +1,5 @@
 """行員助理「這位客戶最近該聊什麼」（ROADMAP 00-0 Persona 與市場資訊更有感）：訊號由客戶資料算、說法由話題規則設定。"""
+import copy
 import os
 import sys
 import unittest
@@ -28,7 +29,7 @@ class TalkTest(unittest.TestCase):
         self.assertIn("2 次機場接送", " ".join(x["text"] for x in app["items"]))
         self.assertIn("有機場接送嗎？", [x["ask"] for x in app["items"]])
         home = runtime.home(self.s, "C002")["insights"]  # 首頁：上方推薦已經在講網購，「為您整理」只剩機場接送
-        self.assertEqual([x["ask"] for x in home if x.get("kind") != "market"], ["有機場接送嗎？"])
+        self.assertEqual([x["ask"] for x in home if x.get("kind") != "market"], ["有機場接送嗎？", "我現在是什麼等級？升級還差什麼？"])  # 0.27.78 加 DAWHO 升級只差一步
         self.assertIn("2 次", runtime.reply_text(runtime.turn(self.s, "C002", "有機場接送嗎？", log=False)))
         biz = self.cfg["settings"]["business"]
         sig = lambda cid, today: talk._signals(self.cfg, bank, cid, reco.features(self.cfg, bank, cid), "fee_waive", today, biz["this_month"])  # noqa: E731
@@ -71,6 +72,37 @@ class TalkTest(unittest.TestCase):
         self.assertTrue(all(x["why"] for x in r["items"]))  # 每則都有依據
         self.assertIn("日圓", r["market"]["title"])  # 旅遊族：聊匯率
         self.assertIn("不構成投資建議", r["market"]["say"])
+
+    def test_tier_near(self):
+        """DAWHO 升級只差一步：林先生資產已達大戶Plus、只差任務；陳小姐大大差 5 萬（或做換匯任務）；王先生已是最高級不提。"""
+        bank = connectors.MockBank(self.cfg, drill=False)
+        b = self.cfg["settings"]["business"]
+        sig = lambda cid, cfg=None: talk._signals(cfg or self.cfg, bank, cid, {}, "tier_near", b["today"], b["this_month"])  # noqa: E731
+        self.assertEqual(sig("C001")[0]["way"], "task")
+        self.assertIn("只差一項任務", sig("C001")[0]["how"])
+        c2 = sig("C002")[0]
+        self.assertEqual((c2["way"], c2["gap"], c2["next"]), ("any", "5 萬", "大戶"))
+        self.assertEqual(sig("C003"), [])
+        cfg = copy.deepcopy(self.s.snapshot())
+        cfg["settings"]["business"]["params"]["talk_tier_gap"] = 30000  # 門檻調小：差 5 萬就不算「只差一步」
+        self.assertEqual(sig("C002", cfg), [])
+        cfg["settings"]["business"]["params"]["talk_tier_gap"] = 100000
+        cfg["settings"]["wealth"]["until"] = "2026-01-01"  # 優惠期間過了：等官網新公告再提
+        self.assertEqual(sig("C001", cfg), [])
+        home = runtime.home(self.s, "C002", "cust")["insights"]
+        self.assertIn("下個月就能升大戶", [x for x in home if x["id"] == "T13"][0]["text"])
+
+    def test_thresholds_from_settings(self):
+        """訊號門檻放在設定（PM 在個人化話題頁調），不寫死在程式；寫壞的值用預設。"""
+        cfg = copy.deepcopy(self.s.snapshot())
+        self.assertIn("T3", [x["id"] for x in talk.points(cfg, connectors.MockBank(cfg, drill=False), "C001", reco.features(cfg, connectors.MockBank(cfg, drill=False), "C001"))["items"]])
+        cfg["settings"]["business"]["params"]["talk_tight"] = 10  # 可用額度不到一成才提：林先生還有兩成多，不提
+        self.assertNotIn("T3", [x["id"] for x in talk.points(cfg, connectors.MockBank(cfg, drill=False), "C001", reco.features(cfg, connectors.MockBank(cfg, drill=False), "C001"))["items"]])
+        cfg["settings"]["business"]["params"]["talk_tight"] = "壞掉"
+        self.assertEqual(talk.th(cfg, "talk_tight"), talk.TH["talk_tight"][0])
+        for k in talk.TH:
+            self.assertIn(k, seed.CONFIG["settings"][0]["params"] if seed.CONFIG["settings"][0]["id"] == "business" else
+                          [d for d in seed.CONFIG["settings"] if d["id"] == "business"][0]["params"])
 
     def test_c002_persona_driven(self):
         r = self.pts("C002")
@@ -209,9 +241,13 @@ class AppInsightTest(unittest.TestCase):
         talk.log(self.s, ["T1"], "shown", sim=True)
         talk.log(self.s, ["T1"], "shown", sim=False, cid="C001")
         talk.log(self.s, ["T1"], "shown", sim=False, cid="C001")  # 同一位客戶同一天：只算一次
+        talk.log(self.s, ["T1"], "used", sim=False)
+        talk.log(self.s, ["T1"], "used", sim=False)
+        talk.log(self.s, ["T2"], "used", sim=True)
         st = talk.stats(self.s)
         self.assertEqual((st["T1"]["shown"], st["T1"]["tap"], st["T1"]["rate"], st["T1"]["sim_shown"]), (2, 1, 50, 1))
         self.assertEqual(st["T2"]["tap"], 0)
+        self.assertEqual((st["T1"]["used"], st["T2"]["used"], st["T2"]["sim_used"]), (2, 0, 1))  # 行員按「已聊過」：示範操作分開算
 
 
 if __name__ == "__main__":

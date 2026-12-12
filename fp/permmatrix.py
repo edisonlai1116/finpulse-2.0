@@ -170,6 +170,8 @@ LABELS = {
     "POST /api/funnel/simulate": ("示範工具", "模擬推薦成效流量"),
     "GET /api/nudge-stats": ("其他畫面資料", "檢視主動提醒統計"),
     "GET /api/talk-stats": ("其他畫面資料", "檢視「為您整理」看到與點擊次數"),
+    "GET /api/shadow": ("客戶資料與對話", "檢視影子試跑並排（新 Agent 試答與現行回答）"),
+    "POST /api/shadow/{n}/verdict": ("設定與變更單", "評比影子試跑的一則（只記評比，不改設定）"),
     "GET /api/live": ("其他畫面資料", "即時看板"),
     "POST /api/simulate": ("示範工具", "產生模擬流量"),
     "POST /api/reset": ("示範工具", "重置示範資料"),
@@ -184,7 +186,8 @@ WHY_OPEN = {"POST /api/package/preview": "只比對差異，不寫入", "POST /a
             "POST /api/auth/logout": "自己的登入", "POST /api/auth/password": "自己的密碼", "POST /api/chat": "對話體驗（以示範客戶身分）", "POST /api/events": "對話體驗的曝光與回饋", "POST /api/funnel/convert": "對話體驗：示範 App 頁面上客戶完成申辦（只能用示範客戶、只記成效）",
             "POST /api/kb/search": "只讀", "POST /api/kb/import": "只轉換格式，不儲存", "POST /api/graph-bench/run": "只讀模擬母體，不改設定", "POST /api/evals/run": "只跑題庫，不改設定",
             "POST /api/voice/stt": "對話體驗的語音", "POST /api/voice/tts": "對話體驗的語音", "POST /api/llm/test": "只測連線，不改設定", "POST /api/nudges/{n}/open": "對話體驗的通知",
-            "POST /api/act": "對話體驗；每次都要客戶按同意", "POST /api/act/stepup-demo": "示範用；設了正式驗章一律不能用"}
+            "POST /api/act": "對話體驗；每次都要客戶按同意", "POST /api/act/stepup-demo": "示範用；設了正式驗章一律不能用",
+            "POST /api/shadow/{n}/verdict": "只記這一則影子試答的評比（誰評的），不改設定、不給客戶看；上架仍要走變更單"}
 SPECIAL_SETTINGS = {"security": "登入與密碼政策", "sso": "單一登入的 AD 群組對應", "retention": "資料保存期限", "legal_hold": "保全名單"}
 SKIP = {"POST /api/auth/login": "登入頁：還沒登入就要能用（帳號鎖定與限流另外把關）"}
 # 能不能做要看「是哪一個東西」的：每次實測前在子程序裡建一筆全新的（不會因為前一個角色處理過而誤判）

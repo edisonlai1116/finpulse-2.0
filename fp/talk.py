@@ -26,6 +26,7 @@ SIGNALS = {
     "no_autopay": "還沒設自動扣繳",
     "pickup_left": "機場接送今年還沒用",
     "fee_waive": "年費還沒免、做一件事就能免",
+    "tier_near": "DAWHO 升級只差一步",
     "market": "市場話題（依 Persona 挑）",
 }
 # 每種訊號查得到哪些資料（樣板與條件裡的 s.…）：送單時照這份檢查，打錯欄位不會變成空白（獨立審查 2026-12-07）
@@ -40,23 +41,35 @@ FIELDS = {
     "no_autopay": {"amount": "本期應繳", "due": "截止日"},
     "pickup_left": {"left": "今年剩幾次", "card": "卡片"},
     "fee_waive": {"card": "卡片", "fee": "年費", "how": "怎麼免（例如：改成電子帳單、收年費前再刷 3 次）", "fee_ym": "收年費月份（照消費算時才有）", "way": "ebill＝改電子帳單、spend＝再刷幾次或多少錢"},
+    "tier_near": {"tier": "目前等級", "next": "下一級", "how": "還差什麼（例如：資產已達門檻，只差一項任務：…）", "gap": "資產還差多少（例如 8 萬；只差任務時是空的）",
+                  "ups": "升級後多的權益（取前兩項）", "up": "升級後多的權益（第一項，客戶 App 版面短）", "way": "task＝只差任務、any＝再增加一點資產或做任務任一項"},
     "market": {"title": "標題", "lead": "摘要第一句", "source": "來源", "date": "日期"},
 }
 # 條件與樣板可用的客戶特徵（f.…），對應 reco.features
 F_KEYS = ("name", "tone", "consent", "aum", "rm", "has_rm", "fx_account", "salary", "years", "tier", "has", "cards", "by", "total", "share",
           "last_jp", "travel_soon", "big_txn", "bill_amt", "overseas_spend", "benefits", "segment", "personas")
 SHOW = 3  # 一次最多列幾則（不含市場話題）：行員一眼看得完
-SPEND_UP = 0.5  # 本月比上月多五成以上
-SPEND_MIN = 2000  # 而且本月至少 NT$2,000，避免幾百塊的波動也被拿來聊
-TOP_SHARE = 0.4  # 近兩個月某類占消費四成以上
 NO_TALK = ("旅遊", "保險", "繳稅", "公用事業")  # 這幾類不拿來聊「刷哪張回饋好」（出國另有話題；保費、稅費多半是固定支出）
-CAMP_DAYS = 45  # 活動 45 天內到期
-TIGHT = 0.3  # 可用額度不到三成
+# 訊號門檻：PM 在「個人化話題」頁下方調整（存在 settings/business.params，變更單覆核），這裡只是設定沒有時的預設值
+TH = {
+    "talk_spend_up": (50, "某類消費變多：本月比上月多幾 % 以上"),
+    "talk_spend_min": (2000, "某類消費變多／占很大比例：本月（或近兩個月）至少多少元，幾百塊的波動不拿來聊"),
+    "talk_top_share": (40, "某類消費占很大比例：近兩個月占國內一般消費幾 % 以上"),
+    "talk_camp_days": (45, "活動快到期：幾天內到期"),
+    "talk_tight": (30, "額度快用完：可用額度不到幾 %"),
+    "talk_fee_soon": (120, "年費：幾天內要收年費才提「再刷幾次」"),
+    "talk_tier_gap": (100000, "DAWHO 升級只差一步：資產差多少元以內才提（大大升大戶）"),
+}
+
+
+def th(cfg, key):
+    """訊號門檻（設定沒有或寫錯時用預設值，不讓畫面壞掉）。"""
+    v = ((cfg.get("settings") or {}).get("business") or {}).get("params", {}).get(key)
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else TH[key][0]
 CUST_SHOW = 2  # 客戶 App 首頁一次最多幾則（不含市場資訊）：手機一屏看得完
 # 客戶版：每種訊號歸主動提醒的哪一類（客戶說過不要再提醒這類事就不顯示，fp/proactive.py TOPICS）
 CUST_TOPIC = {"camp_ending": "campaign", "travel_soon": "campaign", "points_expiring": "points", "benefit_left": "benefit", "spend_up": "campaign", "spend_top": "campaign",
-              "pickup_left": "benefit", "fee_waive": "benefit"}
-FEE_SOON = 120  # 年費 120 天內要收、照消費還沒達標才提「再刷幾次」（太早提客戶也記不住）
+              "pickup_left": "benefit", "fee_waive": "benefit", "tier_near": "campaign"}
 CUST_SERVICE = ("limit_tight", "no_autopay")  # 客戶自己的額度與繳款：服務資訊，不需要行銷同意、也不能被「不要再提醒」關掉
 
 
@@ -78,7 +91,7 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
         out = []
         for k in cfg.get("campaigns", {}).values():
             if (k.get("status") == "已發布" and k.get("need_register") and k["card"] in cards and k["id"] not in reg
-                    and k["start"] <= today <= k["end"] and _days(today, k["end"]) <= CAMP_DAYS):
+                    and k["start"] <= today <= k["end"] and _days(today, k["end"]) <= th(cfg, "talk_camp_days")):
                 scope = (cfg["settings"]["business"].get("regions", {}).get(k["region"], "") + "實體消費") if k.get("region") else ""
                 out.append({"name": k["name"], "card": k["card"], "end": k["end"], "days": _days(today, k["end"]), "rate": k.get("rate", 0),
                             "cap": k.get("cap", 0), "scope": scope,
@@ -97,7 +110,7 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
     if sig == "limit_tight":
         out = []
         for k in bank.cards(cid):
-            if not k.get("frozen") and k["limit"] and k["avail"] < k["limit"] * TIGHT:
+            if not k.get("frozen") and k["limit"] and k["avail"] < k["limit"] * th(cfg, "talk_tight") / 100:
                 out.append({"card": k["id"], "avail": k["avail"], "limit": k["limit"], "pct": round((k["limit"] - k["avail"]) / k["limit"] * 100),
                             "why": f"帳務：{nm(k['id'])}信用額度 {expr.fmt_nt(k['limit'])}、可用 {expr.fmt_nt(k['avail'])}"})
         return sorted(out, key=lambda x: x["avail"] / x["limit"])
@@ -112,7 +125,7 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
             elif t["date"].startswith(prev):
                 before[t["category"]] = before.get(t["category"], 0) + t["amount"]
         out = [{"cat": c, "now": v, "before": before.get(c, 0), "why": f"交易明細：{c}本月 {expr.fmt_nt(v)}、上月 {expr.fmt_nt(before.get(c, 0))}"}
-               for c, v in now.items() if c not in NO_TALK and v >= SPEND_MIN and before.get(c, 0) > 0 and v >= before[c] * (1 + SPEND_UP)]
+               for c, v in now.items() if c not in NO_TALK and v >= th(cfg, "talk_spend_min") and before.get(c, 0) > 0 and v >= before[c] * (1 + th(cfg, "talk_spend_up") / 100)]
         return sorted(out, key=lambda x: -(x["now"] - x["before"]))
     if sig == "spend_top":
         since = cfg["settings"]["business"].get("recent_since") or _prev_month(this_month) + "-01"
@@ -122,7 +135,7 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
                 by[t["category"]] = by.get(t["category"], 0) + t["amount"]
         total = sum(by.values()) or 1
         out = [{"cat": c, "amount": v, "pct": round(v / total * 100), "why": f"交易明細：近兩個月國內一般消費（不含海外與旅遊）{expr.fmt_nt(total)}，其中{c} {expr.fmt_nt(v)}"}
-               for c, v in by.items() if v / total >= TOP_SHARE and v >= SPEND_MIN]
+               for c, v in by.items() if v / total >= th(cfg, "talk_top_share") / 100 and v >= th(cfg, "talk_spend_min")]
         return sorted(out, key=lambda x: -x["amount"])
     if sig == "points_expiring":
         c = bank.customer(cid)
@@ -161,7 +174,7 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
                 if met:
                     continue
                 days = _days(today, b["fee_month"] + "-01")
-                if 0 <= days <= FEE_SOON:
+                if 0 <= days <= th(cfg, "talk_fee_soon"):
                     ym = f"{b['fee_month'][:4]} 年 {int(b['fee_month'][5:7])} 月"
                     how = f"{ym}收年費前再刷 {need_t - b['times']} 次" if need_t else f"{ym}收年費前再消費 {expr.fmt_nt(need_a - b['amount'])}"
                     out.append({"card": k["id"], "fee": p["fee"], "how": how, "fee_ym": ym, "way": "spend", "_days": days,
@@ -171,6 +184,39 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
                 out.append({"card": k["id"], "fee": p["fee"], "how": "改成電子或行動帳單（取消紙本）", "fee_ym": "", "way": "ebill", "_days": 9999,
                             "why": f"客戶主檔：沒有設定電子帳單；商品資料庫：{p.get('fee_note', '')}"})
         return sorted(out, key=lambda x: x["_days"])
+    if sig == "tier_near":  # DAWHO 升級只差一步：資產已達下一級門檻、只差一項任務；或要「資產或任務任一項」而資產只差一點
+        rules = (cfg.get("settings") or {}).get("wealth") or {}
+        levels = rules.get("levels") or []
+        if not levels or (rules.get("until") and str(rules["until"]) < today):
+            return []  # 優惠期間過了：等官網新公告、設定更新後再提，不用舊條件講給客戶聽
+        p = bank.profile(cid)
+        names = [x.get("tier") for x in levels]
+        tier = p.get("tier") or names[0]
+        i = names.index(tier) if tier in names else 0
+        if i + 1 >= len(levels):
+            return []
+        cur, nxt = levels[i], levels[i + 1]
+        if guards.doc_inject(cfg, nxt, skip=("tier", "need")) or guards.doc_inject(cfg, cur, skip=("tier", "need")):
+            return []  # 等級規則被竄改：不提（間接注入 G14）
+        aum = int(sum(v for v in (p.get("assets") or {}).values() if isinstance(v, (int, float))))
+        gap = max(0, int(nxt.get("aum") or 0) - aum)
+        from .tools import _wan
+        if nxt.get("need") == "all" and not gap:
+            how, way = f"資產已達門檻，只差一項任務：{nxt.get('task', '')}", "task"
+        elif nxt.get("need") == "any" and 0 < gap <= th(cfg, "talk_tier_gap"):
+            how, way = f"資產再增加約 {_wan(gap, up=True)}，或{nxt.get('task', '')}", "any"
+        else:
+            return []
+        ups = []  # 和理財 Agent 回答同一個順序：利率、跨行免手續費、跨國匯款；一樣的不講
+        if nxt.get("rate") and nxt.get("rate") != cur.get("rate"):
+            ups.append(nxt["rate"])
+        if nxt.get("atm") and nxt.get("atm") != cur.get("atm"):
+            ups.append(f"跨行提款與轉帳每月免手續費 {nxt['atm']} 次")
+        if nxt.get("remit") and nxt.get("remit") != cur.get("remit"):
+            ups.append(nxt["remit"])
+        return [{"tier": tier, "next": nxt.get("tier", ""), "how": how, "gap": _wan(gap, up=True) if gap else "", "ups": "、".join(ups[:2]), "up": (ups or [""])[0], "way": way,
+                 "why": f"客戶主檔：目前{tier}、資產約 {_wan(aum)}；DAWHO 等級規則：{nxt.get('tier', '')}要月平均財富 {_wan(int(nxt.get('aum') or 0))}"
+                        + ("而且" if nxt.get("need") == "all" else "或") + "完成任務"}]
     if sig == "no_autopay":
         b = bank.statement(cid)
         paid = b.get("paid") or 0
@@ -307,24 +353,28 @@ def check(cfg, rule):
 _SEEN = set()  # 同一位客戶同一天同一則只算一次「看到」（只在記憶體，不存客戶代號；多台各自算，會略多）
 
 
+ACTS = ("shown", "tap", "used")  # 客戶 App 看到、客戶點了、行員按「已聊過」
+
+
 def log(store, rules, act, sim, cid=""):
-    """客戶 App「為您整理」：看到（shown）或點了（tap）。只記規則代號，不記客戶代號與內容；後台預覽、示範標模擬。"""
+    """客戶 App「為您整理」：看到（shown）或點了（tap）；行員助理「最近該聊什麼」：行員按了「已聊過」（used）。
+    只記規則代號，不記客戶代號、行員代號與內容；後台預覽、示範標模擬。"""
     import json
     from .store import now
     day = now()[:10]
     if len(_SEEN) > 200000:
         _SEEN.clear()
     for rid in rules:
-        if act != "tap" and cid:
+        if act == "shown" and cid:
             if (cid, rid, day, bool(sim)) in _SEEN:
                 continue
             _SEEN.add((cid, rid, day, bool(sim)))
         store.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)",
-                (now(), None, "insight", json.dumps({"rule": str(rid)[:20], "act": "tap" if act == "tap" else "shown", "sim": bool(sim)}, ensure_ascii=False)))
+                (now(), None, "insight", json.dumps({"rule": str(rid)[:20], "act": act if act in ACTS else "shown", "sim": bool(sim)}, ensure_ascii=False)))
 
 
 def stats(store):
-    """每則話題規則在客戶 App 被看到幾次、被點幾次（實際與模擬分開）。資料量小：同樣內容的事件 GROUP BY 起來只有幾十列。"""
+    """每則話題規則在客戶 App 被看到幾次、被點幾次，行員按了幾次「已聊過」（實際與模擬分開）。資料量小：同樣內容的事件 GROUP BY 起來只有幾十列。"""
     import json
     out = {}
     for r in store.q("SELECT data, COUNT(*) AS n FROM events WHERE type='insight' GROUP BY data"):
@@ -332,8 +382,8 @@ def stats(store):
             d = json.loads(r["data"] or "{}")
         except ValueError:
             continue
-        one = out.setdefault(d.get("rule", ""), {"shown": 0, "tap": 0, "sim_shown": 0, "sim_tap": 0})
-        one[("sim_" if d.get("sim") else "") + ("tap" if d.get("act") == "tap" else "shown")] += r["n"]
+        one = out.setdefault(d.get("rule", ""), {"shown": 0, "tap": 0, "used": 0, "sim_shown": 0, "sim_tap": 0, "sim_used": 0})
+        one[("sim_" if d.get("sim") else "") + (d.get("act") if d.get("act") in ACTS else "shown")] += r["n"]
     for one in out.values():
         one["rate"] = round(one["tap"] / one["shown"] * 100) if one["shown"] else None
     return out

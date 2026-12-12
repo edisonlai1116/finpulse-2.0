@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, funnel, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert, talk
+from fp import connectors, funnel, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert, talk, shadow
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -1398,6 +1398,11 @@ def events(req):
         rid = str((b.get("data") or {}).get("rule") or "")
         if rid not in STORE.snapshot().get("talks", {}):
             raise Http(400, "找不到這則話題")
+        if (b.get("data") or {}).get("act") == "used":  # 行員助理按「已聊過」：只記規則代號；示範模式任何人都能切換身分，一律算示範操作
+            if (getattr(req, "user", None) or {}).get("front_only"):
+                raise Http(403, "只有行員助理可以記「已聊過」")
+            talk.log(STORE, [rid], "used", sim=accounts.mode(STORE) == "demo")
+            return {"ok": True}
         talk.log(STORE, [rid], "tap", sim=not (getattr(req, "user", None) or {}).get("front_only"))
         return {"ok": True}
     STORE.x("INSERT INTO events(at,conv_id,type,data) VALUES(?,?,?,?)", (now(), b.get("conv_id"), b["type"], json.dumps(b.get("data") or {}, ensure_ascii=False)))
@@ -2687,10 +2692,38 @@ def nudges_stats(req):
     return proactive.stats(STORE, STORE.snapshot())
 
 
+@route("GET", "/api/shadow")
+def shadow_view(req):
+    """影子試跑：某個 Agent 在真實問題上的試答，和現行回答並排（含客戶原話，最多 20 則、同一人十分鐘一筆查看紀錄）。"""
+    aid = str(req.query.get("agent") or "")
+    if aid not in STORE.snapshot().get("agents", {}):
+        raise Http(404, "找不到這個 Agent")
+    res = shadow.summary(STORE, aid, limit=20)
+    if res["recent"] and _once(("shadow", req.user.get("id"), aid)):
+        STORE.audit(req.user, "查看影子試跑並排", aid, f"最近 {len(res['recent'])} 則（含客戶問題與兩邊回答）")
+    for r in res["recent"]:
+        r["verdict_name"] = shadow.VERDICTS.get(r.get("verdict") or "", "")
+    return dict(res, verdict_names=shadow.VERDICTS)
+
+
+@route("POST", "/api/shadow/(\\d+)/verdict")
+def shadow_verdict(req, rid):
+    """逐則評比影子版本：影子較好／差不多／現行較好（只記評比與評比人，不改設定）。"""
+    try:
+        shadow.verdict(STORE, int(rid), str(req.body.get("verdict") or ""), req.user.get("name") or req.user.get("id") or "")
+    except KeyError:
+        raise Http(404, "找不到這一則")
+    except ValueError as e:
+        raise Http(400, str(e))
+    return {"ok": True}
+
+
 @route("GET", "/api/talk-stats")
 def talk_stats(req):
-    """「為您整理」各則在客戶 App 被看到、被點的次數（行員話題頁的成效欄）。"""
-    return {"by_rule": talk.stats(STORE)}
+    """「為您整理」各則在客戶 App 被看到、被點的次數，行員按「已聊過」的次數（行員話題頁的成效欄）；
+    訊號清單與門檻也由這裡帶出，畫面不另寫一份。"""
+    return {"by_rule": talk.stats(STORE), "signals": talk.SIGNALS, "fields": talk.FIELDS,
+            "th": [{"key": k, "label": lab, "default": d} for k, (d, lab) in talk.TH.items()]}
 
 
 @route("GET", "/api/live")

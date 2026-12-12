@@ -7,13 +7,14 @@
 
 Agent、情境、規則、護欄全部來自設定庫（cfg）。這個檔案裡沒有任何「信用卡」的業務邏輯。
 """
+import copy
 import json
 import re
 import time
 import uuid
 
 from . import vectors, voice, expr, guards, knowledge, llm, otel, planner, reco, rollout as ab_rollout, semantic, tools
-from . import connectors, funnel
+from . import connectors, funnel, shadow
 from .store import now
 
 RISK_ORDER = {"低": 0, "中": 1, "高": 2}
@@ -218,7 +219,7 @@ NEW_Q = ("怎麼", "如何", "多少", "什麼", "為什麼", "嗎", "？", "?",
 
 
 FOLLOW_ASK = re.compile(r"^(那|那麼|如果是|換成|改成)|呢[？?！!。]?$")
-CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE")  # 可以只換地點或通路再問一次的意圖
+CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE", "FX")  # 可以只換地點或通路再問一次的意圖（「那歐元呢」接著問匯率）
 
 FOLLOW_START = ("為什麼", "為何", "是", "都不是", "不是", "哪", "那", "這", "還", "它", "可以", "可不可以", "能不能", "要", "怎麼", "如何", "幾", "什麼時候", "多久", "如果", "所以", "然後", "也", "有沒有", "會不會")
 
@@ -316,13 +317,37 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
     """一個對話回合。traceparent：呼叫端（App）帶來的 W3C 追蹤標頭，合法就讓這一則接在對方的追蹤底下。
     bank：沿用同一個連接器（先回後補時，背景那一則用預覽已查到的資料，不再打一次行內系統）。"""
     parent = otel.parse_traceparent(traceparent) if traceparent else None
+    pre = _shadow_pre(store, cfg, log, session, session_id, cid, channel)
     with otel.recording(ctx=otel.new_context(parent)):  # 這一則的追蹤身分＋經過工具閘道與模型的呼叫，匯出監控時用
         try:
-            return _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent, bank)
+            res = _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, polish, seen_offers, rollout, review, typed_consent, bank)
         except connectors.NotFound:
             raise  # 客戶不存在：照舊回 400／404
         except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
             raise EngineError(type(e).__name__) from e
+    if pre is not None and res.get("conv_id"):  # 影子試跑：實際回覆已經給客戶了，背景再跑一次「影子 Agent 上架」的版本，只記比較（fp/shadow.py）
+        m = res["meta"]
+        shadow.submit(store, {"cid": cid, "text": text, "channel": channel, "session": pre, "conv_id": res["conv_id"], "simulated": simulated,
+                              "live": {"agents": m.get("agents"), "skills": m.get("skills"), "ok": m.get("ok"), "handoff": m.get("handoff"), "ms": m.get("latency_ms")}})
+    return res
+
+
+def _shadow_pre(store, cfg, log, session, session_id, cid, channel):
+    """有 Agent 在影子試跑、而且是實際流量（沒有傳入設定副本、有記錄）時，先留一份這句話之前的對話狀態，影子版本從同一個起點跑。"""
+    if cfg is not None or not log:
+        return None
+    try:
+        if not shadow.agents(store.snapshot(), channel):
+            return None
+        if session is not None:
+            return copy.deepcopy(session)
+        if session_id:
+            rows = store.q("SELECT state, customer_id, channel FROM sessions WHERE id=?", (session_id,))
+            if rows and (rows[0]["customer_id"], rows[0]["channel"]) == (cid, channel):
+                return json.loads(rows[0]["state"])
+        return {}
+    except Exception:  # noqa: BLE001 —— 影子試跑是附加的，準備失敗就不跑，不影響客戶
+        return None
 
 
 def proactive_words():

@@ -274,8 +274,8 @@ def validate(cfg, coll, body, before=_CUR):
                 re.compile(p["regex"])
         elif coll == "agents":
             _need(body, "name", "status", "channels")
-            if body["status"] not in ("草稿", "已上架", "已下架"):
-                raise Invalid("狀態必須是 草稿／已上架／已下架")
+            if body["status"] not in ("草稿", "影子試跑", "已上架", "已下架"):
+                raise Invalid("狀態必須是 草稿／影子試跑／已上架／已下架")
             for s in body.get("skills", []):
                 if s not in cfg["skills"]:
                     raise Invalid(f"情境 {s} 不存在")
@@ -285,7 +285,7 @@ def validate(cfg, coll, body, before=_CUR):
             for c in body["channels"]:
                 if c not in cfg["channels"]:
                     raise Invalid(f"通路 {c} 不存在")
-            if body["status"] == "已上架":
+            if body["status"] in ("已上架", "影子試跑"):  # 影子試跑也真的會跑：情境用到的工具要先授權
                 for s in body.get("skills", []):
                     missing = [st["tool"] for st in cfg["skills"][s].get("steps", []) if st["tool"] not in body.get("tools", [])]
                     if missing:

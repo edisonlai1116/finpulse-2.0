@@ -130,7 +130,7 @@ def scan(cfg):
                                 "target_coll": dst, "target": t,
                                 "text": f"{coll_name(cfg, src)}「{doc_name(d)}」的{label}指到不存在的{coll_name(cfg, dst)}「{t}」"})
     for a in (cfg.get("agents") or {}).values():  # 上架中的 Agent：負責的情境用到的工具都要授權給它（改情境加工具、改 Agent 拿掉工具兩個方向都算）
-        if a.get("status") != "已上架":
+        if a.get("status") not in ("已上架", "影子試跑"):
             continue
         granted = set(_ids(a.get("tools")))
         for sid in _ids(a.get("skills")):

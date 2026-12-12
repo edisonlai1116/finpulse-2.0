@@ -35,6 +35,7 @@ RULES = [
     ("funnel", "推薦成效紀錄", "哪位客戶看到、點了、完成申辦或登錄哪則推薦", "reco_funnel", "at", "delete", 365, 30, 3650),
     ("prefs", "客戶偏好（跨對話記住）", "客戶說過不要再提醒哪類事（從最後一次設定或恢復起算；到期刪除後就會恢復提醒，天數要比行銷名單保存期限長）", "cust_prefs", "at", "delete", 1825, 365, 7300),
     ("consents", "客戶同意代辦紀錄", "同意的文字、時間、通路（代辦的證據）", "consents", "at", "delete", 1825, 365, 7300),
+    ("shadow", "影子試跑紀錄", "新 Agent 不給客戶看的試答內容與人工評比（客戶原話在對話紀錄，不另存）", "shadow_runs", "at", "delete", 180, 7, 3650),
     ("consent_asks", "代辦確認畫面", "一次性同意代碼（只存雜湊）與顯示的文字", "consent_asks", "at", "delete", 7, 1, 90),
 ]
 KEYS = [r[0] for r in RULES]
@@ -121,7 +122,7 @@ def _hold_sql(held, table):
         return "", ()
     if table in HOLD_CUSTOMER_TABLES:
         return " AND customer_id NOT IN (SELECT c FROM temp.ret_hold)", ()
-    if table == "events":  # 事件沒有客戶代號：從對話對回去
+    if table in ("events", "shadow_runs"):  # 事件、影子試跑沒有客戶代號：從對話對回去
         return " AND (conv_id IS NULL OR conv_id NOT IN (SELECT id FROM conversations WHERE customer_id IN (SELECT c FROM temp.ret_hold)))", ()
     return "", ()
 
@@ -164,6 +165,7 @@ def _apply(store, key, table, ids):
         db.execute(f"UPDATE consents SET conv_id=NULL WHERE conv_id IN ({marks})", ids)
         db.execute(f"UPDATE ab_log SET conv_id=NULL WHERE conv_id IN ({marks})", ids)
         db.execute(f"UPDATE reco_funnel SET conv_id=NULL WHERE conv_id IN ({marks})", ids)
+        db.execute(f"UPDATE shadow_runs SET sh_reply=?, conv_id=NULL WHERE conv_id IN ({marks})", (DEID_TEXT,) + tuple(ids))  # 影子試答的回覆也是對這位客戶講的話
         for e in db.execute(f"SELECT id, data FROM events WHERE conv_id IN ({marks})", ids).fetchall():
             try:
                 d = json.loads(e[1] or "{}")
