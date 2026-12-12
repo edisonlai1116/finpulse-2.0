@@ -188,7 +188,7 @@ WHY_OPEN = {"POST /api/package/preview": "只比對差異，不寫入", "POST /a
             "POST /api/voice/stt": "對話體驗的語音", "POST /api/voice/tts": "對話體驗的語音", "POST /api/llm/test": "只測連線，不改設定", "POST /api/nudges/{n}/open": "對話體驗的通知",
             "POST /api/act": "對話體驗；每次都要客戶按同意", "POST /api/act/stepup-demo": "示範用；設了正式驗章一律不能用",
             "POST /api/shadow/{n}/verdict": "只記這一則影子試答的評比（誰評的），不改設定、不給客戶看；上架仍要走變更單"}
-SPECIAL_SETTINGS = {"security": "登入與密碼政策", "sso": "單一登入的 AD 群組對應", "retention": "資料保存期限", "legal_hold": "保全名單"}
+SPECIAL_SETTINGS = {"business": "業務參數（話題門檻、高資產門檻）", "security": "登入與密碼政策", "sso": "單一登入的 AD 群組對應", "retention": "資料保存期限", "legal_hold": "保全名單"}
 SKIP = {"POST /api/auth/login": "登入頁：還沒登入就要能用（帳號鎖定與限流另外把關）"}
 # 能不能做要看「是哪一個東西」的：每次實測前在子程序裡建一筆全新的（不會因為前一個角色處理過而誤判）
 FIXTURES = {"POST /api/learn/{n}/accept": "learn_pending", "POST /api/learn/{n}/reject": "learn_pending", "POST /api/learn/{n}/revert": "learn_accepted",

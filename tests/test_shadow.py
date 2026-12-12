@@ -90,6 +90,27 @@ class ShadowTest(unittest.TestCase):
         self.assertEqual(r["meta"]["skills"], ["fx_rate"])
         self.assertEqual(self.s.q("SELECT COUNT(*) n FROM shadow_runs")[0]["n"], 0)
 
+    def test_fx_answers_after_promote(self):
+        """外匯 Agent 上架後：「韓元現在多少」報韓元、「換 10 萬日圓要多少台幣」試算台幣（不當成刷卡金額）、「人民幣呢」照實說查得到哪些（獨立審查 0.27.79）。"""
+        cfg = shadow.shadow_cfg(self.s.snapshot())
+        ss = {}
+        got = {}
+        for q in ("可以換日圓嗎", "韓元現在多少", "換 10 萬日圓要多少台幣", "人民幣呢"):
+            r = runtime.turn(self.s, "C001", q, cfg=cfg, log=False, session=ss)
+            got[q] = (r["meta"]["skills"], runtime.reply_text(r))
+        self.assertIn("1 韓元約兌新台幣", got["韓元現在多少"][1])
+        self.assertEqual(got["換 10 萬日圓要多少台幣"][0], ["fx_rate"])
+        self.assertIn("100,000 日圓約新台幣 21,350 元", got["換 10 萬日圓要多少台幣"][1])
+        self.assertNotIn("臨時調額", got["換 10 萬日圓要多少台幣"][1])
+        self.assertIn("查得到日圓、韓元、美元、歐元", got["人民幣呢"][1])
+        self.assertIn("依官網公告", got["人民幣呢"][1])
+        r = runtime.turn(self.s, "C001", "日本刷卡回饋多少", cfg=cfg, log=False, session={})
+        self.assertNotEqual(r["meta"]["skills"], ["fx_rate"])  # 講刷卡就不是換匯
+
+    def test_preview_counts_as_simulated(self):
+        self.ask("可以換日圓嗎", shadow_sim=True)  # 後台同仁在對話體驗預覽
+        self.assertEqual(shadow.summary(self.s, "fx")["sim"], 1)
+
     def test_retention_clears_reply_with_conversation(self):
         r = self.ask("可以換日圓嗎")
         with self.s.lock:

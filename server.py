@@ -1276,7 +1276,8 @@ def _keep_preview(res, preview):
 
 def _chat_final(req, cid, text, chan, sid, seen, tp, preview=None, polish=True, demo=False, bank=None, locked=False):
     with (contextlib.nullcontext() if locked else _session_lock(sid)):  # locked：發問的請求已經替背景這一則拿好鎖
-        res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=polish, seen_offers=seen, traceparent=tp, bank=bank)
+        res = runtime.turn(STORE, cid, text, channel=chan, session_id=sid, polish=polish, seen_offers=seen, traceparent=tp, bank=bank,
+                           shadow_sim=not (getattr(req, "user", None) or {}).get("front_only") or (demo and req.auth_mode == "demo"))  # 影子試跑：後台同仁預覽與示範腳本算模擬，不算實際問題
     if demo and res.get("conv_id") and req.auth_mode == "demo":  # 示範腳本自動送出的問題：照常記知識缺口，但成效報告算成模擬、不算實際對話（審查 U10）
         STORE.x("UPDATE conversations SET simulated=1 WHERE id=?", (res["conv_id"],))
     if preview and res.get("conv_id"):
@@ -1394,6 +1395,8 @@ def events(req):
         own = STORE.q("SELECT session_id FROM conversations WHERE id=?", (b.get("conv_id"),)) if b.get("conv_id") else []
         if not own or own[0]["session_id"] != b.get("session_id"):
             raise Http(403, "只能評價自己這段對話的回覆")
+    if not isinstance(b.get("data", {}), (dict, type(None))):
+        raise Http(400, "data 要是物件")
     if b.get("type") == "insight":  # 「為您整理」被點了：只收規則代號，模擬與否由伺服器依身分判斷（後台同仁預覽算模擬）
         rid = str((b.get("data") or {}).get("rule") or "")
         if rid not in STORE.snapshot().get("talks", {}):

@@ -1045,13 +1045,37 @@ def market_digest(ctx, topic=None):
 
 @tool("fx_quote")
 def fx_quote(ctx):
-    code = {"JP": "JPY", "KR": "KRW", "EU": "EUR", "US": "USD"}.get(ctx.region, "USD")  # 沒講地區（或只說「國外」）才預設美元
-    q = ctx.cfg["settings"]["business"]["fx"].get(code)
+    said = currency_in(ctx.text or "")  # 問題直接講了幣別（「美金匯率」「人民幣呢」）就照講的；沒講才看地區
+    code = said[0] if said else {"JP": "JPY", "KR": "KRW", "EU": "EUR", "US": "USD"}.get(ctx.region, "USD")  # 沒講地區（或只說「國外」）才預設美元
+    table = ctx.cfg["settings"]["business"]["fx"]
+    q = table.get(code)
+    have = "、".join(FX_NAMES.get(c, c) for c in table)
     if not q:  # 沒有這個幣別的牌告：照實說，不要默默換成美元（獨立審查）
         ctx.access("匯率系統（模擬）", f"{code} 牌告", "查無資料")
-        return {"code": code, "name": FX_NAMES.get(code, code), "rate": "依官網公告", "trend": "目前查不到這個幣別的牌告"}
+        return {"code": code, "name": FX_NAMES.get(code, code), "rate": "依官網公告", "trend": f"目前這裡查得到{have}的參考匯率；這個幣別的牌告依官網公告，可到 App 換匯功能查詢", "unit": "", "missing": True, "conv": ""}
     ctx.access("匯率系統（模擬）", f"{code} 牌告", f"{q['rate']}（{q['trend']}）")
-    return dict(q, code=code, name=FX_NAMES.get(code, code))
+    conv = ""  # 「換 10 萬日圓要多少台幣」：照參考匯率估算（交易以當下匯率為準）
+    if said:
+        m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(萬|千)?\s*" + re.escape(said[1]), ctx.text or "")
+        if m:
+            amt = float(m.group(1).replace(",", "")) * {"萬": 10000, "千": 1000}.get(m.group(2) or "", 1)
+            if 0 < amt < 1e10:
+                conv = f"{format(amt, ',.0f')} {FX_NAMES.get(code, code)}約新台幣 {format(round(amt * q['rate']), ',')} 元（參考試算，實際以交易當下匯率為準）"
+    return dict(q, code=code, name=FX_NAMES.get(code, code), unit=f"1 {FX_NAMES.get(code, code)}約兌新台幣", missing=False, conv=conv)
+
+
+CURRENCY_WORDS = (("日圓", "JPY"), ("日幣", "JPY"), ("日元", "JPY"), ("韓元", "KRW"), ("韓幣", "KRW"), ("美元", "USD"), ("美金", "USD"), ("歐元", "EUR"),
+                  ("人民幣", "CNY"), ("港幣", "HKD"), ("英鎊", "GBP"), ("澳幣", "AUD"), ("瑞士法郎", "CHF"), ("新加坡幣", "SGD"), ("泰銖", "THB"))
+
+
+def currency_in(text):
+    """問題裡第一個講到的幣別：(代碼, 原字)；沒有回 None。"""
+    best = None
+    for w, c in CURRENCY_WORDS:
+        i = (text or "").find(w)
+        if i >= 0 and (best is None or i < best[0]):
+            best = (i, c, w)
+    return (best[1], best[2]) if best else None
 
 
 @tool("nudge_settings")
@@ -1108,7 +1132,7 @@ def nudge_settings(ctx):
                 has_muted=bool(mutes), service=service and not txn, service_last=service_last and not service and not txn, txn=txn)
 
 
-FX_NAMES = {"JPY": "日圓", "KRW": "韓元", "EUR": "歐元", "USD": "美元"}
+FX_NAMES = {"JPY": "日圓", "KRW": "韓元", "EUR": "歐元", "USD": "美元", "CNY": "人民幣", "HKD": "港幣", "GBP": "英鎊", "AUD": "澳幣", "CHF": "瑞士法郎", "SGD": "新加坡幣", "THB": "泰銖"}
 
 
 @tool("search_knowledge")

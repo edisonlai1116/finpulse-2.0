@@ -43,6 +43,8 @@ def editors_of(pol, coll, doc_id):
         return ["admin"]
     if coll == "settings" and doc_id in ("retention", "legal_hold"):
         return ["admin", "data"]
+    if coll == "settings" and doc_id == "business":  # 業務參數（個人化話題門檻、高資產門檻、點數換算）：信用卡部 PM 也能送單（主管核准）
+        return sorted(set(pol["editors"]) | {"pm"})
     return pol["editors"]
 
 

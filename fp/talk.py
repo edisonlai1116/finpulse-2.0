@@ -202,11 +202,16 @@ def _signals(cfg, bank, cid, f, sig, today, this_month):
         gap = max(0, int(nxt.get("aum") or 0) - aum)
         from .tools import _wan
         if nxt.get("need") == "all" and not gap:
-            how, way = f"資產已達門檻，只差一項任務：{nxt.get('task', '')}", "task"
+            how, way = f"月平均財富已達門檻，只差一項任務：{nxt.get('task', '')}", "task"
         elif nxt.get("need") == "any" and 0 < gap <= th(cfg, "talk_tier_gap"):
-            how, way = f"資產再增加約 {_wan(gap, up=True)}，或{nxt.get('task', '')}", "any"
+            how, way = f"月平均財富再增加約 {_wan(gap, up=True)}，或{nxt.get('task', '')}", "any"
         else:
             return []
+        y, m = int(today[:4]), int(today[5:7])
+        eff = f"{y + 1}-01-01" if m == 12 else f"{y}-{m + 1:02d}-01"  # 等級次月生效
+        if rules.get("until") and eff > str(rules["until"]):  # 生效時優惠期間已過：不講優惠權益（法遵：不能用到期的條件吸引客戶），改說依官網公告
+            return [{"tier": tier, "next": nxt.get("tier", ""), "how": how, "gap": _wan(gap, up=True) if gap else "", "ups": "", "up": "升級後權益依官網公告", "way": way,
+                     "why": f"客戶主檔：目前{tier}、資產約 {_wan(aum)}；DAWHO 等級規則：優惠期間到 {rules['until']}，次月生效時已過，權益不列"}]
         ups = []  # 和理財 Agent 回答同一個順序：利率、跨行免手續費、跨國匯款；一樣的不講
         if nxt.get("rate") and nxt.get("rate") != cur.get("rate"):
             ups.append(nxt["rate"])

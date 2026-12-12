@@ -1138,13 +1138,16 @@ function shadowCard(a, sh, canEdit) {
   const rows = sh.recent.map(r => `<div class="shr"><div class="mut sm">${esc((r.at || '').slice(5, 16))}${r.simulated ? '・<span class="tag m">示範</span>' : ''}　客戶問：<b>${esc(r.q || '')}</b></div>
     <div class="grid shg"><div><div class="st">現行回答<small>　${esc(r.live_agents || '')}${r.live_handoff ? '・轉真人' : r.live_ok ? '' : '・答不出來'}</small></div><div class="sm pre">${esc(r.live_text || '')}</div></div>
     <div><div class="st">影子版本<small>　${esc(r.sh_agents || a.name)}${r.error ? '・出錯' : r.sh_handoff ? '・轉真人' : r.sh_ok ? '' : '・答不出來'}・${(+r.sh_ms || 0).toLocaleString()} 毫秒</small></div><div class="sm pre">${esc(r.sh_reply || '')}</div></div></div>
-    <div class="kv2 sm">哪個比較好？${vb(r, 'better', '影子較好')}${vb(r, 'same', '差不多')}${vb(r, 'worse', '現行較好')}</div></div>`).join('');
+    <div class="kv2 sm">哪個比較好？${vb(r, 'better', '影子較好')}${vb(r, 'same', '差不多')}${vb(r, 'worse', '現行較好')}${r.verdict_by ? `<span class="mut">（${esc(r.verdict_by)} 評）</span>` : ''}</div></div>`).join('');
   const verdict = sh.judged ? `人工評比 ${sh.judged} 則：影子較好 ${sh.verdicts.better}・差不多 ${sh.verdicts.same}・現行較好 ${sh.verdicts.worse}` : '還沒有人工評比';
   return `<div class="card dt"><div class="h2">影子試跑：和現行回答並排<small>真實問題上並行跑、不給客戶看</small>${sh.sim ? '<span class="tag m">含示範資料</span>' : ''}${sh.enough ? '' : `<span class="tag g">樣本不足（實際問題 ${real}／${sh.min_n} 則）</span>`}</div>
     <div class="mut sm">客戶照常由已上架的 Agent 回答；同一句話在背景再跑一次「${esc(a.name)}上架後」的版本，只記下來比較——不給客戶看、不寫入、不代辦、不推薦、不記成效。只列影子版本真的接手的問題。</div>
-    ${sh.n ? `<div class="grid" style="grid-template-columns:repeat(4,1fr);margin-top:8px"><div class="card kpi"><b>${sh.n.toLocaleString()}</b><span>會由它接手的問題</span><i>${sh.sim ? `其中示範 ${sh.sim.toLocaleString()} 則` : '都是實際問題'}</i></div>${kpi('答得出來（現行 → 影子）', pct(sh.live_ok), pct(sh.sh_ok))}${kpi('轉真人（現行 → 影子）', pct(sh.live_handoff), pct(sh.sh_handoff), sh.errors ? `影子版本出錯 ${sh.errors} 次` : '')}${kpi('回覆時間（毫秒）', (+sh.live_ms || 0).toLocaleString(), (+sh.sh_ms || 0).toLocaleString(), '影子版本在背景跑，不會拖慢客戶')}</div>
-    <div class="kv2 sm" style="margin:6px 0">${verdict}${sh.enough && !sh.sim ? '' : '・目前的數字只能看方向，不能當上架的證據'}</div>${rows}` : `<div class="note b" style="margin-top:8px">還沒有真實問題用到它。到「對話體驗」用客戶身分問一句試試（例如「可以換日圓嗎」），回到這裡就看得到兩邊的回答。</div>`}
-    ${canEdit && a.status === '影子試跑' ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.shadowPromote('${esc(a.id)}')">依試跑結果送出上架</button><span class="mut sm">變更單會附上試跑結果（接手幾則、答得出來率、人工評比），主管核准後生效。</span></div>` : ''}</div>`;
+    ${sh.n ? `<div class="grid" style="grid-template-columns:repeat(4,1fr);margin-top:8px"><div class="card kpi"><b>${sh.n.toLocaleString()}</b><span>會由它接手的問題</span><i>${sh.sim ? `其中示範或後台預覽 ${sh.sim.toLocaleString()} 則` : '都是實際問題'}</i></div>
+      <div class="card kpi"><b>${(+sh.changed || 0).toLocaleString()} 則</b><span>回答方式和現行不同</span><i>${(sh.pairs || []).slice(0, 1).map(p => `現行「${esc(p.live)}」→ 影子「${esc(p.shadow)}」`).join('') || '兩邊用同一種方式回答'}</i></div>
+      <div class="card kpi"><b>${sh.judged ? `${sh.verdicts.better}／${sh.judged}` : '—'}</b><span>人工評比：影子較好</span><i>${sh.judged ? `差不多 ${sh.verdicts.same}・現行較好 ${sh.verdicts.worse}` : '下方逐則評比'}</i></div>
+      <div class="card kpi"><b>${pct(sh.sh_ok)}</b><span>影子答得出來（現行 ${pct(sh.live_ok)}）</span><i>轉真人 ${pct(sh.live_handoff)} → ${pct(sh.sh_handoff)}・回覆 ${(+sh.sh_ms || 0).toLocaleString()} 毫秒${sh.errors ? `・出錯 ${sh.errors} 次` : ''}</i></div></div>
+    <div class="kv2 sm" style="margin:6px 0">${verdict}。「答得出來」只看有沒有回應，帶去別頁也算；真正的差別看「回答方式」與逐則評比。${sh.enough ? '' : `正式上架前要累積 ${sh.min_n} 則實際問題（後台預覽與示範不算）並評比過；目前的數字只能看方向，不能當上架的證據。`}</div>${rows}` : `<div class="note b" style="margin-top:8px">還沒有真實問題用到它。到「對話體驗」用客戶身分問一句試試（例如「可以換日圓嗎」），回到這裡就看得到兩邊的回答。</div>`}
+    ${canEdit && a.status === '影子試跑' ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.shadowPromote('${esc(a.id)}')">依試跑結果送出上架</button><span class="mut sm">變更單會附上試跑結果（接手幾則、回答方式不同幾則、人工評比）；樣本不足時變更單會註明，主管可退回等累積夠再送。</span></div>` : ''}</div>`;
 }
 // 行員助理「這位客戶最近該聊什麼」：每則有重點、為什麼（哪一筆資料）、建議開場白；市場話題一律標不構成投資建議
 function talkHtml(t, used) {
@@ -1267,10 +1270,10 @@ const DEMOS = [
       say('切換身分：李分析師 → Agent 管理 → 外匯 Agent 的「影子試跑：和現行回答並排」'); S.sel.agents = 'fx'; delete S.draft.agents; await toPage('agents', 'u_data'); await wait(600);
       const card = [...document.querySelectorAll('.card .h2')].find(h => h.textContent.indexOf('影子試跑：和現行回答並排') === 0); if (card) card.scrollIntoView({block: 'start'});
       const sh = await api('GET', '/api/shadow?agent=fx');
-      return {say: `剛剛三句，客戶看到的是現行回答（帶去換匯頁）；外匯 Agent 在背景直接報了日圓、美元、歐元的牌告參考匯率。目前會由它接手 ${sh.n} 則${sh.sim ? `（其中 ${sh.sim} 則是示範模擬來訪）` : ''}，答得出來 現行 ${sh.live_ok}% → 影子 ${sh.sh_ok}%，回覆時間、轉真人並排看；樣本不足或含示範資料時畫面照標，不當成上架的證據。`,
+      return {say: `剛剛三句，客戶看到的是現行回答（只帶去換匯頁）；外匯 Agent 在背景直接報了日圓、美元、歐元的牌告參考匯率。目前會由它接手 ${sh.n} 則，其中 ${sh.changed} 則回答方式和現行不同（現行「換匯（範圍外導流）」→ 影子「匯率查詢」），逐則看兩邊回答再評比。這幾則都是示範與後台預覽，畫面照標「樣本不足」；正式上線前要累積 ${sh.min_n} 則實際客戶問題、評比過再送。`,
         btn: '逐則評比，依試跑結果送出上架', fn: async () => {
           for (const r of sh.recent.slice(0, 3)) await api('POST', `/api/shadow/${r.id}/verdict`, {verdict: 'better'});
-          say('李分析師：最近三則都評「影子較好」→ 按「依試跑結果送出上架」（變更單附上試跑結果）'); await renderBack(); await wait(900);
+          say('李分析師：最近三則都評「影子較好」→ 按「依試跑結果送出上架」（示範用；變更單附上試跑結果並註明樣本不足）'); await renderBack(); await wait(900);
           const ch = await A.shadowPromote('fx'); await wait(900);
           if (ch && ch.status !== '已生效') { say('切換身分：黃經理 → 回覆審核與變更單 → 看到附上的試跑結果 → 核准上架'); await toPage('review', 'u_mgr'); await wait(1200); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(800); }
           say('客戶：林先生再問一次「可以換日圓嗎」'); await ask();
@@ -2632,7 +2635,7 @@ const A = {
   agentGrant() { const a = agentRead(); a.skills.forEach(s => (byId('skills', s)?.steps || []).forEach(x => { if (!a.tools.includes(x.tool)) a.tools.push(x.tool); })); S.draft.agents = a; renderBack(); },
   async shadowJudge(id, v) { await guard(async () => { await api('POST', `/api/shadow/${encodeURIComponent(id)}/verdict`, {verdict: v}); await renderBack(); }); },
   async shadowPromote(id) { return guard(async () => { const a = JSON.parse(JSON.stringify(byId('agents', id))), sh = await api('GET', '/api/shadow?agent=' + encodeURIComponent(id));
-    const note = `依影子試跑結果上架：會接手 ${sh.n} 則（示範 ${sh.sim} 則）；答得出來 現行 ${sh.live_ok == null ? '—' : sh.live_ok + '%'} → 影子 ${sh.sh_ok == null ? '—' : sh.sh_ok + '%'}；轉真人 ${sh.live_handoff == null ? '—' : sh.live_handoff + '%'} → ${sh.sh_handoff == null ? '—' : sh.sh_handoff + '%'}；人工評比 影子較好 ${sh.verdicts.better}・差不多 ${sh.verdicts.same}・現行較好 ${sh.verdicts.worse}${sh.enough && !sh.sim ? '' : '（樣本不足或含示範資料）'}`;
+    const note = `依影子試跑結果上架：會接手 ${sh.n} 則（示範或後台預覽 ${sh.sim} 則）；回答方式和現行不同 ${sh.changed} 則；答得出來 現行 ${sh.live_ok == null ? '—' : sh.live_ok + '%'} → 影子 ${sh.sh_ok == null ? '—' : sh.sh_ok + '%'}；轉真人 ${sh.live_handoff == null ? '—' : sh.live_handoff + '%'} → ${sh.sh_handoff == null ? '—' : sh.sh_handoff + '%'}；人工評比 影子較好 ${sh.verdicts.better}・差不多 ${sh.verdicts.same}・現行較好 ${sh.verdicts.worse}${sh.enough && !sh.sim ? '' : '（樣本不足或含示範資料）'}`;
     a.status = '已上架'; return saveDoc('agents', id, a, note); }); },
   async agentSave(id) { await guard(async () => { const a = agentRead(); const isNew = !id; if (isNew) { id = a._newId; if (!id) throw new Error('請填代號'); a.identity = 'agent:' + id; }
     delete a._newId; const old = byId('agents', id); if (old && old.prompt.text !== a.prompt.text) a.prompt.version = (old.prompt.version || 1) + 1; await saveDoc('agents', id, a); }); },

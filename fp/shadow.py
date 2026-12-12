@@ -137,8 +137,13 @@ def summary(store, agent_id, limit=20):
                    "AVG(live_ms) lms, AVG(sh_ms) sms, SUM(error) err, MIN(at) first, MAX(at) last FROM shadow_runs WHERE agent=?", (agent_id,))[0]
     n = rows["n"] or 0
     pct = lambda v: round((v or 0) / n * 100) if n else None  # noqa: E731
+    changed = store.q("SELECT COUNT(*) n FROM shadow_runs WHERE agent=? AND live_skills<>sh_skills", (agent_id,))[0]["n"]
+    sk = store.snapshot().get("skills", {})
+    nm = lambda ids: "、".join((sk.get(i) or {}).get("name", i) for i in (ids or "").split("、") if i)  # noqa: E731
+    pairs = [{"live": nm(r["live_skills"]), "shadow": nm(r["sh_skills"]), "n": r["c"]} for r in store.q(
+        "SELECT live_skills, sh_skills, COUNT(*) c FROM shadow_runs WHERE agent=? AND live_skills<>sh_skills GROUP BY live_skills, sh_skills ORDER BY c DESC LIMIT 3", (agent_id,))]
     ver = {r["verdict"]: r["c"] for r in store.q("SELECT verdict, COUNT(*) c FROM shadow_runs WHERE agent=? AND verdict<>'' GROUP BY verdict", (agent_id,))}
-    recent = store.q("SELECT s.id, s.at, s.simulated, s.live_agents, s.live_ok, s.live_handoff, s.live_ms, s.sh_agents, s.sh_ok, s.sh_handoff, s.sh_ms, s.sh_reply, s.error, s.verdict, "
+    recent = store.q("SELECT s.id, s.at, s.simulated, s.live_agents, s.live_ok, s.live_handoff, s.live_ms, s.sh_agents, s.sh_ok, s.sh_handoff, s.sh_ms, s.sh_reply, s.error, s.verdict, s.verdict_by, s.live_skills, s.sh_skills, "
                      "c.text AS q, c.reply AS live_reply, c.purged FROM shadow_runs s LEFT JOIN conversations c ON c.id=s.conv_id WHERE s.agent=? ORDER BY s.id DESC LIMIT ?",
                      (agent_id, int(limit)))
     from . import runtime
@@ -151,6 +156,7 @@ def summary(store, agent_id, limit=20):
             r["q"], r["live_text"] = "（已逾保存期限，內容已清除）", ""
     return {"n": n, "sim": rows["sim"] or 0, "live_ok": pct(rows["lok"]), "sh_ok": pct(rows["sok"]), "live_handoff": pct(rows["lho"]), "sh_handoff": pct(rows["sho"]),
             "live_ms": round(rows["lms"] or 0), "sh_ms": round(rows["sms"] or 0), "errors": rows["err"] or 0, "first": rows["first"], "last": rows["last"],
+            "changed": changed, "pairs": pairs,
             "verdicts": {k: ver.get(k, 0) for k in VERDICTS}, "judged": sum(ver.get(k, 0) for k in VERDICTS), "recent": recent,
             "skipped": _state["skipped"], "min_n": MIN_N, "enough": n - (rows["sim"] or 0) >= MIN_N}
 

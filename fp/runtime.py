@@ -219,6 +219,8 @@ NEW_Q = ("怎麼", "如何", "多少", "什麼", "為什麼", "嗎", "？", "?",
 
 
 FOLLOW_ASK = re.compile(r"^(那|那麼|如果是|換成|改成)|呢[？?！!。]?$")
+FX_ASK = re.compile(r"多少|匯率|兌|換|價格|幾塊|行情")
+CARD_CUES = re.compile(r"刷|卡|回饋|額度|消費|手續費")
 CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE", "FX")  # 可以只換地點或通路再問一次的意圖（「那歐元呢」接著問匯率）
 
 FOLLOW_START = ("為什麼", "為何", "是", "都不是", "不是", "哪", "那", "這", "還", "它", "可以", "可不可以", "能不能", "要", "怎麼", "如何", "幾", "什麼時候", "多久", "如果", "所以", "然後", "也", "有沒有", "會不會")
@@ -313,8 +315,8 @@ def carry_apply(ctx, skill, borrow, base):
 
 
 def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, simulated=False, session=None, polish=False, seen_offers=(), rollout=None, review=True,
-         typed_consent=True, traceparent=None, bank=None):
-    """一個對話回合。traceparent：呼叫端（App）帶來的 W3C 追蹤標頭，合法就讓這一則接在對方的追蹤底下。
+         typed_consent=True, traceparent=None, bank=None, shadow_sim=False):
+    """一個對話回合。shadow_sim：後台同仁在對話體驗預覽（影子試跑那一筆標模擬，不算實際問題）。traceparent：呼叫端（App）帶來的 W3C 追蹤標頭，合法就讓這一則接在對方的追蹤底下。
     bank：沿用同一個連接器（先回後補時，背景那一則用預覽已查到的資料，不再打一次行內系統）。"""
     parent = otel.parse_traceparent(traceparent) if traceparent else None
     pre = _shadow_pre(store, cfg, log, session, session_id, cid, channel)
@@ -327,7 +329,7 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             raise EngineError(type(e).__name__) from e
     if pre is not None and res.get("conv_id"):  # 影子試跑：實際回覆已經給客戶了，背景再跑一次「影子 Agent 上架」的版本，只記比較（fp/shadow.py）
         m = res["meta"]
-        shadow.submit(store, {"cid": cid, "text": text, "channel": channel, "session": pre, "conv_id": res["conv_id"], "simulated": simulated,
+        shadow.submit(store, {"cid": cid, "text": text, "channel": channel, "session": pre, "conv_id": res["conv_id"], "simulated": bool(simulated or shadow_sim),
                               "live": {"agents": m.get("agents"), "skills": m.get("skills"), "ok": m.get("ok"), "handoff": m.get("handoff"), "ms": m.get("latency_ms")}})
     return res
 
@@ -451,6 +453,13 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     if not (blk or fr or courtesy or yes):
         q_text, fixed = semantic.correct(cfg, q_text)  # 錯字容錯：「幣陪卡的貴兵室」→「幣倍卡的貴賓室」（只改名詞、只差一個字、候選唯一）
     U = semantic.understand(cfg, q_text)
+    # 問某個幣別的匯率（「韓元現在多少」「人民幣呢」接在匯率後面）：沒說「匯率」也算換匯；有說刷卡、回饋、額度就不是（那是刷哪張）
+    gl0 = cfg.get("glossary", {})
+    if "FX" in gl0 and "FX" not in U["ids"] and tools.currency_in(q_text) and not CARD_CUES.search(q_text) \
+            and (FX_ASK.search(q_text) or "FX" in (session.get("last_intent") or [])):
+        U["hits"].append({"id": "FX", "name": gl0["FX"]["name"], "kind": "意圖", "said": tools.currency_in(q_text)[1], "value": gl0["FX"].get("value")})
+        U["ids"].append("FX")
+        U["kinds"].append("意圖")
     # 追問只換了地點或通路（「那國內呢」「那超商呢」）：沿用上一句的意圖（刷哪張／回饋多少），不要被當成消費查詢或範圍外（審查 U6）
     last_int = session.pop("last_intent", None)
     if last_int and not carried and not (blk or fr or courtesy or yes) and not session.get("await") and len(q_text) <= 12 \
@@ -464,8 +473,15 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         carried = "沿用上一句的問題：" + "、".join(gl[i]["name"] for i in last_int if i in gl)
     # 短追問接上一個情境（「點數有多少」→「那可以換什麼」）：上一句由某情境回答、這句短而且沒有別的意圖，又帶有那個情境設定的追問字（follow_words）
     last_sk = (cfg["skills"].get(session.get("last_skill") or "") or {})
-    if last_sk.get("follow_words") and not carried and not (blk or fr or courtesy or yes) and not session.get("await") and len(q_text) <= 14 \
-            and not any(h["kind"] == "意圖" for h in U["hits"]) and any(w in q_text for w in last_sk["follow_words"]):
+    fw = last_sk.get("follow_words") or []
+    # 追問字本身被認成別的意圖（等級之後問「那要做什麼任務」，「任務」也是活動任務的說法）：在追問裡不算別的意圖，沿用上一句
+    own = lambda h: any(w in str(h.get("said", "")) or str(h.get("said", "")) in w for w in fw if h.get("said"))  # noqa: E731
+    if fw and not carried and not (blk or fr or courtesy or yes) and not session.get("await") and len(q_text) <= 14 \
+            and not any(h["kind"] == "意圖" and not own(h) for h in U["hits"]) and any(w in q_text for w in fw):
+        drop = {h["id"] for h in U["hits"] if h["kind"] == "意圖" and own(h)}
+        if drop:
+            U["hits"] = [h for h in U["hits"] if h["id"] not in drop]
+            U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]
         gl = cfg.get("glossary", {})
         for i in last_sk.get("triggers", []):
             if i in gl and i not in U["ids"]:
