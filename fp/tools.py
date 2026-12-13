@@ -1054,25 +1054,26 @@ def fx_quote(ctx):
         ctx.access("匯率系統（模擬）", f"{code} 牌告", "查無資料")
         return {"code": code, "name": FX_NAMES.get(code, code), "rate": "依官網公告", "trend": f"目前這裡查得到{have}的參考匯率；這個幣別的牌告依官網公告，可到 App 換匯功能查詢", "unit": "", "missing": True, "conv": ""}
     ctx.access("匯率系統（模擬）", f"{code} 牌告", f"{q['rate']}（{q['trend']}）")
-    conv = ""  # 「換 10 萬日圓要多少台幣」：照參考匯率估算（交易以當下匯率為準）
-    if said:
-        m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(萬|千)?\s*" + re.escape(said[1]), ctx.text or "")
-        if m:
-            amt = float(m.group(1).replace(",", "")) * {"萬": 10000, "千": 1000}.get(m.group(2) or "", 1)
-            if 0 < amt < 1e10:
-                conv = f"{format(amt, ',.0f')} {FX_NAMES.get(code, code)}約新台幣 {format(round(amt * q['rate']), ',')} 元（參考試算，實際以交易當下匯率為準）"
+    conv = ""  # 「換 10 萬日圓要多少台幣」「換 5000 台幣的日圓」：照參考匯率估算（交易以當下匯率為準）
+    _, amt, twd, _ = fx_amount(ctx)
+    name = FX_NAMES.get(code, code)
+    if amt:
+        conv = f"{format(amt, ',.0f')} {name}約新台幣 {format(round(amt * q['rate']), ',')} 元（參考試算，" + ("外幣換回台幣用銀行買入價，會比這個少一些；" if FX_REVERSE.search(ctx.text or "") else "") + "實際以交易當下匯率為準）"
+    elif twd:
+        conv = f"新台幣 {format(twd, ',.0f')} 元約可換 {format(int(twd / q['rate']), ',')} {name}（參考試算，實際以交易當下匯率為準）"
     return dict(q, code=code, name=FX_NAMES.get(code, code), unit=f"1 {FX_NAMES.get(code, code)}約兌新台幣", missing=False, conv=conv)
 
 
 @tool("fx_upgrade")
 def fx_upgrade(ctx):
     """外匯 × 理財接力：這筆換匯能不能算進 DAWHO 升級任務（settings/wealth 各級的 fx_min＝換匯單筆門檻，官網〈DAWHO 大戶分級制度〉）。
-    客戶講了金額就換算成台幣看夠不夠、不夠要換多少外幣；沒講金額就提醒門檻。只在換匯「單獨就能升級」時說
-    （下一級是「任一項」，或「全部」但資產已達門檻）；問匯率會不會漲、何時換不說（讀起來像在建議時機）；沒有行銷同意不說。
-    客戶主檔查不到只是不講這一句，匯率照答（ctx.soft）。"""
+    客戶講了金額就換算成台幣看夠不夠（用沒四捨五入的數字比）、不夠要換多少外幣；問「要換多少才夠」就直接說；沒講金額就順帶提醒門檻（同一段對話只說一次）。
+    只在換匯「單獨就能升級」時說（下一級是「任一項」，或「全部」但資產已達門檻）；外幣換回台幣、已是最高等級、沒有行銷同意、
+    問匯率會不會漲、優惠期間已過都不說。客戶主檔查不到只是不講這一句，匯率照答（ctx.soft）。"""
+    from .seed import FX_PREDICT_WORDS
     none = {"show": False}
     t = ctx.text or ""
-    if any(w in t for w in FX_PREDICT_WORDS):
+    if any(w in t for w in FX_PREDICT_WORDS) or FX_REVERSE.search(t):
         return none
     rules = (ctx.cfg.get("settings") or {}).get("wealth") or {}
     if rules.get("until") and str(rules["until"]) < ctx.today:
@@ -1095,30 +1096,63 @@ def fx_upgrade(ctx):
     gap = max(0, int(nxt.get("aum") or 0) - aum)
     if nxt.get("need") == "all" and gap:
         return none  # 資產還不到：光換匯升不了，不講
-    code, amt, q = _fx_amount(ctx)
-    twd = round(amt * q["rate"]) if (amt and q) else 0
+    code, amt, twd_said, q = fx_amount(ctx)
+    exact = amt * q["rate"] if (amt and q) else float(twd_said or 0)
+    sess = ctx.session if isinstance(ctx.session, dict) else {}
+    said_before = bool(sess.get("fx_upgrade_said"))
+    sess["fx_upgrade_said"] = True
     ctx.access("客戶主檔", "DAWHO 等級（換匯能不能算進升級任務）", f"{p['tier']} → {nxt.get('tier')}")
-    return {"show": True, "next": nxt.get("tier"), "fx_min": int(fx_min), "twd": twd, "enough": bool(twd) and twd >= fx_min,
+    return {"show": True, "next": nxt.get("tier"), "fx_min": int(fx_min), "twd": round(exact), "enough": bool(exact) and exact >= fx_min,
             "need_amt": int(-(-fx_min // q["rate"])) if q and q.get("rate") else 0, "name": FX_NAMES.get(code, code),
+            "ask": bool(FX_HOW_MUCH.search(t)), "said_before": said_before, "no_fx_account": p.get("fx_account") is False,
             "tail": "（本月完成，下個月就升級）" if (nxt.get("need") == "any" or not gap) else ""}
 
 
-FX_PREDICT_WORDS = ("漲", "跌", "走勢", "趨勢", "適合", "時機", "什麼時候", "該換", "要不要", "升值", "會升", "升嗎", "貶", "划算", "便宜")
+FX_REVERSE = re.compile(r"換回|換成台幣|換成新台幣|換台幣|轉回台幣|兌回|賣出|賣掉|賣")  # 外幣換回台幣：不是升級任務（任務只算臺幣換外幣）
+FX_HOW_MUCH = re.compile(r"換多少|多少才|才夠|還差|差多少|要多少.{0,3}才|夠不夠|可以升級|能升級|算進|算不算")
+CN_DIGIT = {"零": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_AMT = r"(?:\d[\d,]*(?:\.\d+)?|[零一二兩三四五六七八九十百千萬])(?:[\d,\.零一二兩三四五六七八九十百千萬]*)"
 
 
-def _fx_amount(ctx):
-    """問題講的幣別與金額：(代碼, 外幣金額或 0, 牌告)。"""
-    said = currency_in(ctx.text or "")
+def cn_amount(tok):
+    """「2萬5千」「2.5萬」「三萬」「一萬五千」「30,000」「5千」→ 數字；看不懂回 0。"""
+    tok = (tok or "").replace(",", "")
+    total = section = 0.0
+    num = None
+    for m in re.finditer(r"(\d+(?:\.\d+)?)|([零一二兩三四五六七八九])|([十百千萬])", tok):
+        if m.group(1) is not None:
+            num = float(m.group(1))
+        elif m.group(2) is not None:
+            num = float(CN_DIGIT[m.group(2)])
+        else:
+            u = {"十": 10, "百": 100, "千": 1000, "萬": 10000}[m.group(3)]
+            if u == 10000:
+                total += (section + (num or 0)) * 10000 if (section or num) else 10000
+                section, num = 0.0, None
+            else:
+                section += (num if num is not None else 1) * u
+                num = None
+    return total + section + (num or 0)
+
+
+def fx_amount(ctx):
+    """問題講的幣別與金額：(代碼, 外幣金額, 用台幣講的金額, 牌告)。「換2萬5千日圓」「日幣3萬」「三萬日圓」「換 5000 台幣的日圓」都認得。"""
+    t = re.sub(r"(\d)\s+([萬千百])", r"\1\2", ctx.text or "")
+    said = currency_in(t)
     code = said[0] if said else {"JP": "JPY", "KR": "KRW", "EU": "EUR", "US": "USD"}.get(ctx.region, "USD")
     q = ctx.cfg["settings"]["business"]["fx"].get(code)
-    amt = 0
+    amt = twd = 0
     if said and q:
-        m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(萬|千)?\s*" + re.escape(said[1]), ctx.text or "")
+        w = re.escape(said[1])
+        m = re.search("(" + _AMT + r")\s*" + w, t) or re.search(w + r"\s*(" + _AMT + ")", t)
         if m:
-            amt = float(m.group(1).replace(",", "")) * {"萬": 10000, "千": 1000}.get(m.group(2) or "", 1)
-            if not 0 < amt < 1e10:
-                amt = 0
-    return code, amt, q
+            amt = cn_amount(m.group(1))
+        tm = re.search("(" + _AMT + r")\s*(?:元)?\s*(?:新?台幣|臺幣)", t)
+        if tm and not amt:
+            twd = cn_amount(tm.group(1))
+    amt = amt if 0 < amt < 1e10 else 0
+    twd = twd if 0 < twd < 1e10 else 0
+    return code, amt, twd, q
 
 
 CURRENCY_WORDS = (("日圓", "JPY"), ("日幣", "JPY"), ("日元", "JPY"), ("韓元", "KRW"), ("韓幣", "KRW"), ("美元", "USD"), ("美金", "USD"), ("歐元", "EUR"),

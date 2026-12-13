@@ -219,10 +219,10 @@ NEW_Q = ("怎麼", "如何", "多少", "什麼", "為什麼", "嗎", "？", "?",
 
 
 FOLLOW_ASK = re.compile(r"^(那|那麼|如果是|換成|改成)|呢[？?！!。]?$")
-FX_ASK = re.compile(r"多少|匯率|兌|換|價格|幾塊|行情")
-FX_PREDICT = re.compile(r"漲|跌|走勢|趨勢|適合|時機|什麼時候|該換|要不要|升值|會升|還會升|升嗎|貶|划算|買|賣|便宜|貴")  # 「升級」不算（換匯可以升級嗎＝問等級任務）  # 問匯率會不會漲、何時換：外匯 Agent 不預測，但要接住（外匯 Agent 驗收題 f04／f05）
+FX_ASK = re.compile(r"多少|匯率|兌|換|價格|幾塊|行情|買|賣")
+FX_PREDICT = re.compile("|".join(map(re.escape, __import__("fp.seed", fromlist=["x"]).FX_PREDICT_WORDS)))  # 和情境回覆同一份清單（seed.FX_PREDICT_WORDS）  # 問匯率會不會漲、何時換：外匯 Agent 不預測，但要接住（外匯 Agent 驗收題 f04／f05）
 CARD_CUES = re.compile(r"刷|卡|回饋|額度|消費|手續費")
-FX_NOT = ("RECO", "BEST_CARD", "REWARD_RATE", "APPLY")  # 換匯問題裡不算的意圖
+FX_NOT = ("RECO", "BEST_CARD", "REWARD_RATE", "APPLY", "CAMPAIGN")  # 換匯問題裡不算的意圖
 
 
 def _serves(cfg, channel, concept):

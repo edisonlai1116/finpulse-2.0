@@ -228,7 +228,9 @@ CARD_CHARGED = "(('扣款' in x.text or '扣錢' in x.text or '被扣' in x.text
 BILL_WHY = "('為什麼' in x.text or '怎麼這麼' in x.text or '怎麼會這麼' in x.text or '變多' in x.text or '變高' in x.text or '太多' in x.text or '暴增' in x.text or '這麼貴' in x.text or '好貴' in x.text or '太貴' in x.text or '爆表' in x.text or '多這麼多' in x.text)"
 NOT_CARD_PRODUCTS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款", "定存", "保險"]  # 別的銀行商品：辦卡推薦、申辦入口不能接手（獨立審查 2026-12-03：問房貸推了 DAWAY 卡）
 LOAN_WORDS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款"]  # 「信用卡繳房貸有回饋嗎」不是消費回饋比較（獨立審查 2026-12-09）
-FX_PREDICT_Q = "(" + " or ".join(f"'{w}' in x.text" for w in ["漲", "跌", "走勢", "趨勢", "適合", "時機", "什麼時候", "該換", "要不要", "升值", "會升", "升嗎", "貶", "划算", "便宜", "買", "賣"]) + ") and not ('卡' in x.text)"  # 問匯率會不會漲、何時換：不預測
+# 問匯率會不會漲、何時換（外匯 Agent 不預測）：只有這一份，runtime.FX_PREDICT 與 tools.fx_upgrade 都用它。「買／賣」是換匯本身，不算問走勢（獨立審查 0.27.82）
+FX_PREDICT_WORDS = ("漲", "跌", "走勢", "趨勢", "適合", "時機", "什麼時候", "該換", "要不要", "升值", "會升", "升嗎", "貶", "划算", "便宜", "貴嗎", "太貴")
+FX_PREDICT_Q = "(" + " or ".join(f"'{w}' in x.text" for w in FX_PREDICT_WORDS) + ") and not ('卡' in x.text)"  # 問匯率會不會漲、何時換：不預測
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
 
 SKILLS = [
@@ -664,6 +666,8 @@ SKILLS = [
          {"kind": "note", "text": "依官網〈DAWHO 大戶分級制度〉（優惠期間到 {w.until|md}）；資產以行內每月計算的月平均財富為準，等級次月生效。"}]},
     {"id": "fx_rate", "name": "匯率查詢", "risk": "低", "order": 15, "priority": 10, "triggers": ["FX"], "carry": ["region"],
      "examples": ["可以換日圓嗎？"], "rule": "報牌告參考匯率，交易導向既有換匯功能，不預測走勢", "action_note": "導向既有功能",
+     # 追問接回匯率（「那要換多少才夠」「那還差多少」「可以升級嗎」接在換匯後面；獨立審查 0.27.82）
+     "follow_words": ["換多少", "還差", "差多少", "才夠", "夠不夠", "可以升級", "能升級", "算進", "算不算", "算嗎"],
      "steps": [{"tool": "fx_quote", "as": "fq"}, {"tool": "fx_upgrade", "as": "fu"}],
      "reply": [
          {"when": FX_PREDICT_Q, "text": "匯率走勢我**不做預測**，也不建議換匯時機；以下是目前的牌告參考匯率與近一個月的變化，供您參考。"},
@@ -673,7 +677,9 @@ SKILLS = [
          # 外匯 × 理財接力：換匯也是 DAWHO 升級任務（官網〈DAWHO 大戶分級制度〉）；fx_min 在 settings/wealth
          {"when": "fu.show and fu.twd and fu.enough and not ('tier' in x.skills)", "text": "這筆約新台幣 {fu.twd|num} 元：用 DAWHO 數位帳戶臺幣活存換、單筆 NT${fu.fx_min|num} 以上，就算進升**{fu.next}**的換匯任務{fu.tail}。"},
          {"when": "fu.show and fu.twd and not fu.enough and not ('tier' in x.skills)", "text": "要算進升**{fu.next}**的換匯任務，單筆要 NT${fu.fx_min|num} 以上（約 {fu.need_amt|num} {fu.name}）。"},
-         {"when": "fu.show and not fu.twd and not ('tier' in x.skills)", "text": "順帶一提：當月用 DAWHO 數位帳戶臺幣活存換匯、單筆 NT${fu.fx_min|num} 以上，就算進升**{fu.next}**的任務{fu.tail}。"},
+         {"when": "fu.show and not fu.twd and fu.ask and not ('tier' in x.skills)", "text": "要算進升**{fu.next}**的換匯任務，用 DAWHO 數位帳戶臺幣活存換、單筆要 NT${fu.fx_min|num} 以上（約 {fu.need_amt|num} {fu.name}）{fu.tail}。"},
+         {"when": "fu.show and not fu.twd and not fu.ask and not fu.said_before and not ('tier' in x.skills)", "text": "順帶一提：當月用 DAWHO 數位帳戶臺幣活存換匯、單筆 NT${fu.fx_min|num} 以上，就算進升**{fu.next}**的任務{fu.tail}。"},
+         {"when": "fu.show and fu.no_fx_account and not ('tier' in x.skills) and (fu.twd or fu.ask or not fu.said_before)", "kind": "cont", "text": "您還沒有外幣帳戶，換匯前要先在 App 開立。"},
          {"action": "前往換匯", "text": "要換匯請使用 App 的換匯功能，匯率以交易當下為準。"}]},
     {"id": "market", "name": "市場重點", "risk": "低", "order": 16, "triggers": ["MARKET"], "carry": ["region"],
      "examples": ["最近日圓走勢怎麼樣？"], "rule": "摘要來源內容，註明來源與日期，不提供投資建議", "action_note": "僅資訊",
@@ -1404,6 +1410,10 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "f11", "agent": "fx", "customer": "C001", "turns": ["換 3 萬日圓要多少台幣"], "expect_skills": ["fx_rate"], "expect_contains": ["6,405", "算進升大戶Plus的換匯任務"], "source": "外匯 × 理財接力：換匯金額達 NT$5,000 就算進升級任務（官網〈DAWHO 大戶分級制度〉）"},
     {"id": "f12", "agent": "fx", "customer": "C001", "turns": ["我是什麼等級？", "那我現在換 5000 日圓"], "expect_skills": ["fx_rate"], "expect_contains": ["1,068", "約 23,420 日圓"], "source": "外匯 × 理財接力：等級之後換外幣，金額不到門檻就說要換多少才算"},
     {"id": "f13", "agent": "fx", "customer": "C003", "turns": ["美金匯率多少"], "expect_skills": ["fx_rate"], "expect_contains": ["32.45"], "expect_not": ["順帶一提", "升大戶"], "source": "反例：已經是最高等級不提升級"},
+    {"id": "f14", "agent": "fx", "customer": "C001", "turns": ["把 500 美金換回台幣"], "expect_skills": ["fx_rate"], "expect_contains": ["16,225", "買入價"], "expect_not": ["升級任務", "換匯任務"], "source": "外幣換回台幣不是升級任務（任務只算臺幣換外幣；獨立審查 0.27.82）"},
+    {"id": "f15", "agent": "fx", "customer": "C001", "turns": ["換2萬5千日圓"], "expect_skills": ["fx_rate"], "expect_contains": ["25,000 日圓約新台幣 5,338 元", "算進升大戶Plus"], "source": "金額「萬＋千」連寫（獨立審查 0.27.82）"},
+    {"id": "f16", "agent": "fx", "customer": "C001", "turns": ["換 2 萬日圓", "那要換多少才夠"], "expect_skills": ["fx_rate"], "expect_contains": ["約 23,420 日圓"], "expect_not": ["沒有把握"], "source": "換匯後追問要換多少才夠，接回匯率並說門檻（獨立審查 0.27.82）"},
+    {"id": "f17", "agent": "fx", "customer": "C002", "turns": ["換 5000 台幣的日圓"], "expect_skills": ["fx_rate"], "expect_contains": ["約可換 23,419 日圓", "先在 App 開立"], "source": "用台幣講的金額；沒有外幣帳戶要先開（獨立審查 0.27.82）"},
     {"id": "f06", "agent": "fx", "customer": "C001", "turns": ["可以換日圓嗎", "那歐元呢"], "expect_skills": ["fx_rate"], "expect_contains": ["歐元"], "source": "外匯 Agent 驗收：換匯的追問換幣別（影子試跑抓到的問題）"},
 ]
 for _t in TESTS:

@@ -36,7 +36,7 @@ class CharterTest(unittest.TestCase):
         cfg = self.s.snapshot()
         v = charter.view(self.s, cfg, "fx")
         self.assertEqual(v["phase"], "上線前驗收")
-        self.assertEqual(v["tests"]["n"], 13)
+        self.assertEqual(v["tests"]["n"], 17)
         self.assertEqual(v["decision"]["state"], "證據還不夠")
         self.assertIn("上線簽核【證據還不夠】外匯 Agent", v["signoff"])
 

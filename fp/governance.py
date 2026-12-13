@@ -155,6 +155,16 @@ def validate(cfg, coll, body, before=_CUR):
             others = [u for u in cfg["users"].values() if u["id"] != body["id"] and u.get("enabled", True) and cfg["roles"][u["role"]].get("admin")]
             if not others and not (body.get("enabled", True) and cfg["roles"][body["role"]].get("admin")):
                 raise Invalid("至少要保留一位啟用中的系統管理員，否則沒有人能管理帳號")
+        elif coll == "settings" and body["id"] == "wealth":  # 換匯門檻（fx_min）和講給客戶聽的任務說明要一致：外匯與理財 Agent 才不會各說各話
+            for lv in body.get("levels") or []:
+                fm = lv.get("fx_min") if isinstance(lv, dict) else None
+                if fm is None:
+                    continue
+                if isinstance(fm, bool) or not isinstance(fm, (int, float)) or fm <= 0:
+                    raise Invalid(f"「{lv.get('tier')}」的換匯單筆門檻要是正數")
+                nums = [int(x.replace(",", "")) for x in re.findall(r"NT\$\s*([\d,]+)", str(lv.get("task") or ""))]
+                if nums and int(fm) not in nums:
+                    raise Invalid(f"「{lv.get('tier')}」的換匯單筆門檻是 NT${int(fm):,}，但任務說明寫 NT${nums[0]:,}：請一起改，外匯與理財 Agent 才不會各說各話")
         elif coll == "settings" and body["id"] == "security":
             bad = accounts.check_policy(body)
             if bad:
