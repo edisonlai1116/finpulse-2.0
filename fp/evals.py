@@ -12,6 +12,9 @@ from .store import now
 
 
 def run_one(store, cfg, t, polish=False):
+    if t.get("agent"):  # 指定給某個 Agent 的驗收題目：還沒上架的照「上架後」的設定跑（需求與驗收卡 fp/charter.py）
+        from . import charter
+        cfg = charter.as_published(cfg, t["agent"])
     session, res, lives = {}, None, []
     for text in t["turns"]:
         res = runtime.turn(store, t["customer"], text, channel=t.get("channel", "cust"), cfg=cfg, log=False, session=session, polish=polish)

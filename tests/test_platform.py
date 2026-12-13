@@ -196,8 +196,9 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(r["meta"]["agents"], ["市場資訊 Agent"])
         self.assertIn("不構成投資建議", runtime.reply_text(r))
         self.assertEqual(r["reply"]["insight"]["segment"], "高資產")
-        r = say(self.s, "C003", "最近日圓走勢怎麼樣？", channel="cust")
-        self.assertIn("尚未開放", runtime.reply_text(r))
+        r = say(self.s, "C003", "最近日圓走勢怎麼樣？", channel="cust")  # 客戶 App 沒有市場資訊：當換匯問題，不預測、報牌告（獨立審查 0.27.81）
+        self.assertIn("不做預測", runtime.reply_text(r))
+        self.assertNotIn("尚未開放", runtime.reply_text(r))
 
     def test_all_evals_pass_except_known_gap(self):
         out = evals.run(self.s, save=False)

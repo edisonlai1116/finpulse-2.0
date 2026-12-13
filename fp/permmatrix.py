@@ -172,6 +172,7 @@ LABELS = {
     "GET /api/talk-stats": ("其他畫面資料", "檢視「為您整理」看到與點擊次數"),
     "GET /api/shadow": ("客戶資料與對話", "檢視影子試跑並排（新 Agent 試答與現行回答）"),
     "POST /api/shadow/{n}/verdict": ("設定與變更單", "評比影子試跑的一則（只記評比，不改設定）"),
+    "GET /api/charter": ("其他畫面資料", "檢視 Agent 的需求與驗收卡＋上線簽核"),
     "GET /api/live": ("其他畫面資料", "即時看板"),
     "POST /api/simulate": ("示範工具", "產生模擬流量"),
     "POST /api/reset": ("示範工具", "重置示範資料"),
@@ -301,14 +302,14 @@ def _classify(code, body):
 
 def _stub(server):
     """會花時間的動作換成「走到這裡就停」：權限檢查都寫在呼叫它們之前，所以停在這裡＝通過了權限檢查。"""
-    from fp import httpbench, capacity, redteam, graph_bench, learn, population, dbbackup, retention, contract, evals, backup, anchor, oidc, package, stepup, integrity, outage
+    from fp import httpbench, capacity, redteam, graph_bench, learn, population, dbbackup, retention, contract, evals, backup, anchor, oidc, package, stepup, integrity, outage, charter
 
     def stop(*a, **k):
         raise server.Http(202, "權限實測：已通過權限檢查，不實際執行")
     import fp.permmatrix as me
     for mod, names in ((me, ("run",)), (httpbench, ("run",)), (capacity, ("curve", "monitor")), (redteam, ("run",)), (graph_bench, ("run",)), (learn, ("run",)),
                        (population, ("index_async",)), (dbbackup, ("drill",)), (retention, ("drill", "run")), (contract, ("run",)),
-                       (evals, ("run", "judge_run")), (backup, ("save",)), (anchor, ("drill",)), (oidc, ("drill",)), (stepup, ("drill",)), (integrity, ("drill",)), (outage, ("run",))):
+                       (evals, ("run", "judge_run")), (backup, ("save",)), (anchor, ("drill",)), (oidc, ("drill",)), (stepup, ("drill",)), (integrity, ("drill",)), (outage, ("run",)), (charter, ("view",))):
         for n in names:
             if hasattr(mod, n):
                 setattr(mod, n, stop)

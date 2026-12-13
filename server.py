@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fp import accounts, actions, apigw, embed, voice, backup, capacity, httpbench, compliance, diagnose, graph_bench, redteam, live, proactive, migrate, report, rollout, graph, __version__, auth, evals, governance, identity, importer, knowledge, learn, llm, metrics, otel, preflight, package, population, ratelimit, vectors, reco, runtime, seed, semantic, tools
-from fp import connectors, funnel, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert, talk, shadow
+from fp import connectors, funnel, contract, readiness, handoff, rollup, observe, anchor, interop, retention, dbbackup, oidc, stepup, permmatrix, integrity, outage, secalert, talk, shadow, charter
 from fp.connectors import MockBank
 from fp.store import Store, now
 
@@ -2719,6 +2719,17 @@ def shadow_verdict(req, rid):
     except ValueError as e:
         raise Http(400, str(e))
     return {"ok": True}
+
+
+@route("GET", "/api/charter")
+def charter_view(req):
+    """每個 Agent 的需求與驗收卡＋上線簽核（上架前）或回滾監看（上架後）：需求由人寫、權限與證據由設定和紀錄即時算（fp/charter.py）。
+    只有題目與彙總數字，不含客戶原話。"""
+    aid = str(req.query.get("agent") or "")
+    cfg = STORE.snapshot()
+    if aid not in cfg.get("agents", {}):
+        raise Http(404, "找不到這個 Agent")
+    return charter.view(STORE, cfg, aid)
 
 
 @route("GET", "/api/talk-stats")

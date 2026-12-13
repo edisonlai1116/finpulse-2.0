@@ -220,7 +220,16 @@ NEW_Q = ("怎麼", "如何", "多少", "什麼", "為什麼", "嗎", "？", "?",
 
 FOLLOW_ASK = re.compile(r"^(那|那麼|如果是|換成|改成)|呢[？?！!。]?$")
 FX_ASK = re.compile(r"多少|匯率|兌|換|價格|幾塊|行情")
+FX_PREDICT = re.compile(r"漲|跌|走勢|趨勢|適合|時機|什麼時候|該換|要不要|升值|會升|還會升|升嗎|貶|划算|買|賣|便宜|貴")  # 「升級」不算（換匯可以升級嗎＝問等級任務）  # 問匯率會不會漲、何時換：外匯 Agent 不預測，但要接住（外匯 Agent 驗收題 f04／f05）
 CARD_CUES = re.compile(r"刷|卡|回饋|額度|消費|手續費")
+FX_NOT = ("RECO", "BEST_CARD", "REWARD_RATE", "APPLY")  # 換匯問題裡不算的意圖
+
+
+def _serves(cfg, channel, concept):
+    """這個通路有沒有已上架的 Agent 負責由這個概念觸發的情境。"""
+    sk = cfg.get("skills") or {}
+    return any(a.get("status") == "已上架" and channel in (a.get("channels") or []) and any(concept in (sk.get(s) or {}).get("triggers", []) for s in a.get("skills") or [])
+               for a in (cfg.get("agents") or {}).values())
 CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE", "FX")  # 可以只換地點或通路再問一次的意圖（「那歐元呢」接著問匯率）
 
 FOLLOW_START = ("為什麼", "為何", "是", "都不是", "不是", "哪", "那", "這", "還", "它", "可以", "可不可以", "能不能", "要", "怎麼", "如何", "幾", "什麼時候", "多久", "如果", "所以", "然後", "也", "有沒有", "會不會")
@@ -327,6 +336,8 @@ def turn(store, cid, text, channel="cust", session_id=None, cfg=None, log=True, 
             raise  # 客戶不存在：照舊回 400／404
         except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
             raise EngineError(type(e).__name__) from e
+    if shadow_sim and not simulated and res.get("conv_id"):  # 後台同仁預覽或示範腳本：記下來，需求與驗收卡的「實際問題」不算它（fp/charter.py）
+        store.x("UPDATE conversations SET preview=1 WHERE id=?", (res["conv_id"],))
     if pre is not None and res.get("conv_id"):  # 影子試跑：實際回覆已經給客戶了，背景再跑一次「影子 Agent 上架」的版本，只記比較（fp/shadow.py）
         m = res["meta"]
         shadow.submit(store, {"cid": cid, "text": text, "channel": channel, "session": pre, "conv_id": res["conv_id"], "simulated": bool(simulated or shadow_sim),
@@ -456,10 +467,19 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     # 問某個幣別的匯率（「韓元現在多少」「人民幣呢」接在匯率後面）：沒說「匯率」也算換匯；有說刷卡、回饋、額度就不是（那是刷哪張）
     gl0 = cfg.get("glossary", {})
     if "FX" in gl0 and "FX" not in U["ids"] and tools.currency_in(q_text) and not CARD_CUES.search(q_text) \
-            and (FX_ASK.search(q_text) or "FX" in (session.get("last_intent") or [])):
+            and (FX_ASK.search(q_text) or "FX" in (session.get("last_intent") or [])
+                 or (FX_PREDICT.search(q_text) and ("MARKET" not in U["ids"] or not _serves(cfg, channel, "MARKET")))):
+        # 問走勢：這個通路有市場資訊（行員）就交給它看摘要；沒有（客戶 App）就當換匯問題——不預測、報牌告參考匯率（獨立審查 0.27.81）
+        if "MARKET" in U["ids"] and not _serves(cfg, channel, "MARKET"):
+            U["hits"] = [h for h in U["hits"] if h["id"] != "MARKET"]
+            U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]
         U["hits"].append({"id": "FX", "name": gl0["FX"]["name"], "kind": "意圖", "said": tools.currency_in(q_text)[1], "value": gl0["FX"].get("value")})
         U["ids"].append("FX")
         U["kinds"].append("意圖")
+    if "FX" in U["ids"] and tools.currency_in(q_text) and not CARD_CUES.search(q_text):
+        # 講幣別又沒講卡（「現在適合換港幣嗎」「要不要現在買美金」）：是換匯，不是辦卡推薦或刷哪張（獨立審查 0.27.81）
+        U["hits"] = [h for h in U["hits"] if h["id"] not in FX_NOT]
+        U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]
     # 追問只換了地點或通路（「那國內呢」「那超商呢」）：沿用上一句的意圖（刷哪張／回饋多少），不要被當成消費查詢或範圍外（審查 U6）
     last_int = session.pop("last_intent", None)
     if last_int and not carried and not (blk or fr or courtesy or yes) and not session.get("await") and len(q_text) <= 12 \
@@ -633,6 +653,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         ts = time.perf_counter()
         x = {"skills": skills_run, "region": U["region"], "travel_date": ctx.travel_date, "fx_intent": "FX" in U["ids"] or ctx.fx_intent}
         cross = any(a.get("cross_sell") for a, _ in plan["plan"])
+        if "FX" in U["ids"] and tools.currency_in(q_text) and FX_PREDICT.search(q_text) and not CARD_CUES.search(q_text):
+            cross = False  # 問匯率會不會漲、何時換：不帶「可以分批換匯」這類推薦，讀起來像在建議時機（獨立審查 0.27.81）
+            out["guards"].append("問匯率走勢或換匯時機 → 不預測、不帶推薦")
         rec = soft(None, reco.recommend, cfg, bank, cid, x, session["shown"])
         if rec is None:  # 客戶主檔或發卡系統查不到（不知道行銷同意、已持有哪些卡）：這一則不推薦（不用半套資料推）
             rec = {"list": [], "excluded": [{"offer": "全部推薦", "reason": "客戶主檔或發卡系統查不到，這一則不推薦"}], "features": None, "down": []}

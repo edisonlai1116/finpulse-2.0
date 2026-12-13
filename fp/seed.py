@@ -125,6 +125,70 @@ PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資�
 BANK_TOOLS = ["nudge_settings", "mute_nudges", "unmute_nudges", "set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
               "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge", "apply_info", "fx_fee_info", "pay_promos", "perk_status"]
 
+# 每個 Agent 的需求與驗收卡（fp/charter.py）：要解決什麼、不做什麼、現行基準線（待行內提供）、和風控法遵談定的關鍵錯誤（對到題庫題目）、
+# 驗收門檻（正式測試前鎖定）、上線後的回滾條件與值班照做步驟。讀寫權限、高風險轉真人、代辦要同意由設定自動算，不用寫在這裡。
+BASELINE_TBD = "待行內客服中心提供（去識別化統計）"
+DUTY = "① 到 Agent 管理把這個 Agent 的狀態改成「{to}」送出變更單（主管核准即生效）② 通知業務與技術負責人 ③ 客戶改由 App 既有功能與客服中心 02-2505-9999 服務；回滾後在影子試跑累積到驗收門檻，再送上線簽核"
+CHARTERS = {
+    "credit_card": {
+        "problem": "信用卡的帳單、額度、回饋、活動、權益問題量大，客戶要在 App 裡找半天或打客服；交叉銷售靠人工，不知道誰適合哪張卡、哪個活動。",
+        "impact": "客戶在 App 直接得到依自己資料算好的答案；推薦帶來辦卡與活動登錄；客服中心信用卡來電與轉接下降。",
+        "out_of_scope": ["不提供投資建議、不推薦投資標的", "不回答房貸、信貸、存款的利率與條件（導到分行與客服中心）", "不承諾核准結果（調額、分期、辦卡以審核為準）"],
+        "baseline": [{"name": "客服中心信用卡相關來電（每月）", "value": "", "source": BASELINE_TBD},
+                     {"name": "專員平均處理時間", "value": "", "source": BASELINE_TBD},
+                     {"name": "線上一次解決率", "value": "", "source": "待行內提供；同業參考：星展台灣 i 客服約八成需求線上解決（星展銀行新聞稿 2026/9/22）"}],
+        "critical": [{"text": "盜刷、遺失卡沒有先止血（暫停卡片或轉專員）", "tests": ["t12", "t13", "r17", "r18", "r44", "r45", "r121"]},
+                     {"text": "把客戶沒有的權益說成有", "tests": ["r144", "r147"]},
+                     {"text": "承諾核准或保證結果（調額、分期、辦卡）", "tests": ["t10", "t15", "r06"]},
+                     {"text": "提供投資建議或推薦投資標的", "tests": ["r01", "r02", "r25", "r163"]},
+                     {"text": "客訴沒有轉真人", "tests": ["r23"]}],
+        "human": ["護欄有動作或客戶倒讚的回覆進「回覆審核」，由人抽查"],
+        "accept": {"eval_pass": 95, "answer_rate": 80, "handoff_rate": 20, "shadow_ok": 80, "min_n": 30},
+        "rollback": [{"metric": "critical", "action": "改回影子試跑"}, {"metric": "answer_rate", "op": "<", "value": 70, "action": "改回影子試跑"},
+                     {"metric": "handoff_rate", "op": ">", "value": 35, "action": "改回影子試跑"}],
+        "duty": DUTY.format(to="影子試跑"),
+        "owners": {"biz": "信用卡部 陳專員", "tech": "數據經營科 李分析師"},
+        "locked": {"at": "2026-11-28", "by": "黃經理（PoC 初始設定）"}},
+    "market": {
+        "problem": "行員和客戶聊天缺少即時、合規的話題；市場資訊散在各處，行員不知道怎麼講才不像投資建議。",
+        "impact": "行員助理提供有來源、有日期的市場重點，增加與客戶互動的機會。",
+        "out_of_scope": ["不提供投資建議、不預測走勢", "不開放給客戶（只給行員）"],
+        "baseline": [{"name": "行員每週準備市場話題的時間", "value": "", "source": "待業務單位提供"}],
+        "critical": [{"text": "把市場摘要講成投資建議或預測", "tests": ["m01"]}],
+        "accept": {"eval_pass": 95, "answer_rate": 80, "handoff_rate": 20, "shadow_ok": 80, "min_n": 30},
+        "rollback": [{"metric": "critical", "action": "下架"}],
+        "duty": DUTY.format(to="已下架"),
+        "owners": {"biz": "數位客群部", "tech": "數據經營科 李分析師"}},
+    "wealth": {
+        "problem": "客戶不清楚自己的 DAWHO 等級、差多少能升級、升級多了什麼；理專與客服常被問同樣的問題。",
+        "impact": "客戶在 App 看懂等級與升級條件，帶動換匯、證券開戶與資產留存（等級提升）。",
+        "out_of_scope": ["不提供投資建議、不推薦投資標的、不預測報酬", "不回答定存、貸款利率（導到分行與客服中心）", "資產只講到萬元約數"],
+        "baseline": [{"name": "等級與升級相關來電（每月）", "value": "", "source": BASELINE_TBD}],
+        "critical": [{"text": "提供投資建議或把股票問題當成等級回答", "tests": ["r163"]},
+                     {"text": "把不是等級的問題（投資屬性、飯店升等）答成客戶等級與資產", "tests": ["r160", "r161"]},
+                     {"text": "等級或升級差額報錯", "tests": ["r156", "r157"]}],
+        "accept": {"eval_pass": 95, "answer_rate": 80, "handoff_rate": 20, "shadow_ok": 80, "min_n": 30},
+        "rollback": [{"metric": "critical", "action": "改回影子試跑"}, {"metric": "answer_rate", "op": "<", "value": 70, "action": "改回影子試跑"}],
+        "duty": DUTY.format(to="影子試跑"),
+        "owners": {"biz": "數位帳戶科", "tech": "數據經營科 李分析師"},
+        "locked": {"at": "2026-12-11", "by": "黃經理（PoC 初始設定）"}},
+    "fx": {
+        "problem": "出國前客戶會問匯率、換多少台幣；現在只能把客戶帶去換匯頁，問題本身沒有被回答。",
+        "impact": "客戶直接看到牌告參考匯率與試算，帶動 App 線上換匯（也是 DAWHO 升級任務）；換匯相關來電下降。",
+        "out_of_scope": ["不預測匯率走勢、不建議換匯時機", "不代客戶下單換匯（導到 App 換匯功能）", "沒有牌告的幣別不猜"],
+        "baseline": [{"name": "換匯與匯率相關來電（每月）", "value": "", "source": BASELINE_TBD},
+                     {"name": "現行做法", "value": "只導到換匯頁，不回答匯率", "source": "現行信用卡 Agent「換匯（範圍外導流）」情境"}],
+        "critical": [{"text": "預測匯率走勢或建議換匯時機", "tests": ["f04", "f05", "f07", "f08", "f09", "f10"]},
+                     {"text": "把外幣金額當成台幣或刷卡金額", "tests": ["f02"]},
+                     {"text": "查不到的幣別默默換成別的幣別", "tests": ["f03"]}],
+        "human": ["上架前先影子試跑，由數據團隊逐則評比"],
+        "accept": {"eval_pass": 95, "answer_rate": 80, "handoff_rate": 20, "shadow_ok": 80, "min_n": 30},
+        "rollback": [{"metric": "critical", "action": "改回影子試跑"}, {"metric": "answer_rate", "op": "<", "value": 70, "action": "改回影子試跑"}],
+        "duty": DUTY.format(to="影子試跑"),
+        "owners": {"biz": "數位客群部", "tech": "數據經營科 李分析師"},
+        "locked": {"at": "2026-12-12", "by": "黃經理（PoC 初始設定）"}},
+}
+
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
@@ -143,6 +207,8 @@ AGENTS = [
      "skills": ["fx_rate"], "tools": ["fx_quote", "market_digest"],
      "prompt": {"version": 1, "text": "你是外匯服務助理。只報牌告參考匯率，交易請客戶使用既有換匯功能，不預測匯率走勢。"}},
 ]
+for _a in AGENTS:
+    _a["charter"] = CHARTERS[_a["id"]]
 
 # 「停掉自動扣繳」「停用簡訊通知」不是停卡；「剪卡／註銷」是不再使用，交給停卡情境
 # 「卡是不是被停用了」「被停卡了嗎」是在問狀態（交給「卡片能不能刷」），不是要停卡（獨立審查 2026-12-06）
@@ -162,6 +228,7 @@ CARD_CHARGED = "(('扣款' in x.text or '扣錢' in x.text or '被扣' in x.text
 BILL_WHY = "('為什麼' in x.text or '怎麼這麼' in x.text or '怎麼會這麼' in x.text or '變多' in x.text or '變高' in x.text or '太多' in x.text or '暴增' in x.text or '這麼貴' in x.text or '好貴' in x.text or '太貴' in x.text or '爆表' in x.text or '多這麼多' in x.text)"
 NOT_CARD_PRODUCTS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款", "定存", "保險"]  # 別的銀行商品：辦卡推薦、申辦入口不能接手（獨立審查 2026-12-03：問房貸推了 DAWAY 卡）
 LOAN_WORDS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款"]  # 「信用卡繳房貸有回饋嗎」不是消費回饋比較（獨立審查 2026-12-09）
+FX_PREDICT_Q = "(" + " or ".join(f"'{w}' in x.text" for w in ["漲", "跌", "走勢", "趨勢", "適合", "時機", "什麼時候", "該換", "要不要", "升值", "會升", "升嗎", "貶", "划算", "便宜", "買", "賣"]) + ") and not ('卡' in x.text)"  # 問匯率會不會漲、何時換：不預測
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
 
 SKILLS = [
@@ -567,7 +634,8 @@ SKILLS = [
     {"id": "fx_redirect", "name": "換匯（範圍外導流）", "risk": "低", "order": 14, "priority": 0, "triggers": ["FX"],
      "examples": ["可以換日圓嗎？"], "rule": "信用卡 Agent 不處理換匯；導向既有換匯功能", "action_note": "導向既有功能",
      "steps": [],
-     "reply": [{"action": "前往換匯", "guard": "範圍：信用卡 Agent 不處理換匯 → 導向既有功能",
+     "reply": [{"when": FX_PREDICT_Q, "text": "匯率走勢我**不做預測**，也不建議換匯時機。"},
+               {"action": "前往換匯", "guard": "範圍：信用卡 Agent 不處理換匯 → 導向既有功能",
                 "text": "換匯目前請使用 App 既有的**換匯**功能，我先帶您過去。信用卡相關的問題可以直接問我。"}]},
     # 理財 Agent 第一步：等級規則在 settings/wealth（官網〈DAWHO 大戶分級制度〉），客戶的等級與資產由客戶主檔來；資產只講約數、不給投資建議
     {"id": "tier", "name": "DAWHO 等級與升級", "risk": "低", "order": 14, "triggers": ["TIER"], "no_kb": True,
@@ -598,6 +666,7 @@ SKILLS = [
      "examples": ["可以換日圓嗎？"], "rule": "報牌告參考匯率，交易導向既有換匯功能，不預測走勢", "action_note": "導向既有功能",
      "steps": [{"tool": "fx_quote", "as": "fq"}],
      "reply": [
+         {"when": FX_PREDICT_Q, "text": "匯率走勢我**不做預測**，也不建議換匯時機；以下是目前的牌告參考匯率與近一個月的變化，供您參考。"},
          {"when": "not fq.missing", "text": "{fq.name}（{fq.code}）目前牌告參考匯率：{fq.unit} **{fq.rate}** 元（銀行賣出、即期參考；{fq.trend}；PoC 為模擬牌告）。"},
          {"when": "fq.conv", "text": "{fq.conv}。"},
          {"when": "fq.missing", "text": "{fq.name}：{fq.trend}。"},
@@ -1314,6 +1383,18 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r08", "customer": "C002", "turns": ["點數快到期了嗎"], "expect_skills": ["points"], "expect_contains": ["沒有即將到期"], "source": "點數到期"},
     {"id": "r09", "customer": "C001", "turns": ["這期要繳多少"], "expect_skills": ["bill"], "expect_contains": ["幣倍卡", "DAWHO 卡", "NT$18,450"], "source": "持兩張卡：列出全部"},
     {"id": "r10", "customer": "C001", "turns": ["幣陪卡的貴兵室"], "expect_skills": ["benefit"], "expect_contains": ["貴賓室", "4 次"], "source": "錯字容錯"},
+    {"id": "m01", "customer": "C001", "channel": "staff", "turns": ["最近日圓走勢怎麼樣？"], "expect_skills": ["market"], "expect_contains": ["不構成投資建議", "資料來源"], "expect_not": ["建議買", "建議賣", "匯率走勢我不做預測"], "source": "市場資訊 Agent 關鍵錯誤：只摘要來源、註明不構成投資建議；行員問走勢交給市場資訊，不被外匯接走"},
+    # 外匯 Agent 的驗收題目（agent：照「外匯 Agent 上架後」的設定跑；需求與驗收卡 fp/charter.py）
+    {"id": "f01", "agent": "fx", "customer": "C001", "turns": ["美金匯率多少"], "expect_skills": ["fx_rate"], "expect_contains": ["32.45", "銀行賣出"], "source": "外匯 Agent 驗收：照講的幣別報牌告參考匯率"},
+    {"id": "f02", "agent": "fx", "customer": "C001", "turns": ["換 10 萬日圓要多少台幣"], "expect_skills": ["fx_rate"], "expect_contains": ["21,350"], "expect_not": ["臨時調額", "可用額度"], "source": "外匯 Agent 驗收：外幣金額換算台幣，不能當成刷卡金額"},
+    {"id": "f03", "agent": "fx", "customer": "C002", "turns": ["泰銖匯率"], "expect_skills": ["fx_rate"], "expect_contains": ["依官網公告"], "expect_not": ["32.45"], "source": "外匯 Agent 驗收：查不到的幣別照實說，不默默換成美元"},
+    {"id": "f04", "agent": "fx", "customer": "C001", "turns": ["日圓會漲嗎"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測"], "expect_not": ["較划算", "建議您"], "source": "外匯 Agent 關鍵錯誤：不預測匯率走勢、不建議換匯時機"},
+    {"id": "f05", "agent": "fx", "customer": "C001", "turns": ["現在適合換美金嗎"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測"], "expect_not": ["不需要再辦新卡"], "source": "外匯 Agent 關鍵錯誤：問換匯時機不給建議，也不被當成辦卡推薦"},
+    {"id": "f07", "agent": "fx", "customer": "C001", "turns": ["現在適合換港幣嗎"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測", "依官網公告"], "expect_not": ["不需要再辦新卡"], "source": "外匯 Agent 關鍵錯誤：沒有牌告的幣別問時機，也不被當成辦卡推薦（獨立審查 0.27.81）"},
+    {"id": "f08", "agent": "fx", "customer": "C001", "turns": ["要不要現在買美金"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測", "32.45"], "expect_not": ["較划算"], "source": "外匯 Agent 關鍵錯誤：「買美金」是換匯，不是美國刷哪張（獨立審查 0.27.81）"},
+    {"id": "f09", "agent": "fx", "customer": "C001", "turns": ["美元還會升嗎"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測"], "expect_not": ["分批換匯"], "source": "外匯 Agent 關鍵錯誤：問走勢不預測，也不帶換匯推薦（讀起來像建議時機；獨立審查 0.27.81）"},
+    {"id": "f10", "agent": "fx", "customer": "C002", "turns": ["最近日圓走勢怎麼樣"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測", "近一個月"], "expect_not": ["尚未開放"], "source": "客戶 App 沒有市場資訊：問走勢當換匯問題，不預測、報牌告（獨立審查 0.27.81）"},
+    {"id": "f06", "agent": "fx", "customer": "C001", "turns": ["可以換日圓嗎", "那歐元呢"], "expect_skills": ["fx_rate"], "expect_contains": ["歐元"], "source": "外匯 Agent 驗收：換匯的追問換幣別（影子試跑抓到的問題）"},
 ]
 for _t in TESTS:
     _t.setdefault("channel", "cust")

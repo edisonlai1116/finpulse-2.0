@@ -1129,6 +1129,36 @@ async function restoreDemoCopy() { // 第 4 段一起改過的推薦文案（NT$
       if (!vs.length) continue; say('把第 4 段一起改過的推薦文案也復原'); const ch = await api('POST', '/api/rollback', {coll, id: d.id, version: vs[0].version});
       if (ch.status !== '已生效') { await asUser('u_mgr'); await api('POST', `/api/changes/${ch.id}/approve`, {}); await asUser('u_pm'); } } } }
 async function asUser(uid) { if (S.uid !== uid) { S.uid = uid; $('user').value = uid; S.boot = await api('GET', '/api/bootstrap'); topBar(); } }
+// 需求與驗收卡＋上線簽核（fp/charter.py）：需求人寫；範圍、權限、人工檢查點、證據由設定與紀錄即時算；樣本不足或含示範照標
+function charterCard(a, c, canEdit) {
+  if (!c) return '';
+  const live = a.status === '已上架';
+  const st = s => `<span class="tag ${s === '達標' || s === '沒有觸發' ? 'ok' : s === '未達標' || s === '已觸發' ? 'bad' : s === '僅示範' ? 'm' : 'g'}">${esc(s)}</span>`;
+  const v = x => x.value == null ? (x.shown != null ? `<span class="mut">${esc(x.shown)}%（含示範）</span>` : '—') : esc(x.value) + (x.unit === '%' ? '%' : ' ' + esc(x.unit));
+  const li = arr => arr.length ? arr.map(t => `<div class="sgv">・${t}</div>`).join('') : '<div class="mut sm">（沒有）</div>';
+  const lk = c.locked ? `<span class="tag n">驗收標準已鎖定・${esc(c.locked.at || '')} ${esc(c.locked.by || '')}</span>` : '<span class="tag g">驗收標準還沒鎖定</span>';
+  const tone = c.decision.tone === 'ok' ? 'ok' : c.decision.tone === 'bad' ? 'bad' : 'warn';
+  const crit = c.critical.map(k => `<div class="chk2"><div><b>${k.no}. ${esc(k.text)}</b></div><div class="syn">${k.tests.length ? k.tests.map(t => `<span class="tag ${t.ok ? 'ok' : 'bad'}" title="${esc(t.question || '')}${t.why ? '：' + esc(t.why) : ''}">${t.ok ? '✓' : '✗'} ${esc(t.id)}</span>`).join('') : '<span class="tag g">還沒有對應的題目</span>'}</div>${k.fail.map(t => `<div class="note r sm">${esc(t.id)}「${esc(t.question)}」：${esc(t.why)}</div>`).join('')}</div>`).join('');
+  const rb = c.rollback.items.map(r => `<tr><td>${esc(r.cond)}</td><td>${esc(r.action)}</td><td>${r.now == null ? '—' : esc(r.now) + (r.metric === 'critical' ? ' 題' : '%')}</td><td>${st(r.state)}</td></tr>`).join('');
+  return `<div class="card dt chc"><div class="h2">需求與驗收卡<small>${esc(c.phase)}・要解決什麼、怎麼算做好、誰決定上線、出事怎麼收</small>${lk}${canEdit ? `<span class="r"><button class="b l s" data-fp="${ONK}" data-onclick="A.charterEdit('${esc(a.id)}')">編輯</button>${c.locked ? '' : `<button class="b l s" data-fp="${ONK}" data-onclick="A.charterLock('${esc(a.id)}')">鎖定驗收標準</button>`}</span>` : ''}</div>
+    <div class="chd ${tone}"><b>${live ? '' : '上線簽核：'}${esc(c.decision.state)}</b><span>${esc(c.decision.why)}</span></div>
+    <div class="grid chg"><div>
+      <div class="st">① 要解決什麼</div><div class="sm">${esc(c.problem) || '<span class="mut">還沒寫：請業務單位補上要解決的問題</span>'}</div>${c.impact ? `<div class="sm" style="margin-top:4px"><span class="mut">想看到的成效：</span>${esc(c.impact)}</div>` : ''}
+      <div class="st">② 範圍</div><div class="syn">${c.scope.skills.map(k => `<span class="tag ${k.risk === '高' ? 'bad' : 'b'}">${esc(k.name)}</span>`).join('')}</div><div class="mut sm">通路：${esc(c.scope.channels.join('、'))}</div>${c.scope.out.length ? `<div class="sm" style="margin-top:4px"><span class="mut">不做：</span>${esc(c.scope.out.join('；'))}</div>` : ''}
+      <div class="st">③ 現行流程基準線<small>　和導入前比才知道好多少</small></div>${c.baseline.length ? `<table class="sm">${c.baseline.map(b => `<tr><td>${esc(b.name)}</td><td>${b.value ? '<b>' + esc(b.value) + '</b>' : '<span class="tag g">待行內提供</span>'}</td><td class="mut">${esc(b.source)}</td></tr>`).join('')}</table>` : '<div class="mut sm">還沒列出</div>'}
+    </div><div>
+      <div class="st">④ 讀寫權限<small>　由授權工具自動列出</small></div><div class="sm"><span class="mut">唯讀 ${c.access.read.length} 項：</span>${esc(c.access.read.join('、')) || '—'}</div><div class="sm" style="margin-top:3px"><span class="mut">寫入 ${c.access.write.length} 項（需客戶當下同意）：</span>${esc(c.access.write.join('、')) || '沒有寫入權限'}</div>
+      <div class="st">⑤ 人工檢查點</div>${li(c.human.map(h => esc(h.text) + (h.auto ? ' <span class="tag m">由設定算</span>' : '')))}
+      <div class="st">⑥ 負責人</div><div class="sm">業務：${esc(c.owners.biz) || '<span class="mut">未指定</span>'}　技術：${esc(c.owners.tech) || '<span class="mut">未指定</span>'}</div>
+    </div></div>
+    <div class="st">⑦ 驗收門檻與證據<small>　${c.locked ? '已鎖定：改門檻或關鍵錯誤清單要風控法遵核准' : '正式測試前要鎖定，不能邊看結果邊調門檻'}</small></div>
+    <table><tr><th>項目</th><th>門檻</th><th>目前</th><th>判定</th></tr>${c.checks.map(x => `<tr><td><b>${esc(x.name)}</b><div class="sm mut">${esc(x.why)}</div></td><td>${esc(x.op)} ${esc(x.goal)}${x.unit === '%' ? '%' : ' ' + esc(x.unit)}</td><td>${v(x)}</td><td>${st(x.state)}</td></tr>`).join('')}</table>
+    <div class="st">⑧ 關鍵錯誤清單<small>　和風控法遵談定，一題都不能錯（滑過題號看題目）</small></div>${crit || '<div class="note r">還沒有關鍵錯誤清單：請和風控法遵談定哪些錯一次都不行，並對到題庫題目</div>'}
+    <div class="st">⑨ 上線後的回滾條件<small>　${live ? '即時判定' : '上線後即時判定'}；值班不用開會，照條件做</small></div>${rb ? `<table class="sm"><tr><th>條件</th><th>動作</th><th>目前</th><th>狀態</th></tr>${rb}</table>` : '<div class="mut sm">還沒有回滾條件</div>'}
+    ${c.rollback.duty ? `<div class="sm" style="margin-top:4px"><span class="mut">值班照做：</span>${esc(c.rollback.duty)}</div>` : ''}
+    ${canEdit && !live ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.signoff('${esc(a.id)}')">送出上線簽核</button><span class="mut sm">變更單附上這張對照${a.status === '影子試跑' ? '與影子試跑結果' : ''}，由主管一人核准；判定不是「可以上線」時要寫例外上線理由，主管可退回等證據足夠再送。</span></div>` : ''}
+    ${canEdit && live && c.rollback.fired.length ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.charterRollback('${esc(a.id)}')">照回滾條件處理</button><span class="mut sm">依上方條件改成「${esc(c.rollback.fired[0].action === '下架' ? '已下架' : '影子試跑')}」送出變更單。</span></div>` : ''}</div>`;
+}
 // 影子試跑（fp/shadow.py）：新 Agent 在真實問題上並行跑、不給客戶看，和現行回答並排；樣本不足或含示範照標，不能當成果
 function shadowCard(a, sh, canEdit) {
   if (!sh || (a.status !== '影子試跑' && !sh.n)) return '';
@@ -1147,7 +1177,7 @@ function shadowCard(a, sh, canEdit) {
       <div class="card kpi"><b>${sh.judged ? `${sh.verdicts.better}／${sh.judged}` : '—'}</b><span>人工評比：影子較好</span><i>${sh.judged ? `差不多 ${sh.verdicts.same}・現行較好 ${sh.verdicts.worse}` : '下方逐則評比'}</i></div>
       <div class="card kpi"><b>${pct(sh.sh_ok)}</b><span>影子答得出來（現行 ${pct(sh.live_ok)}）</span><i>轉真人 ${pct(sh.live_handoff)} → ${pct(sh.sh_handoff)}・回覆 ${(+sh.sh_ms || 0).toLocaleString()} 毫秒${sh.errors ? `・出錯 ${sh.errors} 次` : ''}</i></div></div>
     <div class="kv2 sm" style="margin:6px 0">${verdict}。「答得出來」只看有沒有回應，帶去別頁也算；真正的差別看「回答方式」與逐則評比。${sh.enough ? '' : `正式上架前要累積 ${sh.min_n} 則實際問題（後台預覽與示範不算）並評比過；目前的數字只能看方向，不能當上架的證據。`}</div>${rows}` : `<div class="note b" style="margin-top:8px">還沒有真實問題用到它。到「對話體驗」用客戶身分問一句試試（例如「可以換日圓嗎」），回到這裡就看得到兩邊的回答。</div>`}
-    ${canEdit && a.status === '影子試跑' ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.shadowPromote('${esc(a.id)}')">依試跑結果送出上架</button><span class="mut sm">變更單會附上試跑結果（接手幾則、回答方式不同幾則、人工評比）；樣本不足時變更單會註明，主管可退回等累積夠再送。</span></div>` : ''}</div>`;
+    ${a.status === '影子試跑' ? '<div class="mut sm" style="margin-top:6px">上架請按上方「需求與驗收卡」的「送出上線簽核」：變更單會附上驗收對照與這裡的試跑結果。</div>' : ''}</div>`;
 }
 // 行員助理「這位客戶最近該聊什麼」：每則有重點、為什麼（哪一筆資料）、建議開場白；市場話題一律標不構成投資建議
 function talkHtml(t, used) {
@@ -1258,7 +1288,7 @@ const DEMOS = [
           btn: ins && ins.kind !== 'best' ? '試新文案（開分批上線）' : '', fn: ins && ins.kind !== 'best' ? async () => { await A.funnelTry(ins.offer_id, (F.rules.find(r => r.id === ins.rule_id) || {}).name || '', ins.seg);
             return {say: '對象已經帶好這則推薦；寫新文案、選給多少客戶，送主管核准後就開始分組。之後在「分批上線」看兩版的點擊與申辦。'}; } : null}; };
       return {btn: '看為什麼推、為什麼不推', fn: async () => { await A.recoWhy(['C002', 'C003']); return {btn: '王先生點推薦、送出申辦 → 看成效', fn: funnelStep}; }}; }},
-  {t: '新 Agent 先影子試跑，比過再上架', d: '外匯 Agent 正在「影子試跑」：林先生問換匯與匯率時，客戶看到的是現行回答，背景同時跑一次外匯 Agent 的版本 → 李分析師在 Agent 管理看兩邊並排、逐則評比 → 依試跑結果送出上架 → 黃經理核准 → 前台再問一次。', done: '上架前先在真實問題上比過：同一句話現行版本只會帶去換匯頁，外匯 Agent 直接報牌告參考匯率；接手幾則、答得出來率、轉真人、回覆時間、人工評比都在 Agent 頁，送單時附在變更單上給主管看。影子版本不給客戶看、不寫入、不代辦、不推薦。核准後外匯 Agent 直接接手換匯問題，沒有改任何程式。',
+  {t: '新 Agent 先影子試跑，比過再上架', d: '外匯 Agent 正在「影子試跑」：林先生問換匯與匯率時，客戶看到的是現行回答，背景同時跑一次外匯 Agent 的版本 → 李分析師在 Agent 管理看兩邊並排、逐則評比 → 看「需求與驗收卡」：要解決什麼、讀寫權限、和風控法遵談定的關鍵錯誤題、驗收門檻逐項對照 → 送出上線簽核 → 黃經理一人核准 → 前台再問一次。', done: '上架前先在真實問題上比過，再照事先鎖定的驗收標準逐項對照：同一句話現行版本只會帶去換匯頁，外匯 Agent 直接報牌告參考匯率；關鍵錯誤（預測匯率走勢、把外幣當台幣）一題都不能錯；樣本不足或含示範照標，不能當成可以上線的證據。簽核對照跟著變更單給主管看；上線後回滾條件即時判定，值班照做。沒有改任何程式。',
     run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx'); const ask = async () => { await toFront('C001'); await askQ('可以換日圓嗎'); };
       if (a.status === '已上架') { say('外匯 Agent 已經上架，直接到前台問'); await ask(); return; }
       if (a.status !== '影子試跑') { say('李分析師：Agent 管理 → 外匯 Agent 改成「影子試跑」，送出覆核'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '影子試跑'}), note: '示範：外匯 Agent 先影子試跑'});
@@ -1271,13 +1301,18 @@ const DEMOS = [
       const card = [...document.querySelectorAll('.card .h2')].find(h => h.textContent.indexOf('影子試跑：和現行回答並排') === 0); if (card) card.scrollIntoView({block: 'start'});
       const sh = await api('GET', '/api/shadow?agent=fx');
       return {say: `剛剛三句，客戶看到的是現行回答（只帶去換匯頁）；外匯 Agent 在背景直接報了日圓、美元、歐元的牌告參考匯率。目前會由它接手 ${sh.n} 則，其中 ${sh.changed} 則回答方式和現行不同（現行「換匯（範圍外導流）」→ 影子「匯率查詢」），逐則看兩邊回答再評比。這幾則都是示範與後台預覽，畫面照標「樣本不足」；正式上線前要累積 ${sh.min_n} 則實際客戶問題、評比過再送。`,
-        btn: '逐則評比，依試跑結果送出上架', fn: async () => {
+        btn: '逐則評比，看需求與驗收卡', fn: async () => {
           for (const r of sh.recent.slice(0, 3)) await api('POST', `/api/shadow/${r.id}/verdict`, {verdict: 'better'});
-          say('李分析師：最近三則都評「影子較好」→ 按「依試跑結果送出上架」（示範用；變更單附上試跑結果並註明樣本不足）'); await renderBack(); await wait(900);
-          const ch = await A.shadowPromote('fx'); await wait(900);
-          if (ch && ch.status !== '已生效') { say('切換身分：黃經理 → 回覆審核與變更單 → 看到附上的試跑結果 → 核准上架'); await toPage('review', 'u_mgr'); await wait(1200); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(800); }
-          say('客戶：林先生再問一次「可以換日圓嗎」'); await ask();
-          return {say: '上架後外匯 Agent 直接接手：報牌告參考匯率、再帶去換匯功能。整個過程是改設定＋覆核，沒有改程式；試跑結果跟著變更單留在版本紀錄裡，之後查得到是依什麼證據上架的。'}; }}; }},
+          say('李分析師：最近三則都評「影子較好」→ 往上看「需求與驗收卡」'); await renderBack(); await wait(700);
+          const cc = [...document.querySelectorAll('.card .h2')].find(h => h.textContent.indexOf('需求與驗收卡') === 0); if (cc) cc.scrollIntoView({block: 'start'});
+          const c = await api('GET', '/api/charter?agent=fx'), by = {}; c.checks.forEach(x => { by[x.id] = x; });
+          const crit = c.critical.reduce((n, k) => n + k.tests.length, 0);
+          return {say: `外匯 Agent 的需求與驗收卡：要解決「${c.problem.slice(0, 24)}…」；讀寫權限由授權工具自動列出（唯讀 ${c.access.read.length} 項、寫入 ${c.access.write.length} 項）；和風控法遵談定的關鍵錯誤（預測匯率走勢、把外幣當台幣、查不到的幣別亂換）對到 ${crit} 題，${by.critical.state === '達標' ? '全部通過' : '有沒過的'}；驗收題目 ${by.eval_pass.why}。驗收標準 ${c.locked ? c.locked.at + ' 已鎖定，之後改門檻要風控法遵核准' : '還沒鎖定'}。上線簽核判定「${c.decision.state}」：剛剛的問題與評比都是示範，畫面照標「僅示範」，不能當成可以上線的證據。`,
+            btn: '送出上線簽核，主管核准', fn: async () => {
+              say('李分析師：按「送出上線簽核」——判定是「證據還不夠」，系統要求寫例外上線理由（示範：「PoC 示範，正式環境累積 30 則實際問題後重送」），變更單附上驗收對照與試跑結果'); const ch = await A.signoff('fx', 'PoC 示範，正式環境累積 30 則實際問題與評比後重新簽核'); await wait(900);
+              if (ch && ch.status !== '已生效') { say('切換身分：黃經理 → 回覆審核與變更單 → 看到附上的簽核對照 → 一人核准上架'); await toPage('review', 'u_mgr'); await wait(1200); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(800); }
+              say('客戶：林先生再問一次「可以換日圓嗎」'); await ask();
+              return {say: '上架後外匯 Agent 直接接手：報牌告參考匯率、再帶去換匯功能。整個過程是改設定＋覆核，沒有改程式；簽核對照跟著變更單留在版本紀錄裡，之後查得到是依什麼證據上架的。上線後回滾條件在同一張卡即時判定（關鍵錯誤題沒過、答得出來率低於 70% 就改回影子試跑），值班照做。'}; }}; }}; }},
   {t: '接模型', d: '看目前用哪個模型、上場前檢查的結論；沒接模型時說明接上行內模型後會變成什麼。', done: '這裡填端點與金鑰；沒有金鑰時示範站用免費線上模型，公司電腦版則用規則草稿或地端模型。接上模型後，執行軌跡第 7 步會顯示模型實際改寫了什麼；沒接時標「未使用模型」，用量是 0。',
     run: async () => { await toFront('C002'); await askQ('這期卡費多少？', 1200);
       if (noModel()) { say('目前是規則模式：這一則沒有用到 AI 模型（看回覆下方「依核准規則產生」、執行軌跡第 7 步「未使用模型・0 tokens」）'); await wait(1800); await A.toPreflight('u_data');
@@ -1642,7 +1677,7 @@ const P = {
     const needTools = [...new Set(a.skills.flatMap(s => (byId('skills', s)?.steps || []).map(x => x.tool)))];
     const missing = needTools.filter(t => !a.tools.includes(t));
     const canEdit = me().role === 'data';
-    const sh = isNew ? null : await api('GET', '/api/shadow?agent=' + encodeURIComponent(a.id)).catch(() => null);
+    const [sh, chr] = isNew ? [null, null] : await Promise.all([api('GET', '/api/shadow?agent=' + encodeURIComponent(a.id)).catch(() => null), api('GET', '/api/charter?agent=' + encodeURIComponent(a.id)).catch(() => null)]);
     return head('Agent 管理', '新增、設定、上下架 Agent 都是改設定並經過覆核，不需要改程式或重新部署', `<button class="b g" data-fp="${ONK}" data-onclick="A.sel('agents','__new')">＋ 新增 Agent</button>`)
       + `<div class="grid" style="grid-template-columns:repeat(${Math.min(4, D.agents.length)},1fr)">${D.agents.map(g => `<div class="card dt" style="cursor:pointer;${!isNew && g.id === a.id ? 'border-color:var(--gold);box-shadow:0 0 0 2px var(--goldbg)' : ''}${g.status !== '已上架' ? ';opacity:.75' : ''}" data-fp="${ONK}" data-onclick="A.sel('agents','${g.id}')"><div class="h2">${esc(g.name)} ${stTag(g.status)}</div><div class="mut sm">${esc(g.desc)}</div><div class="syn">${g.channels.map(c => `<span class="tag b">${esc(byId('channels', c)?.name || c)}</span>`).join('')}<span class="tag">${esc(g.skills.length)} 個情境</span><span class="tag">${esc(g.tools.length)} 個工具</span>${g.cross_sell ? '<span class="tag g">交叉銷售</span>' : ''}</div></div>`).join('')}</div>
       <div class="card dt"><div class="h2">${isNew ? '新增 Agent' : '設定：' + esc(a.name)}<small>身分 ${esc(a.identity || '儲存後產生')}</small>${isNew ? '' : `<span class="r"><button class="b l s" data-fp="${ONK}" data-onclick="A.versions('agents','${a.id}')">版本紀錄</button></span>`}</div>
@@ -1662,7 +1697,7 @@ const P = {
           </div>
         </div>
         ${canEdit ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.agentSave('${isNew ? '' : a.id}')">送出覆核</button><span class="mut sm">中風險：主管核准後生效。上架前系統會檢查情境需要的工具是否都已授權。</span></div>` : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改 Agent。請切換為數據團隊。</div>`}
-      </div>` + shadowCard(a, sh, canEdit);
+      </div>` + charterCard(a, chr, canEdit) + shadowCard(a, sh, canEdit);
   },
 
   async skills() {
@@ -2634,9 +2669,48 @@ const A = {
   agentSync() { S.draft.agents = agentRead(); renderBack(); },
   agentGrant() { const a = agentRead(); a.skills.forEach(s => (byId('skills', s)?.steps || []).forEach(x => { if (!a.tools.includes(x.tool)) a.tools.push(x.tool); })); S.draft.agents = a; renderBack(); },
   async shadowJudge(id, v) { await guard(async () => { await api('POST', `/api/shadow/${encodeURIComponent(id)}/verdict`, {verdict: v}); await renderBack(); }); },
-  async shadowPromote(id) { return guard(async () => { const a = JSON.parse(JSON.stringify(byId('agents', id))), sh = await api('GET', '/api/shadow?agent=' + encodeURIComponent(id));
-    const note = `依影子試跑結果上架：會接手 ${sh.n} 則（示範或後台預覽 ${sh.sim} 則）；回答方式和現行不同 ${sh.changed} 則；答得出來 現行 ${sh.live_ok == null ? '—' : sh.live_ok + '%'} → 影子 ${sh.sh_ok == null ? '—' : sh.sh_ok + '%'}；轉真人 ${sh.live_handoff == null ? '—' : sh.live_handoff + '%'} → ${sh.sh_handoff == null ? '—' : sh.sh_handoff + '%'}；人工評比 影子較好 ${sh.verdicts.better}・差不多 ${sh.verdicts.same}・現行較好 ${sh.verdicts.worse}${sh.enough && !sh.sim ? '' : '（樣本不足或含示範資料）'}`;
+  async shadowPromote(id) { return A.signoff(id); },
+  // 上線簽核：變更單附上驗收對照（與影子試跑結果），主管一人核准
+  async signoff(id, reason) { return guard(async () => { await need('agents'); const a = JSON.parse(JSON.stringify(byId('agents', id))), c = await api('GET', '/api/charter?agent=' + encodeURIComponent(id));
+    let note = c.signoff;
+    if (c.decision.tone !== 'ok') {  // 判定不是「可以上線」：要寫例外上線理由，主管核准時看得到（獨立審查 0.27.81）
+      reason = (reason || prompt(`上線簽核判定「${c.decision.state}」。若仍要送出，請寫例外上線理由（主管核准時會看到）：`) || '').trim();
+      if (!reason) throw new Error('沒有填例外上線理由，沒有送出');
+      note += `。⚠ 判定不是「可以上線」，例外上線理由：${reason}`; }
+    if (a.status === '影子試跑') { const sh = await api('GET', '/api/shadow?agent=' + encodeURIComponent(id));
+      note += `。影子試跑：會接手 ${sh.n} 則（示範或後台預覽 ${sh.sim} 則）；回答方式和現行不同 ${sh.changed} 則；答得出來 現行 ${sh.live_ok == null ? '—' : sh.live_ok + '%'} → 影子 ${sh.sh_ok == null ? '—' : sh.sh_ok + '%'}；轉真人 ${sh.live_handoff == null ? '—' : sh.live_handoff + '%'} → ${sh.sh_handoff == null ? '—' : sh.sh_handoff + '%'}；人工評比 影子較好 ${sh.verdicts.better}・差不多 ${sh.verdicts.same}・現行較好 ${sh.verdicts.worse}${sh.enough && !sh.sim ? '' : '（樣本不足或含示範資料）'}`; }
     a.status = '已上架'; return saveDoc('agents', id, a, note); }); },
+  async charterRollback(id) { return guard(async () => { const a = JSON.parse(JSON.stringify(byId('agents', id))), c = await api('GET', '/api/charter?agent=' + encodeURIComponent(id));
+    if (!c.rollback.fired.length) throw new Error('目前沒有觸發回滾條件');
+    a.status = c.rollback.fired.some(r => r.action === '下架') ? '已下架' : '影子試跑';
+    return saveDoc('agents', id, a, '照回滾條件處理：' + c.rollback.fired.map(r => r.cond + ' → ' + r.action).join('；')); }); },
+  async charterLock(id) { return guard(async () => { const a = JSON.parse(JSON.stringify(byId('agents', id)));
+    a.charter = Object.assign({}, a.charter || {}, {locked: {at: new Date().toISOString().slice(0, 10), by: me().name}});
+    return saveDoc('agents', id, a, '鎖定驗收標準（正式測試前）：之後改門檻或關鍵錯誤清單要風控法遵核准'); }); },
+  charterEdit(id) { const a = byId('agents', id), c = a.charter || {}, acc = c.accept || {}, rb = {}; (c.rollback || []).forEach(r => { rb[r.metric] = r; });
+    const ta = (k, label, val, rows, hint) => `<div class="fr tp"><label>${label}</label><div><textarea id="ce_${k}" rows="${rows}">${esc(val)}</textarea>${hint ? `<div class="mut sm">${hint}</div>` : ''}</div></div>`;
+    const num = (k, label, unit) => `<label class="sm">${label} <input type="number" id="ce_a_${k}" value="${esc(acc[k] == null ? '' : acc[k])}" style="width:80px"> ${unit}</label>`;
+    const rbRow = (m, label, op, dv) => { const r = rb[m]; return `<div class="kv2 sm"><label><input type="checkbox" id="ce_r_${m}" ${r ? 'checked' : ''}> ${label}</label>${m === 'critical' ? '' : `${op} <input type="number" id="ce_rv_${m}" value="${esc(r ? r.value : dv)}" style="width:70px"> %`}<select id="ce_ra_${m}">${['改回影子試跑', '下架'].map(x => `<option${(r && r.action) === x ? ' selected' : ''}>${x}</option>`).join('')}</select></div>`; };
+    drawer(closeBtn('編輯需求與驗收卡：' + esc(a.name)) + `<div class="card dt">${c.locked ? '<div class="note">驗收標準已鎖定：改門檻或關鍵錯誤清單會變成高風險變更單，要風控法遵核准。</div>' : ''}
+      ${ta('problem', '要解決什麼', c.problem || '', 3)}${ta('impact', '想看到的成效', c.impact || '', 2)}${ta('out', '不做的事', (c.out_of_scope || []).join('\n'), 3, '一行一項')}
+      ${ta('base', '現行流程基準線', (c.baseline || []).map(b => [b.name, b.value, b.source].join('｜')).join('\n'), 3, '一行一項：名稱｜數值（不知道就留空，畫面標「待行內提供」）｜出處')}
+      ${ta('crit', '關鍵錯誤清單', (c.critical || []).map(k => k.text + '｜' + (k.tests || []).join('、')).join('\n'), 4, '一行一項：說明｜題庫題目代號（多個用頓號）。和風控法遵談定，一題都不能錯')}
+      ${ta('human', '額外的人工檢查點', (c.human || []).join('\n'), 2, '一行一項（高風險轉真人、代辦要同意由設定自動列出，不用寫）')}
+      <div class="fr tp"><label>驗收門檻</label><div class="syn">${num('eval_pass', '驗收題目通過率 ≥', '%')}${num('answer_rate', '答得出來率 ≥', '%')}${num('handoff_rate', '轉真人率 ≤', '%')}${num('shadow_ok', '影子試跑評比 ≥', '%')}${num('min_n', '至少幾則實際問題才判定', '則')}</div></div>
+      <div class="fr tp"><label>回滾條件</label><div>${rbRow('critical', '關鍵錯誤題有任何一題沒過')}${rbRow('answer_rate', '答得出來率', '低於', 70)}${rbRow('handoff_rate', '轉真人率', '高於', 35)}</div></div>
+      ${ta('duty', '值班照做', c.duty || '', 3)}
+      <div class="fr"><label>業務負責人</label><div><input type="text" id="ce_biz" value="${esc((c.owners || {}).biz || '')}"></div></div><div class="fr"><label>技術負責人</label><div><input type="text" id="ce_tech" value="${esc((c.owners || {}).tech || '')}"></div></div>
+      <div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.charterSave(this.dataset.id)" data-id="${esc(id)}">送出覆核</button></div></div>`); },
+  async charterSave(id) { return guard(async () => { const a = JSON.parse(JSON.stringify(byId('agents', id))), old = a.charter || {};
+    const lines = k => $('ce_' + k).value.split('\n').map(x => x.trim()).filter(Boolean), acc = {};
+    ['eval_pass', 'answer_rate', 'handoff_rate', 'shadow_ok', 'min_n'].forEach(k => { const x = $('ce_a_' + k).value.trim(); if (x !== '') acc[k] = +x; });
+    const rollback = [['critical'], ['answer_rate', '<'], ['handoff_rate', '>']].filter(([m]) => $('ce_r_' + m).checked).map(([m, op]) => Object.assign({metric: m, action: $('ce_ra_' + m).value}, op ? {op, value: +$('ce_rv_' + m).value} : {}));
+    const ch = {problem: $('ce_problem').value.trim(), impact: $('ce_impact').value.trim(), out_of_scope: lines('out'),
+      baseline: lines('base').map(l => { const p = l.split('｜'); return {name: (p[0] || '').trim(), value: (p[1] || '').trim(), source: (p[2] || '').trim()}; }),
+      critical: lines('crit').map(l => { const p = l.split('｜'); return {text: (p[0] || '').trim(), tests: (p[1] || '').split(/[、,，\s]+/).map(x => x.trim()).filter(Boolean)}; }),
+      human: lines('human'), accept: acc, rollback, duty: $('ce_duty').value.trim(), owners: {biz: $('ce_biz').value.trim(), tech: $('ce_tech').value.trim()}};
+    if (old.locked) ch.locked = old.locked;
+    a.charter = ch; const r = await saveDoc('agents', id, a, '更新需求與驗收卡'); if (r) $('drawer').classList.remove('on'); return r; }); },
   async agentSave(id) { await guard(async () => { const a = agentRead(); const isNew = !id; if (isNew) { id = a._newId; if (!id) throw new Error('請填代號'); a.identity = 'agent:' + id; }
     delete a._newId; const old = byId('agents', id); if (old && old.prompt.text !== a.prompt.text) a.prompt.version = (old.prompt.version || 1) + 1; await saveDoc('agents', id, a); }); },
   pop(k, v) { S.tab.pop = Object.assign({}, S.tab.pop, {[k]: v}); guard(renderBack); },

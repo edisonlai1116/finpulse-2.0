@@ -45,6 +45,8 @@ REFS = [
     ("agents", "負責的情境", lambda d: _ids(d.get("skills")), "skills"),
     ("agents", "授權的工具", lambda d: _ids(d.get("tools")), "tools"),
     ("agents", "服務的通路", lambda d: _ids(d.get("channels")), "channels"),
+    ("agents", "關鍵錯誤對到的題目", lambda d: [t for c in ((d.get("charter") or {}).get("critical") or []) if isinstance(c, dict) for t in _ids(c.get("tests"))], "tests"),
+    ("tests", "指定的 Agent", lambda d: _ids(d.get("agent")), "agents"),
     ("tools", "可用的通路", lambda d: _ids(d.get("channels")), "channels"),
     ("rules", "推薦內容", lambda d: _ids(d.get("offer")), "offers"),
     ("rules", "適用情境", lambda d: _ids(d.get("contexts")), "skills"),

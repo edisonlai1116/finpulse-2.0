@@ -10,7 +10,7 @@
 import json
 import re
 
-from . import accounts, expr, integrity, reco, report, tools
+from . import accounts, charter, expr, integrity, reco, report, tools
 from .store import now
 
 
@@ -70,6 +70,8 @@ def risk_of(cfg, coll, before, after):
         risk = "高"
     if coll == "rollouts" and after and after.get("status") == "已退回" and (before or {}).get("status") == "灰度中":
         risk = "低"  # 退回是「止血」：讓所有客戶回到核准過的原版，立即生效、不必等覆核（仍留稽核）
+    if coll == "agents" and charter.locked_changed(before, after):  # 驗收標準鎖定後改門檻、關鍵錯誤清單或解鎖：不能邊看結果邊調門檻
+        risk = "高"
     if coll == "users":  # 只能用對話體驗的試用帳號，新增、停用不必覆核；一旦牽涉到其他角色（含把試用帳號升級）仍是高風險
         fo = lambda d: d is None or bool(cfg["roles"].get(d.get("role"), {}).get("front_only"))
         if fo(before) and fo(after):
@@ -287,6 +289,9 @@ def validate(cfg, coll, body, before=_CUR):
             for c in body["channels"]:
                 if c not in cfg["channels"]:
                     raise Invalid(f"通路 {c} 不存在")
+            bad = charter.check(cfg, body)  # 需求與驗收卡（fp/charter.py）
+            if bad:
+                raise Invalid(bad)
             if body["status"] in ("已上架", "影子試跑"):  # 影子試跑也真的會跑：情境用到的工具要先授權
                 for s in body.get("skills", []):
                     missing = [st["tool"] for st in cfg["skills"][s].get("steps", []) if st["tool"] not in body.get("tools", [])]
@@ -449,6 +454,9 @@ def describe(cfg, coll, before, after, store=None):
     diffs = []
     for k in sorted(set(before) | set(after)):
         if before.get(k) == after.get(k):
+            continue
+        if k == "charter":  # 需求與驗收卡：逐欄位白話列出（門檻 80% → 60%），覆核的人才看得出改了什麼（獨立審查 0.27.81）
+            diffs += charter.diff(before.get(k), after.get(k))
             continue
         if k == "text":  # 長文不整段列出，只說改了幾行
             a, b = (before.get(k) or "").split("\n"), (after.get(k) or "").split("\n")

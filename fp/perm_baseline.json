@@ -45,6 +45,7 @@
   "GET /api/cfg/{x}": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/changes": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/changes/{n}/impact": ["admin", "auditor", "data", "manager", "pm", "risk"],
+  "GET /api/charter": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/chat/pending/{x}": ["admin", "auditor", "data", "manager", "pm", "risk", "tester"],
   "GET /api/compliance": ["admin", "auditor", "data", "manager", "pm", "risk"],
   "GET /api/compliance/report": ["admin", "auditor", "data", "manager", "pm", "risk"],
