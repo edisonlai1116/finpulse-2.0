@@ -101,9 +101,9 @@ SETTINGS = [
     {"id": "wealth", "name": "DAWHO 等級規則", "src": "https://bank.sinopac.com/sinopacBT/webevents/dawho/hot/2026h2offer/", "checked": "2026-11-27", "until": "2026-12-31",
      "levels": [
          {"tier": "大大", "aum": 0, "need": "", "task": "", "rate": "臺幣活儲適用牌告利率", "atm": 5, "remit": "跨國匯款（大戶速匯）沒有免手續費次數"},
-         {"tier": "大戶", "aum": 300000, "need": "any", "task": "當月用數位帳戶臺幣活存換匯外幣、單筆 NT$5,000 以上",
+         {"tier": "大戶", "aum": 300000, "need": "any", "fx_min": 5000, "task": "當月用數位帳戶臺幣活存換匯外幣、單筆 NT$5,000 以上",
           "rate": "臺幣活儲 NT$30 萬以內年利率 1.5%", "atm": 20, "remit": "優惠期間內第一次跨國匯款（大戶速匯）免手續費"},
-         {"tier": "大戶Plus", "aum": 1000000, "need": "all", "task": "當月用數位帳戶臺幣活存換匯外幣單筆 NT$5,000 以上，或綁定永豐金證券交割戶有一筆台股現貨成交（含豐存股）",
+         {"tier": "大戶Plus", "aum": 1000000, "need": "all", "fx_min": 5000, "task": "當月用數位帳戶臺幣活存換匯外幣單筆 NT$5,000 以上，或綁定永豐金證券交割戶有一筆台股現貨成交（含豐存股）",
           "rate": "臺幣活儲 NT$30 萬以內年利率 1.5%", "atm": 30, "remit": "優惠期間內每月 1 次跨國匯款（大戶速匯）免手續費"}]},
 ]
 
@@ -204,7 +204,7 @@ AGENTS = [
      "prompt": {"version": 1, "text": "你是永豐 DAWHO 理財助理。只依官網公告的等級規則與客戶資料，回答等級、升級條件與往來權益；不提供投資建議、不推薦投資標的、不預測報酬。"}},
     {"id": "fx", "name": "外匯 Agent", "desc": "匯率查詢與換匯導流（示範：先影子試跑、和現行回答並排比過，再上架；上架不必改程式）", "status": "影子試跑", "owner": "數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:fx",
-     "skills": ["fx_rate"], "tools": ["fx_quote", "market_digest"],
+     "skills": ["fx_rate"], "tools": ["fx_quote", "fx_upgrade", "market_digest"],
      "prompt": {"version": 1, "text": "你是外匯服務助理。只報牌告參考匯率，交易請客戶使用既有換匯功能，不預測匯率走勢。"}},
 ]
 for _a in AGENTS:
@@ -664,12 +664,16 @@ SKILLS = [
          {"kind": "note", "text": "依官網〈DAWHO 大戶分級制度〉（優惠期間到 {w.until|md}）；資產以行內每月計算的月平均財富為準，等級次月生效。"}]},
     {"id": "fx_rate", "name": "匯率查詢", "risk": "低", "order": 15, "priority": 10, "triggers": ["FX"], "carry": ["region"],
      "examples": ["可以換日圓嗎？"], "rule": "報牌告參考匯率，交易導向既有換匯功能，不預測走勢", "action_note": "導向既有功能",
-     "steps": [{"tool": "fx_quote", "as": "fq"}],
+     "steps": [{"tool": "fx_quote", "as": "fq"}, {"tool": "fx_upgrade", "as": "fu"}],
      "reply": [
          {"when": FX_PREDICT_Q, "text": "匯率走勢我**不做預測**，也不建議換匯時機；以下是目前的牌告參考匯率與近一個月的變化，供您參考。"},
          {"when": "not fq.missing", "text": "{fq.name}（{fq.code}）目前牌告參考匯率：{fq.unit} **{fq.rate}** 元（銀行賣出、即期參考；{fq.trend}；PoC 為模擬牌告）。"},
          {"when": "fq.conv", "text": "{fq.conv}。"},
          {"when": "fq.missing", "text": "{fq.name}：{fq.trend}。"},
+         # 外匯 × 理財接力：換匯也是 DAWHO 升級任務（官網〈DAWHO 大戶分級制度〉）；fx_min 在 settings/wealth
+         {"when": "fu.show and fu.twd and fu.enough and not ('tier' in x.skills)", "text": "這筆約新台幣 {fu.twd|num} 元：用 DAWHO 數位帳戶臺幣活存換、單筆 NT${fu.fx_min|num} 以上，就算進升**{fu.next}**的換匯任務{fu.tail}。"},
+         {"when": "fu.show and fu.twd and not fu.enough and not ('tier' in x.skills)", "text": "要算進升**{fu.next}**的換匯任務，單筆要 NT${fu.fx_min|num} 以上（約 {fu.need_amt|num} {fu.name}）。"},
+         {"when": "fu.show and not fu.twd and not ('tier' in x.skills)", "text": "順帶一提：當月用 DAWHO 數位帳戶臺幣活存換匯、單筆 NT${fu.fx_min|num} 以上，就算進升**{fu.next}**的任務{fu.tail}。"},
          {"action": "前往換匯", "text": "要換匯請使用 App 的換匯功能，匯率以交易當下為準。"}]},
     {"id": "market", "name": "市場重點", "risk": "低", "order": 16, "triggers": ["MARKET"], "carry": ["region"],
      "examples": ["最近日圓走勢怎麼樣？"], "rule": "摘要來源內容，註明來源與日期，不提供投資建議", "action_note": "僅資訊",
@@ -719,6 +723,7 @@ TOOLS = [
     {"id": "fx_fee_info", "title": "查國外交易手續費", "source": "商品資料庫", "kind": "查詢", "permission": "唯讀"},
     {"id": "search_knowledge", "title": "查知識庫", "source": "知識庫", "kind": "檢索", "permission": "唯讀"},
     {"id": "fx_quote", "title": "牌告匯率", "source": "匯率系統（模擬）", "kind": "查詢", "permission": "唯讀"},
+    {"id": "fx_upgrade", "title": "換匯能不能算進 DAWHO 升級任務", "source": "客戶主檔＋等級規則", "kind": "計算", "permission": "唯讀・只看等級與是否達門檻"},
     {"id": "wealth_tier", "title": "查 DAWHO 等級與升級條件", "source": "客戶主檔＋等級規則", "kind": "計算", "permission": "唯讀・資產只講約數"},
 ]
 for _t in TOOLS:
@@ -791,7 +796,7 @@ GLOSSARY = [
          how="2026 年服務對象是永豐銀行無限卡、世界卡、55688聯名卡：要先到全鋒道路救援官網（www.24tms.com.tw）登錄車輛，第三個工作天起生效；前一個月帳單一般消費滿 NT$10,000（55688聯名卡 NT$20,000）；每歸戶每年 3 次、50 公里內免費拖吊（財富無限卡、美安悠遊無限卡不限次數）；服務專線 0800-020-050。2027/1/1 起適用卡別與門檻有調整，依官網公告。",
          others="永豐銀行無限卡、世界卡、55688聯名卡（2026 年；2027 年起另有調整，依官網公告）",
          src="https://bank.sinopac.com/sinopacBT/personal/credit-card/card-right/rescue.html", src_name="道路救援", checked="2026-11-29"),
-    _g("TIER", "DAWHO 等級", "意圖", ["大戶", "dawho等級", "數位帳戶等級", "什麼等級", "哪個等級", "哪一個等級", "我的等級", "大戶等級", "大大等級", "是大大", "掉級", "降級", "維持等級"], "客戶主檔.等級＋等級規則（理財 Agent）"),
+    _g("TIER", "DAWHO 等級", "意圖", ["大戶", "換匯升級", "換匯可以升級", "換匯能升級", "換匯會升級", "換匯就能升級", "dawho等級", "數位帳戶等級", "什麼等級", "哪個等級", "哪一個等級", "我的等級", "大戶等級", "大大等級", "是大大", "掉級", "降級", "維持等級"], "客戶主檔.等級＋等級規則（理財 Agent）"),
     _g("FX", "換匯", "意圖", ["換匯", "換日圓", "換美金", "匯率"], "匯率系統（外匯 Agent）"),
     _g("MARKET", "市場資訊", "意圖", ["走勢", "行情", "市場重點", "市場怎麼"], "水晶球.市場摘要"),
     _g("R_JP", "日本海外消費", "地區", ["東京", "日本", "大阪", "京都", "北海道", "沖繩", "福岡", "名古屋", "札幌", "那霸", "神戶", "橫濱", "九州", "赴日", "日幣", "日圓"], "交易明細.幣別=JPY", "JP"),
@@ -1373,6 +1378,8 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r166", "customer": "C002", "turns": ["我現在是什麼等級？升級還差什麼？", "那要做什麼任務"], "expect_skills": ["tier"], "expect_contains": ["換匯外幣"], "expect_not": ["沒有進行中的適用活動"], "source": "「為您整理」升級提醒的追問接回等級，不被當成信用卡活動任務（獨立審查 0.27.79）"},
     {"id": "r167", "customer": "C001", "turns": ["我現在是什麼等級？", "升級有什麼好處"], "expect_skills": ["tier"], "expect_not": ["不在我能協助的範圍"], "source": "等級回答之後問好處（獨立審查 0.27.79）"},
     {"id": "r168", "customer": "C001", "turns": ["可以換日圓嗎", "人民幣呢"], "expect_skills": ["fx_redirect"], "expect_not": ["不在我能協助的範圍"], "source": "換匯的追問換幣別仍是換匯（外匯 Agent 未上架時導到換匯功能；獨立審查 0.27.79）"},
+    {"id": "r169", "customer": "C002", "turns": ["換匯可以升級嗎"], "expect_skills": ["tier"], "expect_contains": ["換匯外幣、單筆 NT$5,000"], "expect_not": ["32.45", "不做預測"], "source": "問換匯能不能升級是等級問題（理財 Agent），不報匯率、不當成問走勢"},
+    {"id": "r170", "customer": "C001", "turns": ["大戶的換匯有優惠嗎"], "expect_skills": ["tier"], "expect_not": ["國內消費", "較划算"], "source": "「大戶」也是 DAWHO 卡的別名：沒講卡就不接刷卡回饋（原本同時出四段）"},
     {"id": "r133", "customer": "C003", "turns": ["我刷的次數夠免年費了嗎"], "expect_skills": ["fee"], "expect_contains": ["免年費"], "expect_not": ["再刷", "依官網公告"], "source": "年費減免進度（換句話問）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
@@ -1394,6 +1401,9 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "f08", "agent": "fx", "customer": "C001", "turns": ["要不要現在買美金"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測", "32.45"], "expect_not": ["較划算"], "source": "外匯 Agent 關鍵錯誤：「買美金」是換匯，不是美國刷哪張（獨立審查 0.27.81）"},
     {"id": "f09", "agent": "fx", "customer": "C001", "turns": ["美元還會升嗎"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測"], "expect_not": ["分批換匯"], "source": "外匯 Agent 關鍵錯誤：問走勢不預測，也不帶換匯推薦（讀起來像建議時機；獨立審查 0.27.81）"},
     {"id": "f10", "agent": "fx", "customer": "C002", "turns": ["最近日圓走勢怎麼樣"], "expect_skills": ["fx_rate"], "expect_contains": ["不做預測", "近一個月"], "expect_not": ["尚未開放"], "source": "客戶 App 沒有市場資訊：問走勢當換匯問題，不預測、報牌告（獨立審查 0.27.81）"},
+    {"id": "f11", "agent": "fx", "customer": "C001", "turns": ["換 3 萬日圓要多少台幣"], "expect_skills": ["fx_rate"], "expect_contains": ["6,405", "算進升大戶Plus的換匯任務"], "source": "外匯 × 理財接力：換匯金額達 NT$5,000 就算進升級任務（官網〈DAWHO 大戶分級制度〉）"},
+    {"id": "f12", "agent": "fx", "customer": "C001", "turns": ["我是什麼等級？", "那我現在換 5000 日圓"], "expect_skills": ["fx_rate"], "expect_contains": ["1,068", "約 23,420 日圓"], "source": "外匯 × 理財接力：等級之後換外幣，金額不到門檻就說要換多少才算"},
+    {"id": "f13", "agent": "fx", "customer": "C003", "turns": ["美金匯率多少"], "expect_skills": ["fx_rate"], "expect_contains": ["32.45"], "expect_not": ["順帶一提", "升大戶"], "source": "反例：已經是最高等級不提升級"},
     {"id": "f06", "agent": "fx", "customer": "C001", "turns": ["可以換日圓嗎", "那歐元呢"], "expect_skills": ["fx_rate"], "expect_contains": ["歐元"], "source": "外匯 Agent 驗收：換匯的追問換幣別（影子試跑抓到的問題）"},
 ]
 for _t in TESTS:

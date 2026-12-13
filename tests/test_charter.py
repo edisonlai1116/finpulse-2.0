@@ -36,7 +36,7 @@ class CharterTest(unittest.TestCase):
         cfg = self.s.snapshot()
         v = charter.view(self.s, cfg, "fx")
         self.assertEqual(v["phase"], "上線前驗收")
-        self.assertEqual(v["tests"]["n"], 10)
+        self.assertEqual(v["tests"]["n"], 13)
         self.assertEqual(v["decision"]["state"], "證據還不夠")
         self.assertIn("上線簽核【證據還不夠】外匯 Agent", v["signoff"])
 
@@ -145,6 +145,22 @@ class CharterTest(unittest.TestCase):
         self.assertNotIn("不做預測", runtime.reply_text(r))
         r = runtime.turn(self.s, "C001", "最近日圓走勢怎麼樣？", channel="staff", log=False)
         self.assertEqual(r["meta"]["skills"], ["market"])
+
+    def test_fx_wealth_relay(self):
+        """外匯 × 理財接力：換匯金額對到 DAWHO 升級任務；沒有行銷同意不說；客戶主檔查不到只是不講這句、匯率照答。"""
+        from fp import charter as ch, connectors as cn
+        cfg = ch.as_published(self.s.snapshot(), "fx")
+        r = runtime.turn(self.s, "C001", "換 3 萬日圓要多少台幣", channel="cust", cfg=cfg, log=False)
+        self.assertIn("算進升大戶Plus的換匯任務", runtime.reply_text(r))
+        c2 = copy.deepcopy(cfg)
+        c2["mock_customers"]["C001"]["consent"] = False
+        r = runtime.turn(self.s, "C001", "換 3 萬日圓要多少台幣", channel="cust", cfg=c2, log=False)
+        self.assertNotIn("升大戶Plus", runtime.reply_text(r))
+        bank = cn.MockBank(cfg, down={"cif": "演練"})
+        r = runtime.turn(self.s, "C001", "換 3 萬日圓要多少台幣", channel="cust", cfg=cfg, log=False, bank=bank)
+        txt = runtime.reply_text(r)
+        self.assertIn("6,405", txt)
+        self.assertNotIn("升大戶Plus", txt)
 
     def test_validate_and_locked_risk(self):
         """送單檢查：門檻範圍、題目要存在、回滾條件格式；鎖定後改門檻、改關鍵錯誤、解鎖是高風險；只改說明仍是中風險。"""

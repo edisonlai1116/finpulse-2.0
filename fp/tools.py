@@ -1064,6 +1064,63 @@ def fx_quote(ctx):
     return dict(q, code=code, name=FX_NAMES.get(code, code), unit=f"1 {FX_NAMES.get(code, code)}約兌新台幣", missing=False, conv=conv)
 
 
+@tool("fx_upgrade")
+def fx_upgrade(ctx):
+    """外匯 × 理財接力：這筆換匯能不能算進 DAWHO 升級任務（settings/wealth 各級的 fx_min＝換匯單筆門檻，官網〈DAWHO 大戶分級制度〉）。
+    客戶講了金額就換算成台幣看夠不夠、不夠要換多少外幣；沒講金額就提醒門檻。只在換匯「單獨就能升級」時說
+    （下一級是「任一項」，或「全部」但資產已達門檻）；問匯率會不會漲、何時換不說（讀起來像在建議時機）；沒有行銷同意不說。
+    客戶主檔查不到只是不講這一句，匯率照答（ctx.soft）。"""
+    none = {"show": False}
+    t = ctx.text or ""
+    if any(w in t for w in FX_PREDICT_WORDS):
+        return none
+    rules = (ctx.cfg.get("settings") or {}).get("wealth") or {}
+    if rules.get("until") and str(rules["until"]) < ctx.today:
+        return none  # 優惠期間過了：等級規則要重新查核官網，不主動提
+    p, down = ctx.soft(None, ctx.bank.profile, ctx.cid)
+    if down or not p or not p.get("consent"):
+        return none
+    levels = [x for x in rules.get("levels") or [] if isinstance(x, dict)]
+    names = [x.get("tier") for x in levels]
+    if p.get("tier") not in names:
+        return none
+    i = names.index(p["tier"])
+    if i + 1 >= len(levels):
+        return none
+    nxt = levels[i + 1]
+    fx_min = nxt.get("fx_min")
+    if not isinstance(fx_min, (int, float)) or isinstance(fx_min, bool) or fx_min <= 0 or guards.doc_inject(ctx.cfg, nxt, skip=("tier", "need")):
+        return none
+    aum = int(sum(v for v in (p.get("assets") or {}).values() if isinstance(v, (int, float))))
+    gap = max(0, int(nxt.get("aum") or 0) - aum)
+    if nxt.get("need") == "all" and gap:
+        return none  # 資產還不到：光換匯升不了，不講
+    code, amt, q = _fx_amount(ctx)
+    twd = round(amt * q["rate"]) if (amt and q) else 0
+    ctx.access("客戶主檔", "DAWHO 等級（換匯能不能算進升級任務）", f"{p['tier']} → {nxt.get('tier')}")
+    return {"show": True, "next": nxt.get("tier"), "fx_min": int(fx_min), "twd": twd, "enough": bool(twd) and twd >= fx_min,
+            "need_amt": int(-(-fx_min // q["rate"])) if q and q.get("rate") else 0, "name": FX_NAMES.get(code, code),
+            "tail": "（本月完成，下個月就升級）" if (nxt.get("need") == "any" or not gap) else ""}
+
+
+FX_PREDICT_WORDS = ("漲", "跌", "走勢", "趨勢", "適合", "時機", "什麼時候", "該換", "要不要", "升值", "會升", "升嗎", "貶", "划算", "便宜")
+
+
+def _fx_amount(ctx):
+    """問題講的幣別與金額：(代碼, 外幣金額或 0, 牌告)。"""
+    said = currency_in(ctx.text or "")
+    code = said[0] if said else {"JP": "JPY", "KR": "KRW", "EU": "EUR", "US": "USD"}.get(ctx.region, "USD")
+    q = ctx.cfg["settings"]["business"]["fx"].get(code)
+    amt = 0
+    if said and q:
+        m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(萬|千)?\s*" + re.escape(said[1]), ctx.text or "")
+        if m:
+            amt = float(m.group(1).replace(",", "")) * {"萬": 10000, "千": 1000}.get(m.group(2) or "", 1)
+            if not 0 < amt < 1e10:
+                amt = 0
+    return code, amt, q
+
+
 CURRENCY_WORDS = (("日圓", "JPY"), ("日幣", "JPY"), ("日元", "JPY"), ("韓元", "KRW"), ("韓幣", "KRW"), ("美元", "USD"), ("美金", "USD"), ("歐元", "EUR"),
                   ("人民幣", "CNY"), ("港幣", "HKD"), ("英鎊", "GBP"), ("澳幣", "AUD"), ("瑞士法郎", "CHF"), ("新加坡幣", "SGD"), ("泰銖", "THB"))
 

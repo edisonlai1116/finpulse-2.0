@@ -476,7 +476,11 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         U["hits"].append({"id": "FX", "name": gl0["FX"]["name"], "kind": "意圖", "said": tools.currency_in(q_text)[1], "value": gl0["FX"].get("value")})
         U["ids"].append("FX")
         U["kinds"].append("意圖")
-    if "FX" in U["ids"] and tools.currency_in(q_text) and not CARD_CUES.search(q_text):
+    if "FX" in U["ids"] and "TIER" in U["ids"] and not tools.currency_in(q_text):
+        # 「換匯可以升級嗎」「大戶的換匯有優惠嗎」：問的是等級（理財 Agent 會講換匯任務並給換匯按鈕），不用再報一次美元匯率
+        U["hits"] = [h for h in U["hits"] if h["id"] != "FX"]
+        U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]
+    if "FX" in U["ids"] and not CARD_CUES.search(q_text) or ("TIER" in U["ids"] and "換匯" in q_text and not CARD_CUES.search(q_text)):
         # 講幣別又沒講卡（「現在適合換港幣嗎」「要不要現在買美金」）：是換匯，不是辦卡推薦或刷哪張（獨立審查 0.27.81）
         U["hits"] = [h for h in U["hits"] if h["id"] not in FX_NOT]
         U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]

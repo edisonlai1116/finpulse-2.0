@@ -51,6 +51,7 @@ HINTS = {
     "customer_profile": ("查客群與近兩個月消費結構（只取級距）", {}),
     "market_digest": ("取最新一則市場摘要（僅供參考，不是投資建議）", {"topic": _REGION}),
     "fx_quote": ("查牌告參考匯率", {"region": _REGION}),
+    "fx_upgrade": ("看客戶這筆換匯能不能算進 DAWHO 升級任務（換算台幣、單筆門檻；問題要帶幣別與金額）", {}),
     "wealth_tier": ("查客戶的 DAWHO 數位帳戶等級（大大／大戶／大戶Plus）、資產約數、升下一級還差什麼與升級後的往來權益（官網規則）", {}),
     "search_knowledge": ("查知識庫（商品權益、活動辦法、常見問題）。query 寫要查的重點，例如「幣倍卡 機場貴賓室」", {"query": {"type": "string", "description": "要查的重點，30 字內"}}),
 }
