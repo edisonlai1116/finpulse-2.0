@@ -1280,6 +1280,9 @@ def _chat_final(req, cid, text, chan, sid, seen, tp, preview=None, polish=True, 
                            shadow_sim=not (getattr(req, "user", None) or {}).get("front_only") or (demo and req.auth_mode == "demo"))  # 影子試跑：後台同仁預覽與示範腳本算模擬，不算實際問題
     if demo and res.get("conv_id") and req.auth_mode == "demo":  # 示範腳本自動送出的問題：照常記知識缺口，但成效報告算成模擬、不算實際對話（審查 U10）
         STORE.x("UPDATE conversations SET simulated=1 WHERE id=?", (res["conv_id"],))
+    if res.get("conv_id") and (not (getattr(req, "user", None) or {}).get("front_only") or demo):
+        # 示範腳本與後台同仁預覽：這一則記的推薦曝光（提醒、回覆按鈕）算模擬，之後的點擊、完成跟著它（獨立審查）
+        STORE.x("UPDATE reco_funnel SET simulated=1 WHERE conv_id=?", (res["conv_id"],))
     if preview and res.get("conv_id"):
         _keep_preview(res, preview)
     _otlp_push(res["conv_id"])

@@ -482,7 +482,7 @@ async def main():
         await pg.evaluate("A.tabs('reco','f')")
         await settle()
         await pg.evaluate("A.funnelSim()")
-        await pg.wait_for_function("document.querySelector('#main').innerText.includes('各推薦規則的成效') && document.querySelector('#main').innerText.includes('示範資料')", timeout=60000)
+        await pg.wait_for_function("document.querySelector('#main').innerText.includes('各推薦規則與 Agent 回覆的成效') && document.querySelector('#main').innerText.includes('示範資料')", timeout=60000)
         await settle()
         main = await pg.inner_text("#main")
         assert "推薦漏斗" in main and "該看哪裡" in main and "推薦帶來的業務" in main, main[:800]

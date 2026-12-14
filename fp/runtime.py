@@ -154,6 +154,9 @@ def _run_skill(ctx, agent, skill, env, funcs, out):
                 a = expr.render(item["action"], row, funcs)
                 if a and a not in out["actions"]:
                     out["actions"].append(a)
+                if a and item.get("offer") and a not in out.setdefault("action_offers", {}):
+                    # 回覆裡的導流按鈕也是推薦（例如外匯／理財 Agent 說「換匯也算進升級任務」＋「前往換匯」）：記進成效漏斗，規則記成「skill:情境代號」
+                    out["action_offers"][a] = {"offer": item["offer"], "skill": skill["id"]}
             if item.get("guard"):
                 gtxt = expr.render(item["guard"], row, funcs)
                 if gtxt and gtxt not in out["guards"]:
@@ -424,6 +427,7 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     session["shown"] += [o for o in seen_offers if o and o not in session["shown"]]  # 客戶是點主動提醒進來的：同一件事不要在回覆後又推一次
 
     out = {"blocks": [], "actions": [], "calcs": [], "guards": []}
+    seg_tone = ("", "", [])
     g = guards.flags(cfg)
     trace = {"understand": {}, "route": {}, "accesses": [], "calcs": [], "reco": {"picked": None, "excluded": []}, "guards": [], "usage": {}}
     proactive, insight, handoff, blocked = None, None, False, False
@@ -724,6 +728,12 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 trace["reco"]["excluded"].append({"offer": proactive["offer"], "reason": "這一題的回答已經講到（" + "、".join(dup[:3]) + "），不再重複提醒"})
                 session["shown"].append(proactive["offer_id"])
                 proactive = None
+            ofs = cfg.get("offers") or {}
+            pg = funnel.goal(ofs.get(proactive["offer_id"])) if proactive else ""
+            same = [a for a, v in (out.get("action_offers") or {}).items() if pg and channel == "cust" and v["offer"] in ofs and (funnel.goal(ofs[v["offer"]]) in pg or pg in funnel.goal(ofs[v["offer"]]))]
+            if proactive and same:  # 回覆的按鈕已經是同一件事（「前往換匯」vs 推「線上換匯優惠」）：不再多一顆重複的推薦，成效也不會一筆算兩次（獨立審查）
+                trace["reco"]["excluded"].append({"offer": proactive["offer"], "reason": f"回覆裡的「{same[0]}」已經帶客戶去{pg}，不再重複推薦"})
+                proactive = None
             if proactive:
                 session["shown"].append(proactive["offer_id"])
         if g.get("no_fx_push") and U["region"] and not x["fx_intent"] and not soft(False, customer.get, "fx_account") and "overseas" in skills_run:
@@ -978,7 +988,12 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     speech = voice.spoken(out["blocks"], actions, looked_up=bool(ctx.accesses) and not out_scope, risk=risk) if channel == "cust" else ""  # 語音對話要唸的口語版（畫面照舊）
     if hand:
         trace["agent_handoff"] = hand
+    offers_cfg = cfg.get("offers") or {}
+    # 回覆按鈕算推薦的條件和主動提醒一樣：客戶 App、客戶有行銷同意、這段對話沒進入不推銷（盜刷、客訴後）、這一則不是高風險；不符合的照樣有按鈕，只是不算推薦（獨立審查）
+    relay_ok = channel == "cust" and bool(soft(False, customer.get, "consent")) and not session.get("quiet") and risk != "高" and not handoff
+    act_offers = {a: v for a, v in (out.get("action_offers") or {}).items() if a in actions and v["offer"] in offers_cfg} if relay_ok else {}
     reply = {"blocks": out["blocks"], "actions": actions, "proactive": proactive, "insight": insight, "speech": speech,
+             "action_offers": {a: {"offer": v["offer"], "goal": funnel.goal(offers_cfg[v["offer"]])} for a, v in act_offers.items()},
              "agent_handoff": {k: hand[k] for k in ("from", "to", "carried")} if hand else None,
              "carried": trace.get("carried") if not hand else None,  # 同一個 Agent 沿用前面講過的（沒有換手時也讓客戶知道用了哪個數字）
              "sources": shown_sources(cfg, channel, [a["source"] for a in ctx.accesses]), "made_by": made_by, "quiet": bool(session.get("quiet"))}
@@ -1035,6 +1050,8 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
             funnel.shown(store, cid, proactive["offer_id"], proactive["rule_id"], seg_tone[0], seg_tone[1], "staff" if channel == "staff" else "chat", conv_id, simulated, arm, seg_tone[2])
             if arms:
                 ab_rollout.log(store, cfg, cid, "offers", proactive["offer_id"], "shown", conv_id, simulated)
+        for a, v in act_offers.items():  # Agent 回覆裡帶推薦目標的按鈕（「前往換匯」）：看到也算一次推薦曝光，點了、完成了算這個情境帶來的
+            funnel.shown(store, cid, v["offer"], funnel.SKILL_RULE + v["skill"], seg_tone[0], seg_tone[1], "staff" if channel == "staff" else "chat", conv_id, simulated, "", seg_tone[2])
         if arms:  # 看過試用中那則內容的客戶，這則對話算進比較（服務有沒有變差）
             for rr in ab_rollout.active(cfg):  # 情境回覆的分批上線：改過的句子真的出現在這一則（新版或原版那一句）＝看到那一組的說法
                 if rr["coll"] == "skills" and rr["target"] in skills_run and ab_rollout.reply_idx(base_cfg, rr) & out.get("_shown", {}).get(rr["target"], set()):

@@ -49,6 +49,7 @@ REFS = [
     ("tests", "指定的 Agent", lambda d: _ids(d.get("agent")), "agents"),
     ("tools", "可用的通路", lambda d: _ids(d.get("channels")), "channels"),
     ("rules", "推薦內容", lambda d: _ids(d.get("offer")), "offers"),
+    ("skills", "回覆按鈕記成效的推薦內容", lambda d: [i.get("offer") for i in d.get("reply") or [] if isinstance(i, dict) and isinstance(i.get("offer"), str) and i.get("offer")], "offers"),
     ("rules", "適用情境", lambda d: _ids(d.get("contexts")), "skills"),
     ("nudges", "推薦內容", lambda d: _ids(d.get("offer")), "offers"),
     ("talks", "相關的推薦內容", lambda d: _ids(d.get("offer")), "offers"),

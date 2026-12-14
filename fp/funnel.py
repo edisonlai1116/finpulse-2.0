@@ -3,7 +3,8 @@
 PM 在「推薦與文案 → 成效」看得到「哪條規則最有效、哪個客群沒反應、哪條是點了卻沒辦」，看到問題直接開分批上線試新文案。
 
 - 紀錄（reco_funnel 表，定義在 fp/store.py）：每一列是一位客戶在某個階段碰到某則推薦。
-  - 看到（shown）：對話裡的主動提醒、App 首頁的推薦。同一位客戶、同一則推薦、同一條規則、同一個地方一天只記一次（重新整理不灌水）。
+  - 看到（shown）：對話裡的主動提醒、App 首頁的推薦，以及 Agent 回覆裡帶推薦目標的導流按鈕（情境回覆項目設了 offer，
+    例如外匯／理財 Agent 說「換匯也算進升級任務」＋「前往換匯」；規則欄記成 skill:情境代號，畫面顯示「對話回覆：情境名稱」）。同一位客戶、同一則推薦、同一條規則、同一個地方一天只記一次（重新整理不灌水）。
   - 點擊（click）：沿用這位客戶最近一次「看到」這則推薦時的規則、客群、語氣、分組；沒看到過就點的記成「沒經過推薦」，不算進任何規則。
   - 轉換（convert）：App 回報客戶送出申辦、完成登錄或預約（/v1/events type=conversion）。點擊後 N 天內（settings/poc.funnel.window_days）
     才算這條推薦帶來的（業界常用的「點擊後歸因」）；沒點過推薦的轉換另計「其他管道」。同一位客戶同一則推薦在歸因期內只算一次。
@@ -23,6 +24,23 @@ STAGE_NAME = {"shown": "看到", "click": "點擊", "convert": "轉換"}
 GOAL_BY_TYPE = {"卡片": "申辦", "活動": "完成登錄", "服務": "使用", "貸款": "申請"}  # 推薦內容沒寫 goal 時，依類型說「轉換」是什麼
 DEFAULT = {"min_shown": 30, "window_days": 7, "days": 30}
 VIA = {"chat": "對話裡的提醒", "staff": "行員助理", "home": "App 首頁", "app": "App 回報"}
+
+SKILL_RULE = "skill:"  # 回覆裡的導流按鈕：rule 欄記 skill:情境代號（和推薦規則代號分開，規則代號不會有冒號）
+
+
+def rule_info(cfg, rid):
+    """規則代號 → (白話名稱, 推的內容代號, 能不能開分批上線試新文案)。回覆按鈕的「規則」是情境：名稱寫哪個 Agent 的哪個情境，文案在情境回覆裡改。"""
+    if rid.startswith(SKILL_RULE):
+        sid = rid[len(SKILL_RULE):]
+        sk = (cfg.get("skills") or {}).get(sid) or {}
+        ag = next((a.get("name", "") for a in (cfg.get("agents") or {}).values() if sid in (a.get("skills") or [])), "")
+        oid = next((i.get("offer") for i in sk.get("reply") or [] if isinstance(i, dict) and i.get("offer")), "")
+        return "對話回覆：" + (sk.get("name") or sid + "（已刪除）") + (f"（{ag}）" if ag else ""), oid, False
+    r = (cfg.get("rules") or {}).get(rid)
+    if not r:
+        return rid + "（已刪除）", "", False
+    return r.get("name", rid), r.get("offer", ""), True
+
 
 def settings(cfg):
     return dict(DEFAULT, **(((cfg.get("settings") or {}).get("poc") or {}).get("funnel") or {}))
@@ -88,11 +106,10 @@ def convert(store, cfg, cid, oid, via="app", simulated=None):
     if store.q("SELECT 1 FROM reco_funnel WHERE customer_id=? AND offer=? AND stage='convert' AND at>=? LIMIT 1", (cid, oid, since)):
         return {"counted": False, "reason": "這位客戶最近已經算過一次", "goal": goal(offer)}
     c = _last(store, cid, oid, "click", since)
-    sim = c["simulated"] if c else bool(simulated)
+    sim = bool(c and c["simulated"]) or bool(simulated)  # 點擊時是模擬，或這次是示範／後台同仁按的：都算模擬（只能往模擬標，不能把模擬洗成實際）
     rid = c["rule"] if c else ""
     _ins(store, "convert", cid, oid, rid, c["seg"] if c else "", c["tone"] if c else "", c["arm"] if c else "", via, None, sim, c["tags"] if c else "")
-    rule = (cfg.get("rules") or {}).get(rid) or {}
-    return {"counted": True, "goal": goal(offer), "rule": rule.get("name", ""), "rule_id": rid, "attributed": bool(rid), "simulated": bool(sim)}
+    return {"counted": True, "goal": goal(offer), "rule": rule_info(cfg, rid)[0] if rid else "", "rule_id": rid, "attributed": bool(rid), "simulated": bool(sim)}
 
 
 # ---------------------------------------------------------------- 彙總
@@ -150,22 +167,26 @@ def board(store, cfg, days=None):
         rid = rid[0]
         if not rid:
             continue
-        r = rules.get(rid) or {"name": rid + "（已刪除）", "offer": ""}
-        o = offers.get(r.get("offer")) or {}
+        name, oid, can_try = rule_info(cfg, rid)
+        r = rules.get(rid) or {}
+        o = offers.get(oid) or {}
         c = _cell(d, min_n)
         segs = sorted(({"seg": k[1] or "（未分群）", "kind": "客群", **_cell(v, min_n)} for k, v in by_rs.items() if k[0] == rid), key=lambda x: -x["shown"])
         segs += sorted(({"seg": t, "kind": "標籤", **_cell(by_tag[t][(rid,)], min_n)} for t in tag_names if (rid,) in by_tag[t]), key=lambda x: -x["shown"])
         for x in segs:
             x["cold"] = _cold(x, c)
-        out_rules.append(dict(c, id=rid, name=r["name"], offer_id=r.get("offer", ""), offer=o.get("name", ""), goal=goal(o), type=o.get("type", ""),
-                              enabled=r.get("enabled", True), trying=r.get("offer") in active, segs=segs))
+        out_rules.append(dict(c, id=rid, name=name, offer_id=oid if can_try else "", offer=o.get("name", ""), goal=goal(o), type=o.get("type", ""),
+                              enabled=r.get("enabled", True), trying=can_try and oid in active, segs=segs, reply=not can_try))
     out_rules.sort(key=lambda x: (-(x["rate"] or 0) if x["enough"] else 1, -x["shown"]))
     seg_rows = sorted(({"seg": k[0] or "（未分群）", "kind": "客群", **_cell(v, min_n)} for k, v in by_seg.items()), key=lambda x: -x["shown"])
     seg_rows += sorted(({"seg": t, "kind": "標籤", **_cell(v, min_n)} for t, v in tag_tot.items() if v.get("shown")), key=lambda x: -x["shown"])
     tone_rows = sorted(({"tone": k[0] or "（未記）", **_cell(v, min_n)} for k, v in by_tone.items() if k[0]), key=lambda x: -x["shown"])
+    relay = {r["stage"]: r["n"] for r in store.q("SELECT stage, COUNT(DISTINCT customer_id) n FROM reco_funnel WHERE at>=? AND rule LIKE ? GROUP BY stage", (since, SKILL_RULE + "%"))}
+    relay_sim = store.q("SELECT COUNT(*) n FROM reco_funnel WHERE at>=? AND rule LIKE ? AND simulated=1", (since, SKILL_RULE + "%"))[0]["n"]
     unattributed_click = store.q("SELECT COUNT(DISTINCT customer_id) n FROM reco_funnel WHERE at>=? AND rule='' AND stage='click'", (since,))[0]["n"]
     return {"days": days, "min_shown": min_n, "window_days": int(st["window_days"]), "total": total,
             "goals": [{"goal": g, "reco": v["推薦帶來"], "other": v["其他管道"]} for g, v in sorted(goals.items(), key=lambda e: -sum(e[1].values()))],
+            "relay": {"shown": relay.get("shown", 0), "click": relay.get("click", 0), "convert": relay.get("convert", 0), "sim": relay_sim},
             "rules": out_rules, "segments": seg_rows, "tones": tone_rows, "unattributed_click": unattributed_click,
             "insights": insights(out_rules, total, min_n), "simulated": tot.get("sim", 0), "trying": sorted(active),
             "how": f"以人數計：同一位客戶看到幾次都算一人。點擊後 {int(st['window_days'])} 天內完成才算推薦帶來的；看到的人數未達 {min_n} 人標「樣本不足」，不下結論。"}
@@ -182,8 +203,10 @@ def _cold(cell, rule):
 
 
 def insights(rules, total, min_n):
-    """白話的「該看哪裡」：最有效的規則、哪個客群沒反應、哪條點了卻沒辦。只看樣本夠的格子。"""
+    """白話的「該看哪裡」：最有效的規則、哪個客群沒反應、哪條點了卻沒辦。只看樣本夠的格子。
+    Agent 接力的回覆按鈕不參加評選：客戶自己問到換匯才看到，本來就有這個意圖，不能和主動推的推薦比（獨立審查）。"""
     out = []
+    rules = [r for r in rules if not r.get("reply")]
     ok = [r for r in rules if r["enough"] and r["convert"]]
     if ok:
         b = max(ok, key=lambda r: (r["rate"], r["shown"]))

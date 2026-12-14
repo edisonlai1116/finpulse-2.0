@@ -1105,6 +1105,8 @@ def fx_upgrade(ctx, compare=False):
     code, amt, twd_said, q = fx_amount(ctx)
     exact = amt * q["rate"] if (amt and q) else float(twd_said or 0)
     sess = ctx.session if isinstance(ctx.session, dict) else {}
+    if sess.get("quiet"):
+        return none  # 這段對話處理過盜刷、客訴（不推銷）：升級的「順帶一提」也收起來（獨立審查）
     said_before = bool(sess.get("fx_upgrade_said"))
     sess["fx_upgrade_said"] = True
     ctx.access("客戶主檔", "DAWHO 等級（換匯能不能算進升級任務）", f"{p['tier']} → {nxt.get('tier')}")

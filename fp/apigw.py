@@ -407,7 +407,7 @@ def feature_catalog(cfg):
     return out
 
 
-def action_items(names, cat, acfg=None, cfg=None):
+def action_items(names, cat, acfg=None, cfg=None, offers=None):
     """按鈕的結構化說明（審查 U3）：App 依 type 決定按下去做什麼。種類由設定決定（settings/actions），不靠比對按鈕文字。
     act＝代客戶辦理：先呼叫 /v1/act 取確認內容，客戶在 App 按同意後再送一次才執行；
     handoff＝轉真人（settings/actions.handoff）；link＝開 App 既有的功能頁（settings/actions.links 給頁面代號，沒設定的由 App 依 id 對應）。"""
@@ -417,6 +417,7 @@ def action_items(names, cat, acfg=None, cfg=None):
         it = {"id": n, "label": n, "type": kind, "needs_consent": kind == "act", "code": code, "params": params}  # code、params 是後來加的欄位（只加不改）
         if kind == "link":
             it["target"] = code
+        it["offer_id"] = ((offers or {}).get(n) or {}).get("offer", "")  # 這顆按鈕也是推薦（例如「前往換匯」）：App 回報點擊、完成時帶它（/v1/events），算進推薦成效
         out.append(it)
     return out
 
@@ -428,7 +429,7 @@ def public_reply(res, channel, model_on=None, cat=None, ref=None, acfg=None, cfg
     out = {"conversation_id": res["conv_id"], "conversation_ref": ref or "", "session_id": res["session_id"], "answered": bool(meta.get("ok")), "handoff": bool(meta.get("handoff")),
            "risk": meta.get("risk", ""), "format": "markdown",
            "messages": [{"type": KINDS.get(b.get("kind"), "text"), "text": b.get("text", "")} for b in rp.get("blocks", []) if b.get("text")],
-           "actions": rp.get("actions", []), "action_items": action_items(rp.get("actions", []), cat, acfg, cfg),
+           "actions": rp.get("actions", []), "action_items": action_items(rp.get("actions", []), cat, acfg, cfg, rp.get("action_offers")),
            "sources": rp.get("sources", []), "agents": meta.get("agents", []),
            "generated_by": "model" if rp.get("made_by") == "model" else "rules",
            "marketing_paused": bool(rp.get("quiet")),
@@ -643,7 +644,8 @@ def _openapi(version, channels):
                     "needs_consent": {"type": "boolean", "description": "true＝執行前一定要讓客戶看確認內容並按同意"},
                     "code": {"type": "string", "description": "穩定代號（英文小寫與點，例如 card.lost、card.apply、card.freeze、handoff.agent）：業務改按鈕文字不會變，App 用它對應原生功能頁。"
                                                              "完整清單見 x-feature-codes；空字串＝平台沒有對應，App 依 id 自行處理"},
-                    "params": {"type": "object", "description": "代號的參數，例如 card.apply 的 product（商品代號）、offer.open 的 offer_id、card.freeze 的 scope=all（全部卡片）"}}},
+                    "params": {"type": "object", "description": "代號的參數，例如 card.apply 的 product（商品代號）、offer.open 的 offer_id、card.freeze 的 scope=all（全部卡片）"},
+                    "offer_id": {"type": "string", "description": "這顆按鈕同時是推薦（例如外匯／理財回覆裡的「前往換匯」）時的推薦內容代號；客戶點了、完成了，用 /v1/events 的 click／conversion 帶它回報（看到由平台在回覆時記）。空字串＝不是推薦"}}},
                 "EmbedMessage": {"type": "object", "required": ["source", "type", "at"], "description": "嵌入頁用 postMessage 送給 App 的訊息（iOS：webkit.messageHandlers.finpulse；Android：FinPulseAndroid.postMessage 收 JSON 字串；"
                                                                                                       "React Native：onMessage 收 JSON 字串）。只送事件、不收 App 指令", "properties": {
                     "source": {"type": "string", "enum": ["finpulse"]}, "at": {"type": "string", "description": "ISO 8601 時間"},
