@@ -237,6 +237,14 @@ def _serves(cfg, channel, concept):
     sk = cfg.get("skills") or {}
     return any(a.get("status") == "已上架" and channel in (a.get("channels") or []) and any(concept in (sk.get(s) or {}).get("triggers", []) for s in a.get("skills") or [])
                for a in (cfg.get("agents") or {}).values())
+FX_UPGRADE_ASK = re.compile(r"升級|升等|升大戶|算進|升級任務|換匯任務")
+
+
+def _serves_skill(cfg, channel, sid):
+    """這個通路有沒有已上架的 Agent 負責這個情境。"""
+    return any(a.get("status") == "已上架" and channel in (a.get("channels") or []) and sid in (a.get("skills") or []) for a in (cfg.get("agents") or {}).values())
+
+
 CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE", "FX", "PAY_VS_FX")  # 可以只換地點或通路再問一次的意圖（「那歐元呢」接著問匯率）
 
 FOLLOW_START = ("為什麼", "為何", "是", "都不是", "不是", "哪", "那", "這", "還", "它", "可以", "可不可以", "能不能", "要", "怎麼", "如何", "幾", "什麼時候", "多久", "如果", "所以", "然後", "也", "有沒有", "會不會")
@@ -506,6 +514,13 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
     if "FX" in U["ids"] and not CARD_CUES.search(q_text) or ("TIER" in U["ids"] and "換匯" in q_text and not CARD_CUES.search(q_text)):
         # 講幣別又沒講卡（「現在適合換港幣嗎」「要不要現在買美金」）：是換匯，不是辦卡推薦或刷哪張（獨立審查 0.27.81）
         U["hits"] = [h for h in U["hits"] if h["id"] not in FX_NOT]
+        U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]
+    # 「換一萬美金可以升級嗎」：外匯 Agent 還沒在這個通路上架時，升級那一半交給理財 Agent（換算這筆算不算進升級任務），不要只導去換匯頁
+    if "FX" in U["ids"] and "TIER" in gl0 and tools.currency_in(q_text) and FX_UPGRADE_ASK.search(q_text) \
+            and not _serves_skill(cfg, channel, "fx_rate") and _serves_skill(cfg, channel, "tier"):
+        U["hits"] = [h for h in U["hits"] if h["id"] != "FX"]
+        if "TIER" not in [h["id"] for h in U["hits"]]:
+            U["hits"].append({"id": "TIER", "name": gl0["TIER"]["name"], "kind": "意圖", "said": FX_UPGRADE_ASK.search(q_text).group(0), "value": gl0["TIER"].get("value")})
         U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]
     # 追問只換了地點或通路（「那國內呢」「那超商呢」）：沿用上一句的意圖（刷哪張／回饋多少），不要被當成消費查詢或範圍外（審查 U6）
     last_int = session.pop("last_intent", None)

@@ -65,6 +65,19 @@ class ReplyFunnelTest(unittest.TestCase):
         r = runtime.turn(self.s, "C001", "我是什麼等級？", session={}, cfg=cfg)
         self.assertEqual(r["reply"]["action_offers"], {})  # 沒有行銷同意
 
+    def test_wealth_answers_fx_upgrade_when_fx_not_published(self):
+        r = runtime.turn(self.s, "C001", "換一萬美金可以升級嗎", session={})
+        t = runtime.reply_text(r)
+        self.assertEqual(r["meta"]["skills"], ["tier"])  # 外匯 Agent 還沒上架：升級那一半由理財 Agent 答，不只導去換匯頁
+        self.assertIn("324,500", t)
+        self.assertIn("前往換匯", r["reply"]["action_offers"])
+        r = runtime.turn(self.s, "C001", "換10萬韓元能升大戶Plus嗎", session={})
+        self.assertEqual(r["meta"]["skills"], ["tier"])
+        self.assertIn("還不到", runtime.reply_text(r))
+        cfg = charter.as_published(self.s.snapshot(), "fx")
+        r = runtime.turn(self.s, "C001", "換一萬美金可以升級嗎", session={}, cfg=cfg, log=False)
+        self.assertEqual(r["meta"]["skills"], ["fx_rate"])  # 上架後照舊由外匯 Agent 接手
+
     def test_integrity_ref(self):
         users = integrity.used_by(self.s.snapshot(), "offers", "O11")  # 刪除 O11 前查得到情境在用
         self.assertTrue(any("等級" in str(u) or "匯率" in str(u) for u in users), users)

@@ -1079,7 +1079,10 @@ def fx_upgrade(ctx, compare=False):
     t = ctx.text or ""
     # compare：「刷卡還是換日圓划算」問的是付款方式，「划算」不是問走勢；只有真的問漲跌、時機才不講
     words = FX_TREND_WORDS if compare else FX_PREDICT_WORDS
-    if any(w in t for w in words) or FX_REVERSE.search(t):
+    chk = re.sub(r"升等|升級|升大戶", "", t)  # 「會升等嗎」不是問匯率會不會升
+    if FX_REVERSE.search(t):
+        return {"show": False, "reverse": bool(currency_in(t))}  # 外幣換回台幣：不是升級任務（任務只算臺幣換外幣），回覆要講清楚
+    if any(w in chk for w in words):
         return none
     rules = (ctx.cfg.get("settings") or {}).get("wealth") or {}
     if rules.get("until") and str(rules["until"]) < ctx.today:
