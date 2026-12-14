@@ -32,15 +32,19 @@ CARRY_KINDS = {"region": "地區", "amount": "金額", "travel_date": "出發日
 SPENT = re.compile(r"上個?月|上週|上禮拜|上次|昨天|前天|去年|之前|已經|刷了|花了|買了|付了|繳了|消費了|用了")
 
 
-def carry_said(U, ctx):
-    """這一句客戶自己講了哪些可以沿用的脈絡。「額度調高到 10 萬」的 10 萬是想要的額度、不是要刷的金額，不沿用。"""
+SPEND_SKILLS = {"limit", "overseas", "domestic", "pay_vs_fx"}  # 這些情境接到的金額是「要刷的錢」（「大概 5 萬」補答額度追問）
+
+
+def carry_said(U, ctx, skills=()):
+    """這一句客戶自己講了哪些可以沿用的脈絡。「額度調高到 10 萬」的 10 萬是想要的額度、不是要刷的金額，不沿用。
+    skills：這一句由哪些情境回答（只補一句金額「大概 5 萬」接回額度時，那是這趟要刷的錢，之後問「刷卡還是換日圓」照它算）。"""
     said = {}
     if U.get("region"):
         said["region"] = U["region"]
     # 金額只記「要花多少」：同一句有講去哪裡、在哪刷，或本來就在談額度。帳單、分期、繳款的金額不沿用到別的情境（避免「分期 5,000」被當成要刷的錢）
     # 已經花掉的錢（「上個月在日本刷了 5 萬」）、問消費／回饋／帳單的金額也不是「要刷多少」（獨立審查）
     ids = set(U.get("ids") or [])
-    spend = (U.get("region") or U.get("category") or "LIMIT" in ids) and not (ids & {"SPEND", "REWARD", "BILL", "INSTALL", "POINTS"}) and not SPENT.search(ctx.text or "")
+    spend = (U.get("region") or U.get("category") or "LIMIT" in ids or SPEND_SKILLS & set(skills)) and not (ids & {"SPEND", "REWARD", "BILL", "INSTALL", "POINTS"}) and not SPENT.search(ctx.text or "")
     if U.get("amount") and spend and not TARGET_LIMIT.search(ctx.text or ""):
         said["amount"] = U["amount"]
     if ctx.travel_date:
@@ -1046,7 +1050,7 @@ def market_digest(ctx, topic=None):
 @tool("fx_quote")
 def fx_quote(ctx):
     said = currency_in(ctx.text or "")  # 問題直接講了幣別（「美金匯率」「人民幣呢」）就照講的；沒講才看地區
-    code = said[0] if said else {"JP": "JPY", "KR": "KRW", "EU": "EUR", "US": "USD"}.get(ctx.region, "USD")  # 沒講地區（或只說「國外」）才預設美元
+    code = said[0] if said else REGION_FX.get(ctx.region, "USD")  # 沒講地區（或只說「國外」）才預設美元
     table = ctx.cfg["settings"]["business"]["fx"]
     q = table.get(code)
     have = "、".join(FX_NAMES.get(c, c) for c in table)
@@ -1065,7 +1069,7 @@ def fx_quote(ctx):
 
 
 @tool("fx_upgrade")
-def fx_upgrade(ctx):
+def fx_upgrade(ctx, compare=False):
     """外匯 × 理財接力：這筆換匯能不能算進 DAWHO 升級任務（settings/wealth 各級的 fx_min＝換匯單筆門檻，官網〈DAWHO 大戶分級制度〉）。
     客戶講了金額就換算成台幣看夠不夠（用沒四捨五入的數字比）、不夠要換多少外幣；問「要換多少才夠」就直接說；沒講金額就順帶提醒門檻（同一段對話只說一次）。
     只在換匯「單獨就能升級」時說（下一級是「任一項」，或「全部」但資產已達門檻）；外幣換回台幣、已是最高等級、沒有行銷同意、
@@ -1073,7 +1077,9 @@ def fx_upgrade(ctx):
     from .seed import FX_PREDICT_WORDS
     none = {"show": False}
     t = ctx.text or ""
-    if any(w in t for w in FX_PREDICT_WORDS) or FX_REVERSE.search(t):
+    # compare：「刷卡還是換日圓划算」問的是付款方式，「划算」不是問走勢；只有真的問漲跌、時機才不講
+    words = FX_TREND_WORDS if compare else FX_PREDICT_WORDS
+    if any(w in t for w in words) or FX_REVERSE.search(t):
         return none
     rules = (ctx.cfg.get("settings") or {}).get("wealth") or {}
     if rules.get("until") and str(rules["until"]) < ctx.today:
@@ -1108,6 +1114,110 @@ def fx_upgrade(ctx):
             "tail": "（本月完成，下個月就升級）" if (nxt.get("need") == "any" or not gap) else ""}
 
 
+CASH_WORDS = re.compile(r"現金|現鈔|付現|帶.{0,4}(錢|日幣|日圓|美金|美元|韓元|韓幣|歐元|外幣)")  # 客戶在問帶現鈔：即期匯差不能代表現鈔成本
+
+
+@tool("pay_vs_fx")
+def pay_vs_fx(ctx):
+    """出國刷卡還是先換外幣划算：同一筆錢兩種付法各要多付（或多賺）多少。
+    刷卡＝現在就拿得到的回饋（基本＋已達成的等級加碼＋已完成任務的地區活動，加碼都算到每期上限）減國外交易手續費（商品欄位 fx_fee）；
+    換匯＝按牌告賣出價換，比買賣中間價多付的匯差（settings/business.fx 的 rate／buy，PoC 為模擬牌告；這是換到外幣帳戶的即期成本），沒有回饋。
+    金額：客戶講了就用（台幣，或外幣換算台幣），沒講以 NT$10,000 為例。只比現在刷得過的卡；淨回饋一樣時挑額度夠的那張；
+    活動還沒完成任務的另外說「完成後」會多多少。客戶問的是帶現金時，即期算出換匯較省也不下結論（現鈔另依現鈔牌告，成本較高）。"""
+    said = currency_in(ctx.text or "")
+    code = said[0] if said else REGION_FX.get(ctx.region or "")
+    region = (FX_REGION.get(code) if said else None) or ctx.region or FX_REGION.get(code or "") or "OV"  # 講了幣別就照幣別的地區（「那歐元呢」不沿用日本）
+    name = FX_NAMES.get(code, code) if code else ""
+    table = ctx.cfg["settings"]["business"].get("fx") or {}
+    q = table.get(code) if code else None
+    kind, fx_twd = foreign_spend(ctx.cfg, ctx.text or "", ctx.region)
+    amt = fx_twd or ctx.amount or 0
+    example = not amt
+    amt = float(min(amt or 10000, 10_000_000))
+    d = ctx.travel_date or ctx.today
+    cash = bool(CASH_WORDS.search(ctx.text or ""))
+    cards, paused = _usable_cards(ctx)
+    ctx.access("發卡系統", "客戶持卡", "、".join(_nm(ctx, k["id"]) for k in cards + paused))
+    rows, pending = _rate_rows(ctx, cards, "overseas")
+    held = {k["id"] for k in cards}
+    avail_of = {k["id"]: k.get("avail") for k in cards}
+    camps = [k for k in ctx.cfg.get("campaigns", {}).values() if k.get("status") == "已發布" and k.get("region") in (region, "OV") and k.get("card") in held
+             and k["start"] <= d <= k["end"]]
+    reg, reg_miss = (ctx.soft([], ctx.bank.registered, ctx.cid) if any(k.get("need_register") for k in camps) else ([], False))
+
+    def reward(r, camp=None):
+        """這張卡刷 amt 拿得到多少：基本＋等級加碼（每期上限）＋活動加碼（每期上限）。回傳 (金額, 有沒有碰到上限)。"""
+        p = ctx.cfg["products"][r["id"]]
+        base = p.get("overseas", 0)
+        got, capped = amt * base / 100, False
+        tier_add = r["rate"] - base
+        if tier_add > 0:
+            full = amt * tier_add / 100
+            got += min(full, r["cap"]) if r.get("cap") else full
+            capped = capped or bool(r.get("cap") and full > r["cap"])
+        if camp:
+            full = amt * max(0, camp["rate"] - base) / 100
+            got += min(full, camp["cap"]) if camp.get("cap") else full
+            capped = capped or bool(camp.get("cap") and full > camp["cap"])
+        return got, capped
+
+    def fee_of(pid):
+        p = ctx.cfg["products"][pid]
+        return p.get("fx_fee", 1.5), p.get("fx_fee_max", p.get("fx_fee", 1.5))
+
+    options, later = [], None
+    for r in rows:
+        camp = next((k for k in camps if k["card"] == r["id"]), None)
+        done = camp and ((not camp.get("need_register")) or camp["id"] in reg)
+        fee, fee_max = fee_of(r["id"])
+        g, capped = reward(r, camp if done else None)
+        av = avail_of.get(r["id"])
+        options.append({"id": r["id"], "name": _nm(ctx, r["id"]), "reward": round(g), "rate": round(g / amt * 100, 2), "fee": round(amt * fee / 100), "fee_pct": fee,
+                        "fee_max": fee_max, "net": round(g - amt * fee / 100), "camp": camp["name"] if done else "", "capped": capped,
+                        "cap": (camp.get("cap") if done and camp else 0) or r.get("cap") or 0,
+                        "fits": example or not isinstance(av, (int, float)) or av >= amt})
+        if camp and not done and not reg_miss:
+            g2, capped2 = reward(r, camp)
+            if later is None or g2 > later["_g"]:
+                later = {"_g": g2, "id": r["id"], "name": _nm(ctx, r["id"]), "camp": camp["name"], "todo": camp.get("todo") or "登錄", "rate": camp["rate"],
+                         "net": round(g2 - amt * fee / 100), "end_md": expr.fmt_md(camp["end"]), "capped": capped2, "cap": camp.get("cap", 0)}
+    # 淨回饋高的優先；一樣（差不到這筆的 0.1%）時挑額度刷得下的那張（不推一張刷不下去的卡）
+    options.sort(key=lambda o: (-round(o["net"] / max(amt * 0.001, 1)), not o["fits"]))
+    best = options[0] if options else None
+    if later and best and later["net"] <= best["net"]:
+        later = None
+    fx_cost = fx_pct = None
+    if q and isinstance(q.get("rate"), (int, float)) and isinstance(q.get("buy"), (int, float)) and 0 < q["buy"] < q["rate"]:
+        mid = (q["rate"] + q["buy"]) / 2
+        exact = (q["rate"] - mid) / mid * 100
+        fx_pct = round(exact, 2)
+        fx_cost = round(amt * exact / 100)
+    ctx.access("商品資料庫", "國外回饋與國外交易手續費", "、".join(f"{o['name']} 回饋 {o['rate']}%－手續費 {o['fee_pct']}%" for o in options) or "沒有持卡")
+    ctx.access("匯率系統（模擬）", f"{code or '幣別未指定'} 牌告買賣價", (f"賣出 {q['rate']}／買入 {q['buy']}" if fx_cost is not None else "查無買入價") if q else "查無資料")
+    if best is None:
+        return {"ok": False, "name": name or "外幣", "region_name": _region_name(ctx, region)}
+    card_net = best["net"]
+    short = not best["fits"]
+    if fx_cost is not None:
+        winner = "card" if card_net > -fx_cost else ("fx" if card_net < -fx_cost else "tie")
+    else:
+        winner = "card" if card_net > 0 else "unknown"  # 匯差一定 ≥ 0：刷卡淨回饋是正的就一定比換匯省；不是就要看當下牌告
+    if winner == "fx" and cash:
+        winner = "fx_spot"  # 帶現鈔：即期匯差算出來換匯較省，現鈔成本較高，不下結論
+    diff = abs(card_net + (fx_cost or 0))
+    tp = pending[0] if pending else None
+    calc = (f"以 {expr.fmt_nt(amt)} 計：刷{best['name']} 回饋 {expr.fmt_nt(best['reward'])}－手續費 {expr.fmt_nt(best['fee'])}＝{expr.fmt_nt(card_net)}"
+            + (f"；換{name} 匯差 {expr.fmt_nt(fx_cost)}（{fx_pct}%）" if fx_cost is not None else "；換匯匯差查不到"))
+    return {"ok": True, "code": code or "", "name": name or "外幣", "named": bool(code), "region_name": _region_name(ctx, region), "amt": round(amt), "example": example,
+            "said_fx": kind is not None, "best": best, "n_cards": len(options), "later": later, "cash": cash,
+            "fx_known": fx_cost is not None, "fx_cost": fx_cost or 0, "fx_pct": fx_pct or 0, "winner": winner, "diff": round(diff),
+            "short": short, "avail": avail_of.get(best["id"]) if short else 0, "card_gain": card_net >= 0, "card_abs": abs(card_net),
+            "reg_unknown": bool(reg_miss and camps), "no_region": region == "OV" and not code,
+            "paused": "、".join(_nm(ctx, k["id"]) for k in paused),
+            "tier_pending": dict(tp, region_name=_region_name(ctx, region)) if tp else None, "calc": calc}
+
+
+FX_TREND_WORDS = __import__("fp.seed", fromlist=["x"]).PAY_TREND_WORDS  # 真的在問匯率走勢與時機的詞（比較付款方式時用；和情境回覆同一份）
 FX_REVERSE = re.compile(r"換回|換成台幣|換成新台幣|換台幣|轉回台幣|兌回|賣出|賣掉|賣")  # 外幣換回台幣：不是升級任務（任務只算臺幣換外幣）
 FX_HOW_MUCH = re.compile(r"換多少|多少才|才夠|還差|差多少|要多少.{0,3}才|夠不夠|可以升級|能升級|算進|算不算")
 CN_DIGIT = {"零": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
@@ -1118,29 +1228,41 @@ def cn_amount(tok):
     """「2萬5千」「2.5萬」「三萬」「一萬五千」「30,000」「5千」→ 數字；看不懂回 0。"""
     tok = (tok or "").replace(",", "")
     total = section = 0.0
-    num = None
+    num, last_unit, single = None, 0, False
     for m in re.finditer(r"(\d+(?:\.\d+)?)|([零一二兩三四五六七八九])|([十百千萬])", tok):
         if m.group(1) is not None:
-            num = float(m.group(1))
+            num, single = float(m.group(1)), len(m.group(1)) == 1
         elif m.group(2) is not None:
-            num = float(CN_DIGIT[m.group(2)])
+            num, single = float(CN_DIGIT[m.group(2)]), True
         else:
             u = {"十": 10, "百": 100, "千": 1000, "萬": 10000}[m.group(3)]
+            last_unit = u
             if u == 10000:
                 total += (section + (num or 0)) * 10000 if (section or num) else 10000
                 section, num = 0.0, None
             else:
                 section += (num if num is not None else 1) * u
                 num = None
+    if num is not None and single and last_unit >= 100:  # 「3萬5」「一萬五」「一千五」：最後單獨一位數是下一位（3萬5＝35,000）
+        num *= last_unit / 10
     return total + section + (num or 0)
+
+
+REGION_FX = {"JP": "JPY", "KR": "KRW", "EU": "EUR", "US": "USD"}  # 地區預設的幣別（沒講幣別時）
+FX_REGION = {v: k for k, v in REGION_FX.items()}
 
 
 def fx_amount(ctx):
     """問題講的幣別與金額：(代碼, 外幣金額, 用台幣講的金額, 牌告)。「換2萬5千日圓」「日幣3萬」「三萬日圓」「換 5000 台幣的日圓」都認得。"""
-    t = re.sub(r"(\d)\s+([萬千百])", r"\1\2", ctx.text or "")
+    return fx_amount_of(ctx.cfg, ctx.text or "", ctx.region)
+
+
+def fx_amount_of(cfg, text, region=None):
+    """同 fx_amount，給還沒有 Ctx 的地方用（runtime 理解問題時：外幣金額不能當成刷卡的台幣金額）。"""
+    t = re.sub(r"(\d)\s+([萬千百])", r"\1\2", text or "")
     said = currency_in(t)
-    code = said[0] if said else {"JP": "JPY", "KR": "KRW", "EU": "EUR", "US": "USD"}.get(ctx.region, "USD")
-    q = ctx.cfg["settings"]["business"]["fx"].get(code)
+    code = said[0] if said else REGION_FX.get(region, "USD")
+    q = (((cfg.get("settings") or {}).get("business") or {}).get("fx") or {}).get(code)
     amt = twd = 0
     if said and q:
         w = re.escape(said[1])
@@ -1153,6 +1275,24 @@ def fx_amount(ctx):
     amt = amt if 0 < amt < 1e10 else 0
     twd = twd if 0 < twd < 1e10 else 0
     return code, amt, twd, q
+
+
+FX_SPEND_BEFORE = re.compile(r"(刷|消費|花|付|買東西|購物)[^，。,？?換]{0,3}$")  # 外幣金額前面是「刷／花」：是要刷的錢（換算成台幣）；不是就是要換的錢
+
+
+def foreign_spend(cfg, text, region=None):
+    """問題裡的外幣金額是「要刷的錢」還是「要換的錢」：回傳 (種類, 換算台幣)。
+    「在日本刷 3 萬日圓」→ ("spend", 6405)；「順便換 3 萬日圓」→ ("exchange", 6405)；沒有外幣金額 → (None, 0)。"""
+    t = re.sub(r"(\d)\s+([萬千百])", r"\1\2", text or "")
+    code, amt, _, q = fx_amount_of(cfg, t, region)
+    if not amt:
+        return None, 0
+    said = currency_in(t)
+    w = re.escape(said[1]) if said else ""
+    m = re.search("(" + _AMT + r")\s*" + w, t) or re.search(w + r"\s*(" + _AMT + ")", t)
+    before = t[:m.start()] if m else t
+    twd = round(amt * q["rate"]) if q and isinstance(q.get("rate"), (int, float)) else 0
+    return ("spend" if FX_SPEND_BEFORE.search(before) else "exchange"), twd
 
 
 CURRENCY_WORDS = (("日圓", "JPY"), ("日幣", "JPY"), ("日元", "JPY"), ("韓元", "KRW"), ("韓幣", "KRW"), ("美元", "USD"), ("美金", "USD"), ("歐元", "EUR"),

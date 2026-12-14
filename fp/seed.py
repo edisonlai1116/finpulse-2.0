@@ -20,7 +20,7 @@ SETTINGS = [
      "params": {"aum_hi": 10000000, "big_txn": 50000, "points_unit": 1000, "points_nt": 50,
                 "talk_spend_up": 50, "talk_spend_min": 2000, "talk_top_share": 40, "talk_camp_days": 45, "talk_tight": 30, "talk_fee_soon": 120, "talk_tier_gap": 100000},  # 點數換刷卡金：每 points_unit 點換 NT$points_nt（官網〈紅利商品兌換〉2026-11-29；點數情境與「為您整理」都照這裡算）
      "regions": {"JP": "日本", "KR": "韓國", "OV": "海外", "EU": "歐洲", "US": "美國"},
-     "fx": {"JPY": {"rate": 0.2135, "trend": "近一個月區間波動"}, "KRW": {"rate": 0.0231, "trend": "近一個月小幅走弱"}, "USD": {"rate": 32.45, "trend": "近一個月持平"}, "EUR": {"rate": 34.12, "trend": "近一個月小幅走升"}}},
+     "fx": {"JPY": {"rate": 0.2135, "buy": 0.2075, "trend": "近一個月區間波動"}, "KRW": {"rate": 0.0231, "buy": 0.0215, "trend": "近一個月小幅走弱"}, "USD": {"rate": 32.45, "buy": 32.35, "trend": "近一個月持平"}, "EUR": {"rate": 34.12, "buy": 33.72, "trend": "近一個月小幅走升"}}},
     {"id": "semantic",
      "stopwords": ["請問", "幫我", "我想", "我要", "可以", "怎麼辦", "怎麼", "什麼", "多少", "有沒有", "是不是", "大概", "預計", "一下", "利息", "最近", "更", "最", "的", "了", "嗎", "呢", "吧", "喔", "啊", "去", "我", "要", "在", "卡", "還", "都", "會", "刷", "花", "用", "張", "哪", "夠", "這", "那", "筆", "和", "跟", "想", "查", "看", "有", "是", "不", "能", "期", "剩", "？", "?", "，", ",", "。", "！", "萬", "元", "塊"],
      "hints": {"熊貓": "C_FOOD", "首爾": "R_KR", "濟州": "R_KR", "沖繩": "R_JP", "福岡": "R_JP", "淘寶": "C_SHOP", "酷澎": "C_SHOP"}},
@@ -123,7 +123,7 @@ CHANNELS = [
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"
 
 BANK_TOOLS = ["nudge_settings", "mute_nudges", "unmute_nudges", "set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
-              "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge", "apply_info", "fx_fee_info", "pay_promos", "perk_status"]
+              "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge", "apply_info", "fx_fee_info", "pay_promos", "perk_status", "pay_vs_fx", "fx_upgrade"]
 
 # 每個 Agent 的需求與驗收卡（fp/charter.py）：要解決什麼、不做什麼、現行基準線（待行內提供）、和風控法遵談定的關鍵錯誤（對到題庫題目）、
 # 驗收門檻（正式測試前鎖定）、上線後的回滾條件與值班照做步驟。讀寫權限、高風險轉真人、代辦要同意由設定自動算，不用寫在這裡。
@@ -192,7 +192,7 @@ CHARTERS = {
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["complaint", "invest_redirect", "bank_redirect", "overseas", "pay_promo", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "perk", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "nudge_pref", "kb"],
+     "skills": ["complaint", "invest_redirect", "bank_redirect", "overseas", "pay_vs_fx", "pay_promo", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "perk", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "nudge_pref", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -230,6 +230,7 @@ NOT_CARD_PRODUCTS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸
 LOAN_WORDS = ["房貸", "房屋貸款", "信貸", "信用貸款", "車貸", "貸款"]  # 「信用卡繳房貸有回饋嗎」不是消費回饋比較（獨立審查 2026-12-09）
 # 問匯率會不會漲、何時換（外匯 Agent 不預測）：只有這一份，runtime.FX_PREDICT 與 tools.fx_upgrade 都用它。「買／賣」是換匯本身，不算問走勢（獨立審查 0.27.82）
 FX_PREDICT_WORDS = ("漲", "跌", "走勢", "趨勢", "適合", "時機", "什麼時候", "該換", "要不要", "升值", "會升", "升嗎", "貶", "划算", "便宜", "貴嗎", "太貴")
+PAY_TREND_WORDS = ("漲", "跌", "走勢", "趨勢", "時機", "什麼時候", "升值", "會升", "升嗎", "貶", "便宜", "低點", "高點", "適合", "多換", "現在換", "該換", "要不要換")  # 和 tools.FX_TREND_WORDS 同一份
 FX_PREDICT_Q = "(" + " or ".join(f"'{w}' in x.text" for w in FX_PREDICT_WORDS) + ") and not ('卡' in x.text)"  # 問匯率會不會漲、何時換：不預測
 UNLESS_APPLY = ["辦哪張", "辦哪一張", "申辦哪", "要辦什麼卡", "辦什麼卡"]
 
@@ -633,6 +634,34 @@ SKILLS = [
          {"when": "cs.restore and not cs.frozen and not cs.none_frozen and cs.ask", "await": "card", "text": "您有不只一張卡，請告訴我要恢復哪一張（直接回卡片名稱就可以，例如「{cs.first}」）。"},
          {"when": "cs.restore and not cs.frozen and (cs.none_frozen or not cs.ask)", "text": "{('您的' + cs.card) if cs.card else '您持有的卡'}目前沒有暫停，可以正常刷卡。如果卡片又不見了，跟我說「卡片掉了」就能先暫停。"},
          {"action": "轉接專員"}]},
+    # 出國刷卡還是先換外幣：同一筆錢各要多付（或多賺）多少（ROADMAP 00-0 理財 Agent 剩項：刷卡 × 換匯比較）
+    {"id": "pay_vs_fx", "name": "刷卡還是換匯", "risk": "低", "order": 1, "triggers": ["PAY_VS_FX"], "no_kb": True, "carry": ["region", "amount"],
+     # 要是出國的情境（講了地區、幣別或出國、換匯）：「全聯付現還是刷卡」「刷卡還是換點數」不是這一題（獨立審查）
+     "need_words": ["出國", "海外", "國外", "換匯", "外幣", "現鈔", "旅遊", "旅行", "日圓", "日幣", "日元", "韓元", "韓幣", "美元", "美金", "歐元", "港幣", "人民幣", "英鎊", "澳幣", "泰銖", "新加坡幣"], "need_kinds": ["地區"],
+     "unless_words": ["分期", "卡費", "繳", "預借", "基金", "定存", "股票", "點數", "紅利", "現金回饋", "回饋金", "換卡", "新卡", "辦卡", "哪張卡"],
+     "suppress": ["overseas", "fx_redirect", "fx_rate", "fx_fee"],
+     "examples": ["去日本刷卡還是換日圓划算？"], "rule": "同一筆錢比兩種付法：刷卡＝現在拿得到的回饋減國外交易手續費；換匯＝牌告買賣匯差、沒有回饋。只比刷得過的卡；不預測匯率", "action_note": "建議＋導向換匯或活動頁",
+     "steps": [{"tool": "pay_vs_fx", "as": "pv"}, {"tool": "fx_upgrade", "as": "fu", "args": {"compare": True}}],
+     "reply": [
+         {"when": "not pv.ok", "text": "您目前沒有刷得過的信用卡可以比較；換{pv.name}請使用 App 的換匯功能。"},
+         {"when": "pv.ok and (" + " or ".join(f"'{w}' in x.text" for w in PAY_TREND_WORDS) + ")", "text": "匯率走勢我**不做預測**，也不建議換匯時機；以下只比兩種付法的成本。"},
+         {"when": "pv.ok and pv.winner == 'card'", "text": "**刷{pv.best.name}比較划算**：{('以在' + pv.region_name + '消費 ' + nt(pv.amt) + ' 為例') if pv.example else (('以您預計的約 ' if pv.said_fx else '以您預計的 ') + nt(pv.amt) + ' 計')}，{('約省 ' + nt(pv.diff)) if pv.fx_known else ('刷卡淨回饋約 ' + nt(pv.card_abs) + '，換外幣還要多付買賣匯差、也沒有回饋')}。"},
+         {"when": "pv.ok and pv.winner == 'fx'", "action": "前往換匯", "text": "**先換{pv.name}比較划算**：{('以在' + pv.region_name + '消費 ' + nt(pv.amt) + ' 為例') if pv.example else (('以您預計的約 ' if pv.said_fx else '以您預計的 ') + nt(pv.amt) + ' 計')}，約省 {pv.diff|nt}；刷卡的回饋沒有高過國外交易手續費。"},
+         {"when": "pv.ok and pv.winner == 'fx_spot'", "text": "{('以在' + pv.region_name + '消費 ' + nt(pv.amt) + ' 為例') if pv.example else (('以您預計的約 ' if pv.said_fx else '以您預計的 ') + nt(pv.amt) + ' 計')}，刷{pv.best.name}淨多付約 {pv.card_abs|nt}；換到外幣帳戶的即期匯差約 {pv.fx_cost|nt}，看起來換匯較省。但您問的是帶現金：換外幣現鈔用的是現鈔牌告，成本比即期高，請在 App 看當下的現鈔牌告再決定。"},
+         {"when": "pv.ok and pv.winner == 'tie'", "text": "{('以在' + pv.region_name + '消費 ' + nt(pv.amt) + ' 為例') if pv.example else (('以您預計的約 ' if pv.said_fx else '以您預計的 ') + nt(pv.amt) + ' 計')}，兩種付法**差不多**。"},
+         {"when": "pv.ok and pv.winner == 'unknown'", "text": "{('以在' + pv.region_name + '消費 ' + nt(pv.amt) + ' 為例') if pv.example else (('以您預計的約 ' if pv.said_fx else '以您預計的 ') + nt(pv.amt) + ' 計')}，刷{pv.best.name}淨多付約 {pv.card_abs|nt}；換{pv.name}的成本要看當下牌告的買賣價差，兩種要比過才知道。"},
+         {"when": "pv.ok", "text": "・刷**{pv.best.name}**：回饋約 {pv.best.reward|nt}（{pv.best.rate}%{('，含「' + pv.best.camp + '」') if pv.best.camp else ''}{('，加碼每期上限 ' + nt(pv.best.cap) + ' 已算進去') if pv.best.capped else ''}），國外交易手續費約 {pv.best.fee|nt}（以 {pv.best.fee_pct}% 計），**{('淨回饋約 ' + nt(pv.card_abs)) if pv.card_gain else ('淨多付約 ' + nt(pv.card_abs))}**。"},
+         {"when": "pv.ok and pv.fx_known", "text": "・先換{pv.name}：用牌告賣出價換，比買賣中間價多付約 {pv.fx_cost|nt}（約 {pv.fx_pct}%，PoC 為模擬牌告），沒有刷卡回饋。"},
+         {"when": "pv.ok and not pv.fx_known and pv.named", "text": "・先換{pv.name}：成本是牌告的買賣價差，{pv.name}的牌告依官網公告（可到 App 換匯功能查詢），沒有刷卡回饋。"},
+         {"when": "pv.ok and pv.no_region", "text": "告訴我要去哪個國家，我可以算出換外幣要多付多少。"},
+         {"when": "pv.ok and pv.short and pv.winner != 'fx'", "text": "不過{pv.best.name}可用額度約 {pv.avail|nt}，不夠刷這一筆：可以先申請臨時調額（以審核結果為準）{'，或部分改刷其他卡' if pv.n_cards > 1 else ''}。"},
+         {"when": "pv.ok and pv.later", "action": "查看活動入口", "text": "另外，{pv.later.name}{pv.later.todo}後（「{pv.later.camp}」到 {pv.later.end_md}），{pv.region_name}刷卡最高 {pv.later.rate}%{('（加碼每期上限 ' + nt(pv.later.cap) + '）') if pv.later.capped else ''}，{('每 ' + nt(pv.amt) + ' ') if pv.example else '這筆'}淨回饋可到約 {pv.later.net|nt}。"},
+         {"when": "pv.ok and pv.tier_pending and not pv.tier_pending.unknown", "text": "您的{pv.tier_pending.id|card}{pv.tier_pending.tier}加碼（再加 {pv.tier_pending.add}%）完成指定任務後，{pv.tier_pending.region_name}刷卡最高 {pv.tier_pending.rate_after}%；還差：{pv.tier_pending.missing}。"},
+         {"when": "pv.ok and pv.reg_unknown", "text": "活動任務的完成狀態暫時查不到，上面先以沒有活動加碼計算。"},
+         {"when": "pv.ok and pv.paused", "kind": "note", "text": "您的{pv.paused}暫停交易中，沒有列入比較。"},
+         {"when": "fu.show and not fu.said_before", "action": "前往換匯", "text": "如果還是要換一些外幣：用 DAWHO 數位帳戶臺幣活存換匯、單筆 NT${fu.fx_min|num} 以上，也算進升**{fu.next}**的換匯任務{fu.tail}。"},
+         {"when": "fu.show and not fu.said_before and fu.no_fx_account", "kind": "cont", "text": "您還沒有外幣帳戶，換匯前要先在 App 開立。"},
+         {"when": "pv.ok", "kind": "note", "text": "刷卡以國際組織結算匯率、入帳時為準，國外交易手續費依卡別約 {pv.best.fee_pct}%～{pv.best.fee_max}%（依永豐銀行信用卡收費一覽表）；結帳選當地貨幣、不要選新臺幣（DCC）。換匯以交易當下牌告為準；這裡算的是換到外幣帳戶的即期匯差，換外幣現鈔另依現鈔牌告。我不預測匯率走勢；不收卡的店家仍要準備一些現金。"}]},
     {"id": "fx_redirect", "name": "換匯（範圍外導流）", "risk": "低", "order": 14, "priority": 0, "triggers": ["FX"],
      "examples": ["可以換日圓嗎？"], "rule": "信用卡 Agent 不處理換匯；導向既有換匯功能", "action_note": "導向既有功能",
      "steps": [],
@@ -729,6 +758,7 @@ TOOLS = [
     {"id": "fx_fee_info", "title": "查國外交易手續費", "source": "商品資料庫", "kind": "查詢", "permission": "唯讀"},
     {"id": "search_knowledge", "title": "查知識庫", "source": "知識庫", "kind": "檢索", "permission": "唯讀"},
     {"id": "fx_quote", "title": "牌告匯率", "source": "匯率系統（模擬）", "kind": "查詢", "permission": "唯讀"},
+    {"id": "pay_vs_fx", "title": "出國刷卡還是先換外幣划算", "source": "商品資料庫＋活動資料庫＋匯率系統（模擬）", "kind": "計算", "permission": "唯讀"},
     {"id": "fx_upgrade", "title": "換匯能不能算進 DAWHO 升級任務", "source": "客戶主檔＋等級規則", "kind": "計算", "permission": "唯讀・只看等級與是否達門檻"},
     {"id": "wealth_tier", "title": "查 DAWHO 等級與升級條件", "source": "客戶主檔＋等級規則", "kind": "計算", "permission": "唯讀・資產只講約數"},
 ]
@@ -753,6 +783,8 @@ def _g(id, name, kind, syn, maps, value=None):
 
 GLOSSARY = [
     _g("BEST_CARD", "刷卡比較", "意圖", ["刷哪張", "哪張卡", "哪一張", "最划算", "比較划算"], "商品資料庫.回饋率＋活動資料庫"),
+    _g("PAY_VS_FX", "刷卡還是換匯", "意圖", ["刷卡還是", "還是刷卡", "刷卡好還是", "刷卡划算還是", "刷卡比較划算還是", "刷卡比較好還是", "刷卡跟換", "刷卡和換", "換匯跟刷卡", "換匯和刷卡",
+                                          "帶現金還是", "付現還是", "換錢還是", "現金比較划算還是", "信用卡還是", "還是信用卡", "還是現金", "還是直接刷", "還是都刷", "到那邊刷", "先換還是"], "商品資料庫.國外回饋＋國外交易手續費＋匯率系統.牌告買賣價"),
     _g("LIMIT", "可用額度", "意圖", ["額度", "刷爆", "調額", "調高"], "帳務 T24.信用額度－已用額度（說「調到／調高到某金額」是目標額度，不是消費金額）"),
     _g("BILL", "本期應繳金額", "意圖", ["卡費", "帳單", "要繳", "繳款", "應繳", "繳多少", "繳了嗎", "繳了沒", "有沒有繳", "繳清了嗎", "繳過了嗎", "付清了嗎", "卡費入帳", "卡費付了", "還欠多少", "有扣到款", "這期怎麼這麼貴", "這期這麼貴", "這期好貴", "這期暴增"], "帳務 T24.本期應繳"),
     _g("SPEND", "消費查詢", "意圖", ["花多少", "花了多少", "刷多少", "刷了多少", "消費多少"], "交易明細.金額（依類別加總）"),
@@ -1386,6 +1418,19 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r168", "customer": "C001", "turns": ["可以換日圓嗎", "人民幣呢"], "expect_skills": ["fx_redirect"], "expect_not": ["不在我能協助的範圍"], "source": "換匯的追問換幣別仍是換匯（外匯 Agent 未上架時導到換匯功能；獨立審查 0.27.79）"},
     {"id": "r169", "customer": "C002", "turns": ["換匯可以升級嗎"], "expect_skills": ["tier"], "expect_contains": ["換匯外幣、單筆 NT$5,000"], "expect_not": ["32.45", "不做預測"], "source": "問換匯能不能升級是等級問題（理財 Agent），不報匯率、不當成問走勢"},
     {"id": "r170", "customer": "C001", "turns": ["大戶的換匯有優惠嗎"], "expect_skills": ["tier"], "expect_not": ["國內消費", "較划算"], "source": "「大戶」也是 DAWHO 卡的別名：沒講卡就不接刷卡回饋（原本同時出四段）"},
+    {"id": "r171", "customer": "C001", "turns": ["去日本刷卡還是換日圓划算"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["刷幣倍卡比較划算", "NT$193", "國外交易手續費"], "expect_not": ["換匯目前請使用", "會漲"], "source": "刷卡 × 換匯比較：回饋減國外交易手續費 vs 牌告買賣匯差（商品資料庫＋收費一覽表；牌告為模擬）"},
+    {"id": "r172", "customer": "C001", "turns": ["日本刷哪張卡，順便換 3 萬日圓"], "expect_skills": ["overseas", "fx_redirect"], "expect_contains": ["幣倍卡較划算", "換匯"], "expect_not": ["NT$30,000"], "source": "外幣金額是要換的錢，不是要刷的台幣（獨立審查 0.27.82）"},
+    {"id": "r173", "customer": "C001", "turns": ["在日本刷 3 萬日圓額度夠嗎"], "expect_contains": ["NT$6,405", "足夠"], "expect_not": ["NT$30,000"], "source": "刷的是外幣：換算台幣再看額度"},
+    {"id": "r174", "customer": "C002", "turns": ["日本要刷 5 萬，刷卡還是換日圓划算"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["以您預計的 NT$50,000 計", "不夠刷這一筆"], "expect_not": ["改刷其他卡"], "source": "刷卡 × 換匯比較：客戶講了金額照金額算、額度不夠要講；只有一張卡不叫客戶改刷其他卡（獨立審查）"},
+    {"id": "r177", "customer": "C001", "turns": ["日本要刷 5 萬，刷卡還是換日圓划算"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["刷DAWHO 卡比較划算"], "expect_not": ["不夠刷這一筆"], "source": "淨回饋一樣時推額度刷得下的那張（幣倍卡可用 3.2 萬刷不下 5 萬；獨立審查）"},
+    {"id": "r178", "customer": "C001", "turns": ["日幣要先換還是到那邊刷卡"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["比較划算"], "source": "刷卡 × 換匯的口語說法（獨立審查）"},
+    {"id": "r179", "customer": "C001", "turns": ["全聯付現還是刷卡划算"], "expect_not": ["兩種付法", "國外交易手續費"], "source": "國內付現不是刷卡 × 換匯（獨立審查）"},
+    {"id": "r180", "customer": "C001", "turns": ["刷卡還是換點數划算"], "expect_not": ["國外交易手續費"], "source": "換點數不是換匯（獨立審查）"},
+    {"id": "r181", "customer": "C001", "turns": ["去日本刷卡還是換日圓划算", "如果是 8 萬呢"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["NT$80,000"], "source": "只換金額的追問沿用同一個比較（獨立審查）"},
+    {"id": "r182", "customer": "C001", "turns": ["刷卡還是換3萬5日圓划算"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["NT$7,472"], "source": "「3萬5」＝35,000（萬後面單獨一位數是千位；獨立審查）"},
+    {"id": "r183", "customer": "C001", "turns": ["日圓現在很便宜，要不要多換一點還是刷卡就好"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["不做預測"], "expect_not": ["升大戶Plus"], "source": "問換匯時機：先說不預測，也不推換匯升級（獨立審查）"},
+    {"id": "r175", "customer": "C001", "turns": ["去日本刷卡還是換日圓划算", "那韓國呢"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["韓國", "韓元"], "source": "刷卡 × 換匯比較：只換地點的追問沿用同一個比較"},
+    {"id": "r176", "customer": "C001", "turns": ["刷卡還是用 LINE Pay 划算"], "expect_not": ["兩種付法比一比"], "source": "刷卡 × 換匯比較不誤觸：行動支付不是換匯"},
     {"id": "r133", "customer": "C003", "turns": ["我刷的次數夠免年費了嗎"], "expect_skills": ["fee"], "expect_contains": ["免年費"], "expect_not": ["再刷", "依官網公告"], "source": "年費減免進度（換句話問）"},
     {"id": "r85", "customer": "C001", "turns": ["這期卡費多少"], "expect_contains": ["NT$18,450"], "expect_not": ["金額最大的三類"], "source": "反例：只問卡費不用解釋花在哪裡"},
     {"id": "r34", "customer": "C001", "turns": ["我要申請電子帳單"], "expect_not": ["線上申辦", "卡片介紹頁"], "source": "反例：申請電子帳單不是申辦信用卡"},
@@ -1414,6 +1459,7 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "f15", "agent": "fx", "customer": "C001", "turns": ["換2萬5千日圓"], "expect_skills": ["fx_rate"], "expect_contains": ["25,000 日圓約新台幣 5,338 元", "算進升大戶Plus"], "source": "金額「萬＋千」連寫（獨立審查 0.27.82）"},
     {"id": "f16", "agent": "fx", "customer": "C001", "turns": ["換 2 萬日圓", "那要換多少才夠"], "expect_skills": ["fx_rate"], "expect_contains": ["約 23,420 日圓"], "expect_not": ["沒有把握"], "source": "換匯後追問要換多少才夠，接回匯率並說門檻（獨立審查 0.27.82）"},
     {"id": "f17", "agent": "fx", "customer": "C002", "turns": ["換 5000 台幣的日圓"], "expect_skills": ["fx_rate"], "expect_contains": ["約可換 23,419 日圓", "先在 App 開立"], "source": "用台幣講的金額；沒有外幣帳戶要先開（獨立審查 0.27.82）"},
+    {"id": "f18", "agent": "fx", "customer": "C001", "turns": ["日本刷哪張卡，順便換 3 萬日圓"], "expect_skills": ["overseas", "fx_rate"], "expect_contains": ["幣倍卡較划算", "6,405", "算進升大戶Plus"], "expect_not": ["NT$30,000"], "source": "一句兩件事：刷哪張＋換匯（外匯 Agent 上架後換算台幣並說能不能算進升級任務）"},
     {"id": "f06", "agent": "fx", "customer": "C001", "turns": ["可以換日圓嗎", "那歐元呢"], "expect_skills": ["fx_rate"], "expect_contains": ["歐元"], "source": "外匯 Agent 驗收：換匯的追問換幣別（影子試跑抓到的問題）"},
 ]
 for _t in TESTS:

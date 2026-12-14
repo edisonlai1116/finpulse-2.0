@@ -51,7 +51,8 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     low = (text or "").lower()
     # 情境可以要求「問題裡還要有這些字之一」（need_words）或「有這些字就不是」（unless_words）：
     # 例如投資婉拒只在「推薦／要買／建議」這類請教時才攔，「刷卡買基金算不算一般消費」是信用卡問題，不攔
-    word_ok = lambda s: (not s.get("need_words") or any(w.lower() in low for w in s["need_words"])) and not any(w.lower() in low for w in s.get("unless_words", [])) \
+    carried_ids = {h["id"] for h in U.get("hits", []) if h.get("said") == "（沿用上一句）"}  # 沿用上一句的意圖（「那韓國呢」）：上一句已經過 need_words 這一關
+    word_ok = lambda s: (not s.get("need_words") or any(w.lower() in low for w in s["need_words"]) or bool(carried_ids & set(s["triggers"])) or bool(set(s.get("need_kinds") or []) & set(U["kinds"]))) and not any(w.lower() in low for w in s.get("unless_words", [])) \
         and (not s.get("need_named") or names_card()) and not (set(s.get("unless_kinds") or []) & set(U["kinds"]) and not any(w.lower() in low for w in s.get("keep_words") or []))  # unless_kinds：問題提到這類資訊（例如地區）就交給別的情境；keep_words：有這些字仍由自己接（「在日本刷不過」是卡的問題）
     _nc = []
 
@@ -222,6 +223,9 @@ FOLLOW_ASK = re.compile(r"^(那|那麼|如果是|換成|改成)|呢[？?！!。]
 FX_ASK = re.compile(r"多少|匯率|兌|換|價格|幾塊|行情|買|賣")
 FX_PREDICT = re.compile("|".join(map(re.escape, __import__("fp.seed", fromlist=["x"]).FX_PREDICT_WORDS)))  # 和情境回覆同一份清單（seed.FX_PREDICT_WORDS）  # 問匯率會不會漲、何時換：外匯 Agent 不預測，但要接住（外匯 Agent 驗收題 f04／f05）
 CARD_CUES = re.compile(r"刷|卡|回饋|額度|消費|手續費")
+PAY_CARD = re.compile(r"刷|信用卡")
+PAY_CASH = re.compile(r"換|現金|付現|現鈔|帶.{0,4}(錢|外幣|日幣|日圓|美金|美元|韓元|韓幣|歐元)")
+PAY_ALT = re.compile(r"還是|哪個|哪一個|哪種|或是")
 FX_NOT = ("RECO", "BEST_CARD", "REWARD_RATE", "APPLY", "CAMPAIGN")  # 換匯問題裡不算的意圖
 
 
@@ -230,7 +234,7 @@ def _serves(cfg, channel, concept):
     sk = cfg.get("skills") or {}
     return any(a.get("status") == "已上架" and channel in (a.get("channels") or []) and any(concept in (sk.get(s) or {}).get("triggers", []) for s in a.get("skills") or [])
                for a in (cfg.get("agents") or {}).values())
-CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE", "FX")  # 可以只換地點或通路再問一次的意圖（「那歐元呢」接著問匯率）
+CARRY_INTENTS = ("BEST_CARD", "REWARD_RATE", "FX", "PAY_VS_FX")  # 可以只換地點或通路再問一次的意圖（「那歐元呢」接著問匯率）
 
 FOLLOW_START = ("為什麼", "為何", "是", "都不是", "不是", "哪", "那", "這", "還", "它", "可以", "可不可以", "能不能", "要", "怎麼", "如何", "幾", "什麼時候", "多久", "如果", "所以", "然後", "也", "有沒有", "會不會")
 
@@ -287,7 +291,7 @@ def agent_handoff(cfg, session, plan, U, ctx):
     只帶「這段對話客戶自己講過的」脈絡；客戶資料仍由各 Agent 透過工具閘道、依自己的授權去查。
     回傳 (交接紀錄或 None, 這一句沿用的脈絡 {種類: 值})。"""
     mem = _topic(session)
-    said = tools.carry_said(U, ctx)
+    said = tools.carry_said(U, ctx, [s["id"] for _, s in plan["plan"]])
     want = {k for _, s in plan["plan"] for k in (s.get("carry") or [])}
     borrow = {k: m["v"] for k, m in mem.items() if k not in said and k in want}
     for k in list(mem):  # 這句講了的重新算；沒講的多過一句，太久就忘掉
@@ -476,6 +480,21 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         U["hits"].append({"id": "FX", "name": gl0["FX"]["name"], "kind": "意圖", "said": tools.currency_in(q_text)[1], "value": gl0["FX"].get("value")})
         U["ids"].append("FX")
         U["kinds"].append("意圖")
+    # 刷卡 vs 換匯／帶現金（「日幣用換的還是刷卡」「出國用現金還是信用卡」）：說法很多，用「刷卡＋換／現金＋還是」一起出現來認；是不是出國由情境的 need_words／need_kinds 把關
+    if "PAY_VS_FX" in gl0 and "PAY_VS_FX" not in U["ids"] and PAY_CARD.search(q_text) and PAY_CASH.search(q_text) and PAY_ALT.search(q_text):
+        U["hits"].append({"id": "PAY_VS_FX", "name": gl0["PAY_VS_FX"]["name"], "kind": "意圖", "said": PAY_ALT.search(q_text).group(0), "value": gl0["PAY_VS_FX"].get("value")})
+        U["ids"].append("PAY_VS_FX")
+        U["kinds"].append("意圖")
+    # 外幣金額不是台幣：「在日本刷 3 萬日圓」換算成台幣再比額度；「順便換 3 萬日圓」是要換的錢，不是要刷的（獨立審查 0.27.82），而且這一句也要答換匯那一半
+    fx_kind, fx_twd = tools.foreign_spend(cfg, q_text, U.get("region"))
+    if fx_kind == "spend":
+        U["amount"] = fx_twd or None
+    elif fx_kind == "exchange":
+        U["amount"] = None
+        if "FX" in gl0 and "FX" not in U["ids"]:
+            U["hits"].append({"id": "FX", "name": gl0["FX"]["name"], "kind": "意圖", "said": tools.currency_in(q_text)[1], "value": gl0["FX"].get("value")})
+            U["ids"].append("FX")
+            U["kinds"].append("意圖")
     if "FX" in U["ids"] and "TIER" in U["ids"] and not tools.currency_in(q_text):
         # 「換匯可以升級嗎」「大戶的換匯有優惠嗎」：問的是等級（理財 Agent 會講換匯任務並給換匯按鈕），不用再報一次美元匯率
         U["hits"] = [h for h in U["hits"] if h["id"] != "FX"]
@@ -486,6 +505,14 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]
     # 追問只換了地點或通路（「那國內呢」「那超商呢」）：沿用上一句的意圖（刷哪張／回饋多少），不要被當成消費查詢或範圍外（審查 U6）
     last_int = session.pop("last_intent", None)
+    # 刷卡 vs 換匯比完之後只換金額、幣別或地點（「那刷 2 萬呢」「那歐元呢」「那換美金呢」）：沿用同一個比較，不要掉到換匯導流或知識庫
+    if last_int and "PAY_VS_FX" in last_int and not carried and not (blk or fr or courtesy or yes) and not session.get("await") and len(q_text) <= 14 \
+            and "PAY_VS_FX" not in U["ids"] and FOLLOW_ASK.search(q_text.strip()) and (U.get("amount") or tools.currency_in(q_text) or "地區" in U["kinds"]) \
+            and not any(h["kind"] == "意圖" and h["id"] not in ("FX", "BEST_CARD", "REWARD_RATE") for h in U["hits"]) and "PAY_VS_FX" in gl0:
+        U["hits"] = [h for h in U["hits"] if h["id"] not in ("FX", "BEST_CARD", "REWARD_RATE")]
+        U["hits"].append({"id": "PAY_VS_FX", "name": gl0["PAY_VS_FX"]["name"], "kind": "意圖", "said": "（沿用上一句）", "value": gl0["PAY_VS_FX"].get("value")})
+        U["ids"], U["kinds"] = [h["id"] for h in U["hits"]], [h["kind"] for h in U["hits"]]
+        carried = "沿用上一句的問題：" + gl0["PAY_VS_FX"]["name"]
     if last_int and not carried and not (blk or fr or courtesy or yes) and not session.get("await") and len(q_text) <= 12 \
             and not any(h["kind"] == "意圖" for h in U["hits"]) and {"地區", "消費類別"} & set(U["kinds"]) and FOLLOW_ASK.search(q_text.strip()):
         gl = cfg.get("glossary", {})

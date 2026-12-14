@@ -11,6 +11,8 @@ _AMT_WAN = re.compile(r"(\d+(?:\.\d+)?)\s*萬")
 _AMT_K = re.compile(r"(\d+)\s*千")
 _AMT_N = re.compile(r"(\d{4,7})")
 _PERIODS = re.compile(r"(\d+)\s*期")
+_AMT_WAN_TAIL = re.compile(r"\s*(?:(\d)\s*千|(\d)(?![\d.千百萬]))")
+_AMT_WAN_TAIL_CN = re.compile(r"([一二兩三四五六七八九])(?:千|(?![十百千萬零一二兩三四五六七八九]))")
 _AMT_WAN_CN = re.compile(r"([一二兩三四五六七八九十]{1,4})\s*萬")
 _CN_N = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 
@@ -68,13 +70,19 @@ def understand(cfg, text):
     if m:
         periods = int(m.group(1))
     amount = None
-    amt_text = _PERIODS.sub(" ", text)
+    amt_text = re.sub(r"(?<=\d),(?=\d{3})", "", _PERIODS.sub(" ", text))  # 「30,000」
     m = _AMT_WAN.search(amt_text)
     mc = _AMT_WAN_CN.search(amt_text)
     if m:
         amount = float(m.group(1)) * 10000
+        tail = _AMT_WAN_TAIL.match(amt_text, m.end())  # 「2萬5」「2萬5千」＝25,000（萬後面只接一位數是千位）
+        if tail:
+            amount += int(tail.group(1) or tail.group(2)) * 1000
     elif mc and _cn_num(mc.group(1)):
         amount = _cn_num(mc.group(1)) * 10000
+        tail = _AMT_WAN_TAIL_CN.match(amt_text, mc.end())  # 「一萬五」「兩萬五千」
+        if tail:
+            amount += _CN_N[tail.group(1)] * 1000
     else:
         m = _AMT_K.search(amt_text)
         if m:
