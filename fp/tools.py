@@ -652,6 +652,89 @@ def perk_status(ctx, perk=None):
     return dict(a, say2=b.get("say", ""), how2=b.get("how_note", ""), src2=b.get("src_note", "") if b.get("src_note") != a.get("src_note") else "")
 
 
+def _short_perk(v):
+    """商品「其他權益」的內容在總覽只留主句（括號裡的條件留給單項問答講）。"""
+    v = str(v or "").strip()
+    v = re.split(r"[（(]", v, 1)[0].strip("，、；。 ")
+    return v[:40]
+
+
+@tool("perks_overview")
+def perks_overview(ctx):
+    """持卡權益總覽（「我的卡有什麼權益」）：客戶持有的每張卡一行——回饋（含已達成的等級加碼）、機場貴賓室與接送（權益系統今年剩幾次）、
+    行動支付加碼、其他權益（商品欄位 perks；明寫不適用的不列、沒填的不列成「有」）。問題點名某張卡就只講那張（沒持有就講商品本身，不查次數）。
+    最後列「您手上的卡沒有、本行其他卡有」的權益（最多兩項，推薦由推薦規則帶出）。權益系統查不到只是不講剩幾次（ctx.soft）。"""
+    cards = ctx.bank.cards(ctx.cid)
+    held = {k["id"] for k in cards}
+    ctx.access("發卡系統", "客戶持卡", "、".join(_nm(ctx, k["id"]) for k in cards) or "沒有持卡")
+    named = named_cards(ctx.cfg, ctx.bank, ctx.cid, ctx.text)
+    other = None if named else _named_product(ctx)
+    if other and other["id"] not in held:  # 點名沒持有的卡：講這張卡本身有什麼（公開資訊），不查客戶次數
+        show, not_held = [{"id": other["id"]}], other.get("short") or other["name"]
+    else:
+        show, not_held = ([k for k in cards if k["id"] in named] or cards), ""
+    need_counts = not not_held and any((ctx.cfg["products"].get(k["id"]) or {}).get(f) for k in show for f in ("lounge", "pickup"))
+    left, miss = ctx.soft({}, ctx.bank.benefits, ctx.cid) if need_counts else ({}, False)
+    types = perk_types(ctx.cfg)
+    rows, pending_all = [], []
+    rates, pending = _rate_rows(ctx, [k for k in show if k["id"] in held], "overseas") if not not_held else ([], [])
+    rate_of = {r["id"]: r for r in rates}
+    dom_of = {r["id"]: r for r in (_rate_rows(ctx, [k for k in show if k["id"] in held], "domestic")[0] if not not_held else [])}
+    pend_of = {p["id"]: p for p in pending}
+    pickup_said = False  # 機場接送次數是客戶一份（不是每張卡各一份）：只在第一張有接送的卡講
+    for k in show:
+        p = ctx.cfg["products"].get(k["id"]) or {}
+        items = []
+        r = rate_of.get(k["id"])
+        ov = r["rate"] if r else p.get("overseas", 0)
+        dm = dom_of[k["id"]]["rate"] if k["id"] in dom_of else p.get("domestic", 0)
+        items.append(f"回饋國內 {dm}%、國外 {ov}%" + (f"（含{r['tier']}加碼）" if r and r.get("tier") else ""))
+        if p.get("lounge"):
+            n = left.get("lounge") if isinstance(left, dict) else None
+            items.append(f"機場貴賓室每年 {p['lounge']} 次" + ("" if not_held else (f"（今年還有 {n} 次）" if isinstance(n, int) and n > 0 else "（今年已用完）" if n == 0 else "（剩幾次暫時查不到）" if miss else "")))
+        if p.get("pickup") and not pickup_said:
+            pickup_said = True
+            n = left.get("pickup") if isinstance(left, dict) else None
+            if not_held:
+                items.append("機場接送（依卡片等級與消費取得）")
+            elif isinstance(n, int) and n > 0:
+                items.append(f"機場接送今年還有 {n} 次")
+            elif miss:
+                items.append("機場接送（剩幾次暫時查不到）")
+            else:
+                items.append("機場接送（依卡片等級與消費取得，今年目前沒有次數）")
+        pb = p.get("pay_bonus")
+        if isinstance(pb, dict) and pb.get("add"):
+            items.append(f"{'／'.join(pb.get('wallets') or [])[:30]} 加碼 {pb['add']}%" + (f"（每期上限 {pb['cap']} 點）" if pb.get("cap") else ""))
+        for name in types:
+            v = str((p.get("perks") or {}).get(name) or "").strip()
+            if v and not v.startswith(NO_PERK):
+                items.append(f"{name}：{_short_perk(v)}")
+        rows.append({"id": k["id"], "name": _nm(ctx, k["id"]), "items": "；".join(items), "frozen": bool(k.get("frozen")), "pending": pend_of.get(k["id"])})
+        if pend_of.get(k["id"]):
+            pending_all.append(pend_of[k["id"]])
+    # 手上的卡都沒有、本行其他已發布的卡有的權益（只在講自己全部的卡時列）
+    lack = []
+    if not not_held and not named and cards:
+        prods = [ctx.cfg["products"].get(i) or {} for i in held]
+        others = [p for p in ctx.cfg["products"].values() if p["id"] not in held and p.get("status", "已發布") == "已發布"]
+        has = lambda p, n: bool(str((p.get("perks") or {}).get(n) or "").strip()) and not str(p["perks"][n]).strip().startswith(NO_PERK)  # noqa: E731
+        cand = [("機場貴賓室", lambda p: (p.get("lounge") or 0) > 0)] + [(n, (lambda n: lambda p: has(p, n))(n)) for n in types]
+        for name, f in cand:
+            if not any(f(p) for p in prods):
+                alt = [o.get("short") or o["name"] for o in others if f(o)]
+                if alt:
+                    lack.append({"name": name, "alt": "、".join(alt[:2])})
+        lack = lack[:2]
+    ctx.access("商品資料庫", "持卡權益總覽", "；".join(f"{x['name']}：{x['items'][:40]}" for x in rows) or "沒有持卡")
+    if need_counts and not miss:
+        ctx.access("權益系統", "今年剩餘次數", f"貴賓室 {left.get('lounge', 0)} 次・接送 {left.get('pickup', 0)} 次")
+    pa = pending_all[0] if pending_all else None
+    return {"rows": rows, "n": len(rows), "all": not named and not not_held, "not_held": not_held, "lack": lack,
+            "lack_text": "；".join(f"{x['name']}（{x['alt']}有）" for x in lack), "counts_miss": miss,
+            "pending": pa, "n_frozen": sum(1 for x in rows if x["frozen"])}
+
+
 @tool("recent_transaction")
 def recent_transaction(ctx):
     tx, miss = ctx.soft([], ctx.bank.transactions, ctx.cid)  # 帳務查不到：盜刷照樣先給暫停（發卡系統還在），只是不說最近一筆是哪筆

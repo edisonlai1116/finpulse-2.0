@@ -123,7 +123,7 @@ CHANNELS = [
 PROMPT = "你是永豐銀行信用卡服務助理。只根據工具取得的資料回答，不臆測；金額、費率以資料為準。先回答客戶明確的問題，再視情況提供一個有幫助的下一步。涉及核准、審核結果不做承諾。高風險情境轉真人。"
 
 BANK_TOOLS = ["nudge_settings", "mute_nudges", "unmute_nudges", "set_ebill", "card_status", "freeze_card", "unfreeze_card", "get_cards", "get_statement", "spend_summary", "get_rewards", "get_points", "list_campaigns", "fee_status", "benefit_status", "compare_domestic",
-              "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge", "apply_info", "fx_fee_info", "pay_promos", "perk_status", "pay_vs_fx", "fx_upgrade"]
+              "recent_transaction", "customer_profile", "compare_overseas", "check_limit", "installment_quote", "recommend_card", "search_knowledge", "apply_info", "fx_fee_info", "pay_promos", "perk_status", "pay_vs_fx", "fx_upgrade", "perks_overview"]
 
 # 每個 Agent 的需求與驗收卡（fp/charter.py）：要解決什麼、不做什麼、現行基準線（待行內提供）、和風控法遵談定的關鍵錯誤（對到題庫題目）、
 # 驗收門檻（正式測試前鎖定）、上線後的回滾條件與值班照做步驟。讀寫權限、高風險轉真人、代辦要同意由設定自動算，不用寫在這裡。
@@ -192,7 +192,7 @@ CHARTERS = {
 AGENTS = [
     {"id": "credit_card", "name": "信用卡 Agent", "desc": "信用卡的帳單、額度、回饋、活動、權益與辦卡推薦", "status": "已上架", "owner": "信用卡部 PM／數據團隊",
      "channels": ["cust", "staff"], "cross_sell": True, "identity": "agent:credit-card",
-     "skills": ["complaint", "invest_redirect", "bank_redirect", "overseas", "pay_vs_fx", "pay_promo", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "perk", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "nudge_pref", "kb"],
+     "skills": ["complaint", "invest_redirect", "bank_redirect", "overseas", "pay_vs_fx", "pay_promo", "domestic", "limit", "bill", "my_cards", "card_status", "autopay_fail", "pay_help", "spend", "reward", "points", "campaign", "install", "fee", "benefit", "pickup", "perk", "perk_all", "reco", "apply", "fx_fee", "dispute", "lost", "cancel_card", "fx_redirect", "nudge_pref", "kb"],
      "tools": BANK_TOOLS, "prompt": {"version": 3, "text": PROMPT}},
     {"id": "market", "name": "市場資訊 Agent", "desc": "摘要市場重點，作為行員與客戶互動的話題（內容來源：水晶球，PoC 為模擬）", "status": "已上架", "owner": "數據團隊",
      "channels": ["staff"], "cross_sell": False, "identity": "agent:market-info",
@@ -562,6 +562,23 @@ SKILLS = [
          {"when": "pk.src_note", "kind": "note", "text": "{pk.src_note}"},
          {"when": "pk.src2", "kind": "note", "text": "{pk.src2}"},
          {"when": "not pk.perk", "text": "請問您想了解哪一項權益？例如機場外圍停車、旅遊平安險、道路救援。"}]},
+    {"id": "perk_all", "name": "持卡權益總覽", "risk": "低", "order": 9, "triggers": ["PERK_ALL"], "no_kb": True, "suppress": ["kb", "my_cards"],
+     "unless_kinds": ["權益"], "unless_words": ["貴賓室", "接送", "debit", "Debit", "金融卡", "簽帳", "存款", "帳戶的", "大戶的", "大戶有", "等級"],
+     "examples": ["我的卡有什麼權益？"], "rule": "逐張列出持有的卡的回饋、機場貴賓室與接送剩餘次數、行動支付加碼、其他權益（商品頁「其他權益」）；點名哪張就講那張；最後說手上的卡沒有、本行其他卡有的權益（推薦由推薦規則帶出）", "action_note": "僅查詢",
+     "steps": [{"tool": "perks_overview", "as": "pa"}],
+     "reply": [
+         {"when": "pa.n == 0", "text": "系統裡沒有查到您名下的永豐信用卡。"},
+         {"when": "pa.not_held", "text": "您目前沒有{pa.not_held}，它的主要權益如下："},
+         {"when": "pa.all and pa.n > 1", "text": "您手上 {pa.n} 張永豐信用卡的主要權益整理如下："},
+         {"when": "pa.all and pa.n == 1", "text": "您手上這張卡的主要權益整理如下："},
+         {"each": "k in pa.rows", "text": "**{k.name}**：{k.items}。"},
+         {"each": "k in pa.rows", "when": "k.frozen", "kind": "note", "text": "{k.name}目前**暫停交易中**，恢復後權益照常；找到卡片時跟我說「恢復這張卡」。"},
+         {"when": "pa.pending and pa.pending.missing", "text": "{pa.pending.id|card}的{pa.pending.tier}加碼（國外再 +{pa.pending.add}%）還差：{pa.pending.missing}；完成後國外最高 {pa.pending.rate_after}%。"},
+         {"when": "pa.pending and pa.pending.missing and pa.pending.action == '幫我改成電子帳單'", "action": "幫我改成電子帳單"},
+         {"when": "pa.lack", "text": "您手上的卡沒有的權益：{pa.lack_text}。"},
+         {"when": "pa.counts_miss", "kind": "note", "text": "機場貴賓室與接送今年剩幾次，權益系統暫時查不到，稍後再問我。"},
+         {"kind": "note", "text": "旅遊平安險、旅行不便險要用卡支付公共運輸工具全部費用或八成以上團費才有保障；各項條件以官網公告為準。想知道某一項怎麼用，直接問我（例如「機場停車怎麼用」「旅平險保多少」）。"},
+         {"when": "pa.not_held", "action": "看全部信用卡", "kind": "note", "text": "想辦的話，跟我說「我要申請{pa.not_held}」，我直接給您官網申辦入口。"}]},
     {"id": "reco", "name": "辦卡推薦", "risk": "中", "order": 11, "triggers": ["RECO"], "unless_words": ["電影", "景點", "音樂", "歌", "美食", "遊戲", "影集", "小說", "餐廳", "書"] + NOT_CARD_PRODUCTS,
      "examples": ["有沒有適合網購的卡？"], "rule": "依消費型態、資產與持卡推薦，揭露年費與條件", "action_note": "導向申辦頁",
      "steps": [{"tool": "recommend_card", "as": "rc"}, {"tool": "apply_info", "as": "ap", "when": "not rc.found"}],
@@ -758,6 +775,7 @@ TOOLS = [
     {"id": "unfreeze_card", "title": "恢復卡片交易（代客戶辦理）", "source": "發卡系統", "kind": "寫入", "permission": "寫入・需客戶當下同意", "action_level": 3},
     {"id": "benefit_status", "title": "查權益次數", "source": "商品資料庫＋權益系統", "kind": "查詢", "permission": "唯讀"},
     {"id": "perk_status", "title": "查其他卡片權益", "source": "商品資料庫＋發卡系統", "kind": "查詢", "permission": "唯讀"},
+    {"id": "perks_overview", "title": "持卡權益總覽", "source": "商品資料庫＋發卡系統＋權益系統", "kind": "查詢", "permission": "唯讀"},
     {"id": "customer_profile", "title": "查客戶輪廓", "source": "客戶 360", "kind": "查詢", "permission": "唯讀・只取級距"},
     {"id": "recommend_card", "title": "辦卡推薦", "source": "客戶 360＋推薦規則", "kind": "計算", "permission": "唯讀"},
     {"id": "market_digest", "title": "市場摘要", "source": "水晶球（模擬）", "kind": "查詢", "permission": "唯讀", "channels": ["staff", "cust"]},
@@ -824,6 +842,7 @@ GLOSSARY = [
     _g("REWARD_RATE", "回饋率", "意圖", ["有回饋嗎", "有沒有回饋", "回饋幾", "回饋率", "有回饋", "回饋高嗎", "回饋好嗎", "有優惠嗎", "有沒有優惠", "優惠多少"], "商品資料庫.回饋率（依通路／地區）"),
     _g("PAY_HARD", "繳款困難", "意圖", ["繳不出來", "繳不出", "繳不起", "付不出來", "付不起", "沒錢繳", "還不出來", "繳不完", "沒辦法繳", "還不起"], "帳務 T24.本期應繳／最低應繳"),
     _g("BENEFIT", "卡片權益", "意圖", ["貴賓室", "機場貴賓室"], "商品資料庫.權益＋權益系統.剩餘次數"),
+    _g("PERK_ALL", "持卡權益總覽", "意圖", ["什麼權益", "哪些權益", "權益有哪些", "權益有什麼", "權益是什麼", "有啥權益", "權益總覽", "所有權益", "全部權益", "權益整理", "有什麼福利", "哪些福利", "福利有哪些", "有啥福利", "有什麼好處", "什麼附加功能"], "商品資料庫.回饋＋權益＋其他權益＋權益系統.剩餘次數"),
     _g("PICKUP", "機場接送", "意圖", ["機場接送", "接送機", "機場接機", "機場送機", "接機服務", "送機服務"], "商品資料庫.機場接送＋權益系統.剩餘次數"),
     # 其他卡片權益（類型「權益」）：PM 在詞庫新增一種權益、在商品頁「其他權益」填哪張卡有，情境「其他卡片權益」就接得上，不用改程式。
     # how／others／src／checked 都照官網（知識筆記 web- 官網擷取，2026-11-29 查核）；查不到的寫「依官網公告」
@@ -1034,7 +1053,7 @@ RULES = [
      "let": {"camp": "unreg_campaign(x.region, x.travel_date)"}, "when": "camp and (x.region or f.travel_soon)",
      "vars": {"camp_name": "'「' + camp.name + '」'", "rate": "camp.rate", "end": "camp.end_md"},
      "why": "{'正在詢問海外刷卡' if x.region else '本月有機票或住宿消費'}，持有{camp.card|card}但尚未完成指定任務"},
-    {"id": "R2", "name": "海外消費推幣倍卡", "offer": "O2", "priority": 85, "enabled": True, "contexts": ["reco", "fee", "benefit", "overseas"],
+    {"id": "R2", "name": "海外消費推幣倍卡", "offer": "O2", "priority": 85, "enabled": True, "contexts": ["reco", "fee", "benefit", "overseas", "perk_all"],
      "desc": "有海外消費，且尚未持有幣倍卡", "when": "f.overseas_spend > 0 and not f.has['B'] and product_live('B')",
      "why": "有海外消費 {f.overseas_spend|nt}，尚未持有幣倍卡"},
     {"id": "R4", "name": "網購族推 DAWAY 卡", "offer": "O4", "priority": 80, "enabled": True, "contexts": ["reco", "reward", "spend", "domestic"],
@@ -1444,6 +1463,11 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r185", "customer": "C001", "turns": ["換 2 萬日圓可以算升級任務嗎"], "expect_skills": ["tier"], "expect_contains": ["4,270", "還不到", "23,420 日圓"], "source": "外匯 Agent 未上架：金額不到門檻要說差多少（2 萬日圓約 NT$4,270）"},
     {"id": "r186", "customer": "C001", "turns": ["把 500 美金換回台幣可以升級嗎"], "expect_skills": ["tier"], "expect_contains": ["不算"], "expect_not": ["就算進升大戶Plus的換匯任務"], "source": "外幣換回台幣不是升級任務（官網：臺幣活存換匯外幣）"},
     {"id": "r187", "customer": "C002", "turns": ["換三萬日圓會升等嗎"], "expect_skills": ["tier"], "expect_contains": ["6,405", "就算進升大戶的換匯任務"], "source": "「會升等」不是問匯率會不會升"},
+    {"id": "r188", "customer": "C001", "turns": ["我的卡有什麼權益"], "expect_skills": ["perk_all"], "expect_contains": ["幣倍卡", "機場貴賓室每年 4 次", "DAWHO 卡", "還差"], "expect_not": ["Debit", "簽帳金融卡"], "source": "持卡權益總覽：逐張列出回饋、貴賓室剩餘次數、其他權益（商品資料庫＋權益系統）；不再回 Debit 卡的知識筆記"},
+    {"id": "r189", "customer": "C002", "turns": ["我的卡有哪些福利"], "expect_skills": ["perk_all"], "expect_contains": ["機場接送今年還有 2 次", "機場貴賓室（幣倍卡有）"], "source": "持卡權益總覽：手上的卡沒有、本行其他卡有的權益要講（商品資料庫 lounge）"},
+    {"id": "r190", "customer": "C003", "turns": ["我的卡有什麼權益"], "expect_skills": ["perk_all"], "expect_contains": ["國內 5%、國外 6%", "大戶Plus"], "source": "持卡權益總覽：已完成任務的等級加碼算進回饋（國內也加）"},
+    {"id": "r191", "customer": "C001", "turns": ["DAWAY卡有什麼權益"], "expect_skills": ["perk_all"], "expect_contains": ["您目前沒有DAWAY 卡", "國外 2.5%"], "expect_not": ["今年還有"], "source": "點名沒持有的卡：講商品本身的權益，不查客戶次數"},
+    {"id": "r192", "customer": "C001", "turns": ["機場貴賓室有什麼權益"], "expect_skills": ["benefit"], "expect_not": ["主要權益整理"], "source": "點名單項權益仍由專門情境回答（總覽不搶）"},
     {"id": "r175", "customer": "C001", "turns": ["去日本刷卡還是換日圓划算", "那韓國呢"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["韓國", "韓元"], "source": "刷卡 × 換匯比較：只換地點的追問沿用同一個比較"},
     {"id": "r176", "customer": "C001", "turns": ["刷卡還是用 LINE Pay 划算"], "expect_not": ["兩種付法比一比"], "source": "刷卡 × 換匯比較不誤觸：行動支付不是換匯"},
     {"id": "r133", "customer": "C003", "turns": ["我刷的次數夠免年費了嗎"], "expect_skills": ["fee"], "expect_contains": ["免年費"], "expect_not": ["再刷", "依官網公告"], "source": "年費減免進度（換句話問）"},
