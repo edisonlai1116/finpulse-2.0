@@ -7,6 +7,9 @@
   （status 是資料值；畫面上顯示成「試用中／已全面上線／已改回原版」）
 
   - 分組：依「代號＋客戶編號」雜湊，同一位客戶永遠看到同一版；比例只能往上調，往上調只會把人加進新版。
+  - 只給某一群客戶（audience：客群／Persona 代號，選填）：不符合的客戶照看原版、不記曝光、不算進比較；兩組都只從符合的人裡分，
+    所以比較仍然公平。符合與否由客戶資料即時算（reco.features，和推薦、話題同一套 Persona 規則），試用期間不能改對象。
+    全面上線時新版給所有客戶（文案沒有分客群的版本），畫面會講清楚。
   - 執行期 apply(cfg, cid)：把這位客戶該看到的新版疊在設定副本上，只複製被改到的那個集合，其他集合原樣共用（不影響檢索快取）。
     patch 裡的字典欄位（例如 copy 的各種語氣）逐項覆蓋：只改「親切」版，「簡潔」版仍是目前核准的那一版。
   - 試用期間鎖住：目標設定的對客文字與這項的新版內容都不能改（要改就先結束、另開一項），全面上線時不會蓋掉別人的修正。
@@ -56,6 +59,79 @@ def arm(r, cid):
     return "B" if h < float(r.get("percent", 0)) * 100 else "A"
 
 
+AUD_MAX = 5           # 一項最多選幾個客群／Persona
+_AUD = {}             # (客戶編號, Persona 規則指紋) -> (時間, 這位客戶的客群與 Persona 代號)；最多 AUD_CACHE 位，超過整份清掉
+AUD_CACHE = 200000
+AUD_TTL = 3600        # 秒：Persona 依消費變動（例如本月刷了機票），一小時內同一位客戶不重算
+_AUD_LOCK = threading.Lock()
+
+
+def audience_options(cfg):
+    """可以選的對象：啟用中的客群（segment）與行為 Persona。回傳 [{id, name, kind, desc}]。"""
+    ps = sorted((p for p in (cfg.get("personas") or {}).values() if p.get("enabled", True)), key=lambda p: (p.get("kind") != "segment", p.get("order", 99)))
+    return [{"id": p["id"], "name": p.get("name", p["id"]), "kind": "客群" if p.get("kind") == "segment" else "Persona", "desc": p.get("desc", "")} for p in ps]
+
+
+def audience_names(cfg, r):
+    names = {p["id"]: p.get("name", p["id"]) for p in (cfg.get("personas") or {}).values()}
+    return [names.get(x, x) for x in (r.get("audience") or [])]
+
+
+def _tags(cfg, cid):
+    """這位客戶的客群與 Persona（代號）。客戶主檔或發卡系統查不到就回 None（不知道是不是對象：照看原版）。"""
+    import time
+
+    from . import connectors, reco
+    fp = hashlib.sha256(json.dumps([(p.get("id"), p.get("when"), p.get("enabled", True), p.get("kind"), p.get("order")) for p in (cfg.get("personas") or {}).values()],
+                                   ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    key, t = (cid, fp), time.time()
+    hit = _AUD.get(key)
+    if hit and t - hit[0] < AUD_TTL:
+        return hit[1]
+    try:
+        f = reco.features(cfg, connectors.bank(cfg, drill=False), cid)
+    except Exception:  # noqa: BLE001 —— 查不到（斷線、查無此客戶）：不算對象
+        return None
+    by_name = {p.get("name"): p["id"] for p in (cfg.get("personas") or {}).values()}
+    tags = frozenset(by_name[n] for n in [f.get("segment")] + list(f.get("personas") or []) if n in by_name)
+    with _AUD_LOCK:
+        if len(_AUD) >= AUD_CACHE:
+            _AUD.clear()
+        _AUD[key] = (t, tags)
+    return tags
+
+
+def eligible(cfg, r, cid):
+    """這位客戶是不是這項試用的對象（沒設對象＝所有客戶都是）。"""
+    aud = r.get("audience") or []
+    if not aud:
+        return True
+    tags = _tags(cfg, cid)
+    return bool(tags and tags & set(aud))
+
+
+def assign(cfg, r, cid):
+    """這位客戶在這項試用分在哪一組：'B' 新版、'A' 原版、None 不是對象（看原版、不記錄）。"""
+    return arm(r, cid) if eligible(cfg, r, cid) else None
+
+
+def audience_size(cfg, r):
+    """模擬母體裡符合對象的人數比例（名單試算的索引還沒建好回 None）。只給畫面估「大約多少客戶會進試用」。"""
+    from . import population
+    aud = r.get("audience") or []
+    if not aud:
+        return None
+    names = {p["id"]: p.get("name") for p in (cfg.get("personas") or {}).values()}
+    segs = [names[x] for x in aud if x in names and (cfg["personas"][x].get("kind") == "segment")]
+    pers = [names[x] for x in aud if x in names and cfg["personas"][x].get("kind") != "segment"]
+    tot = population._q("SELECT COUNT(*) n FROM population WHERE personas IS NOT NULL")
+    if not tot or not tot[0]["n"]:
+        return None
+    cond = " OR ".join(["segment=?"] * len(segs) + ["('、' || personas || '、') LIKE ?"] * len(pers)) or "0"
+    hit = population._q(f"SELECT COUNT(*) n FROM population WHERE personas IS NOT NULL AND ({cond})", tuple(segs) + tuple(f"%、{n}、%" for n in pers))
+    return {"share": round(hit[0]["n"] / tot[0]["n"] * 100, 1) if hit else 0, "n": hit[0]["n"] if hit else 0, "total": tot[0]["n"]}
+
+
 def _merge(cur, patch):
     out = dict(cur)
     for k, v in (patch or {}).items():
@@ -91,7 +167,10 @@ def apply(cfg, cid):
         return cfg, {}
     arms, out = {}, None
     for r in act:
-        a = arms[r["id"]] = arm(r, cid)
+        a = assign(cfg, r, cid)
+        if a is None:
+            continue  # 不是這項試用的對象：看原版、不分組
+        arms[r["id"]] = a
         if a != "B":
             continue
         doc = merged(cfg, r)
@@ -122,7 +201,7 @@ def log(store, cfg, cid, coll, target, kind, conv_id=None, simulated=False):
     for r in active(cfg):
         if r["coll"] != coll or r["target"] != target:
             continue
-        a = arm(r, cid) if kind == "shown" else _first_arm(store, r["id"], cid)
+        a = assign(cfg, r, cid) if kind == "shown" else _first_arm(store, r["id"], cid)
         if a is None:
             continue
         store.x("INSERT INTO ab_log(at,exp,arm,customer_id,kind,conv_id,simulated) VALUES(?,?,?,?,?,?,?)",
@@ -182,6 +261,18 @@ def check(cfg, body):
             return "比例只能往上調：往下調會讓已經看到新版的客戶換回原版。要停止請按「改回原版」"
         if body["patch"] != old.get("patch") or body["coll"] != old["coll"] or body["target"] != old["target"]:
             return "試用中不能改新版內容或對象（兩組的數字會混在一起）；請改回原版後另開一項"
+    aud = body.get("audience")
+    if aud not in (None, []):
+        if not isinstance(aud, list) or not all(isinstance(x, str) for x in aud):
+            return "對象格式不對（要是客群或 Persona 的代號清單）"
+        if len(aud) > AUD_MAX:
+            return f"對象最多選 {AUD_MAX} 個客群或 Persona"
+        ok = {p["id"] for p in audience_options(cfg)}
+        bad = [x for x in aud if x not in ok]
+        if bad:
+            return "找不到這些客群或 Persona（或已停用）：" + "、".join(bad)
+    if old and (old.get("audience") or []) != (aud or []):
+        return "試用中不能改對象（兩組的數字會混在一起）；請改回原版後另開一項"
     if body.get("stopped") is not None and not isinstance(body["stopped"], str):
         return "自動改回原因格式不對"
     if not isinstance(body["patch"], dict):
@@ -514,13 +605,15 @@ def overview(store, cfg):
             diff = _ended_reply_diff(store, cfg, r)
         else:  # 已結束：原版已經不是現在的設定，只列新版內容（原版在版本紀錄）
             diff = [{"field": k, "tone": t, "old": None, "new": x} for k, v in (r.get("patch") or {}).items() for t, x in (v.items() if isinstance(v, dict) else [("", v)])]
-        out.append({"doc": r, "status_name": SHOW.get(r.get("status"), r.get("status")), "target_name": tgt.get("name", r["target"]),
+        out.append({"doc": r, "audience": audience_names(cfg, r), "audience_size": audience_size(cfg, r) if r.get("audience") and r.get("status") == "灰度中" else None,
+                    "status_name": SHOW.get(r.get("status"), r.get("status")), "target_name": tgt.get("name", r["target"]),
                     "kind_name": TARGETS.get(r["coll"], {}).get("name", r["coll"]), "changed": diff, "stats": st, "pending": pend[0] if pend else None})
     waiting = []
     for c in store.q("SELECT id, title, after FROM changes WHERE coll='rollouts' AND op='create' AND status='待覆核' ORDER BY id DESC"):  # 送出但還沒核准的
         a = json.loads(c["after"] or "{}") or {}
         waiting.append({"id": c["id"], "title": c["title"], "target": f"{a.get('coll')}/{a.get('target')}"})
-    return {"items": out, "waiting": waiting, "targets": {k: v["name"] for k, v in TARGETS.items()}, "settings": ab_settings(cfg), "next_id": next_id(store, cfg)}
+    return {"items": out, "waiting": waiting, "targets": {k: v["name"] for k, v in TARGETS.items()}, "settings": ab_settings(cfg), "next_id": next_id(store, cfg),
+            "audiences": audience_options(cfg)}
 
 
 def _ended_reply_diff(store, cfg, r):
@@ -571,12 +664,15 @@ def simulate(store, cfg, r, n=3000, seed=11, click_rate=0.08, lift=0.0, chat_rat
             if cid in seen:
                 continue
             seen.add(cid)
+            if not eligible(cfg, r, cid):
+                continue  # 只給某一群客戶：不是對象的不會看到新版，也不算進比較
             top = runtime.home(store, cid, cfg=cfg, insights=False)["top"]
             if top and top["offer_id"] == r["target"]:
                 picked.append(cid)
                 rule_of[cid] = top["rule_id"]
     else:
-        picked = list(dict.fromkeys(population.cid_of(rnd.randint(1, population.N)) for _ in range(n)))  # 主動提醒：模擬「事件已發生、提醒已送出」
+        picked = [c for c in dict.fromkeys(population.cid_of(rnd.randint(1, population.N)) for _ in range(n * (4 if r.get("audience") else 1)))
+                  if eligible(cfg, r, c)][:n]  # 主動提醒：模擬「事件已發生、提醒已送出」（只給某一群客戶時只挑對象）
     rows, by_arm, done = [], {"A": [], "B": []}, []
     for cid in picked:
         a = arm(r, cid)  # 和實際記錄一樣用現在的比例分組；比例調過而換組的客戶，統計時會被排除
@@ -628,8 +724,8 @@ def _simulate_skill(store, cfg, r, rnd, lift, per_arm=None, max_sec=20):
     while min(len(v) for v in by_arm.values()) < k and tries < k * 60:
         cid = population.cid_of(rnd.randint(1, population.N))
         tries += 1
-        a = arm(r, cid)
-        if cid in seen or len(by_arm[a]) >= k:
+        a = assign(cfg, r, cid)
+        if a is None or cid in seen or len(by_arm[a]) >= k:
             continue
         seen.add(cid)
         by_arm[a].append(cid)

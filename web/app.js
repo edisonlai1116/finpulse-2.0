@@ -1363,19 +1363,19 @@ const DEMOS = [
           await A.actAsk(l.a.conv_id, '不要再提醒這類事'); await wait(1400); say('確認畫面寫清楚停掉哪一類、哪些通知不受影響；林先生按「同意」才記下（同意內容與時間留紀錄）'); await A.actDo(S.msgs.length - 1, true); await wait(1400);
           say('事件：活動快結束、林先生還沒完成任務 → 這次被「客戶說過不要」擋下（看左邊模擬事件的結果）'); await A.nudgeSim('campaign_ending'); const ev = document.querySelector('.evres'); if (ev) ev.scrollIntoView({block: 'center'}); await wait(1500);
           return {say: '「不要再提醒」是跨對話記住的：換手機、下次再來都算數，治理檢查擋下這一類，其他類照常；繳款截止前、額度這類服務通知客戶說不要也照常送。行員助理的客戶輪廓看得到「不要提醒：活動與加碼」；林先生說「恢復提醒」就恢復。後台「推薦與文案 → 主動提醒」看得到每一類有多少客戶說不要。'}; }}; }}; }},
-  {t: '新文案先給 10% 客戶試用，看數字再全面上線', d: '陳專員把「帳單分期試算」的推薦文案改成生活化說法，先給 10% 的客戶 → 黃經理核准 → 模擬 5,000 位客戶來訪，比較新舊兩版 → 全面上線。最後一步：助理的回覆說法（「卡費繳不出來怎麼辦」）也能這樣試，比的是一次解決率與轉真人。', done: '全面上線後，所有客戶都看到新版；原本的文案留在版本紀錄，可以復原。出問題時按「改回原版」立即生效；新版讓服務明顯變差時，系統也會自動改回。情境回覆也一樣：只換說法、不動條件與按鈕，比「線上一次解決率」（那段對話沒再找真人、沒按倒讚）。',
+  {t: '新文案先給 10% 客戶試用，看數字再全面上線', d: '陳專員把「帳單分期試算」的推薦文案改成生活化說法，只給「小資客群」、先給其中 10% 的客戶 → 黃經理核准 → 模擬 5,000 位客戶來訪，比較新舊兩版 → 全面上線。最後一步：助理的回覆說法（「卡費繳不出來怎麼辦」）也能這樣試，比的是一次解決率與轉真人。', done: '全面上線後，所有客戶都看到新版；原本的文案留在版本紀錄，可以復原。出問題時按「改回原版」立即生效；新版讓服務明顯變差時，系統也會自動改回。情境回覆也一樣：只換說法、不動條件與按鈕，比「線上一次解決率」（那段對話沒再找真人、沒按倒讚）。',
     run: async () => { const show = async () => { S.tab.reco = 'g'; await toPage('reco', 'u_pm'); };
       const NEW = [{'簡潔': '這期帳單 {bill}，想讓每月負擔輕一點，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。', '親切': '{name}，這期帳單 {bill}，想讓每個月輕鬆一點的話，可以先算算分期每期要繳多少（年化費率依公告，需經審核）。'},
         {'簡潔': '本期帳單 {bill}。想分幾期、每期繳多少，可以先試算看看（年化費率依公告，需經審核）。', '親切': '{name}，本期帳單 {bill}，想分幾期、每期繳多少，可以先試算看看再決定（年化費率依公告，需經審核）。'}];
       await asUser('u_pm'); await need('offers'); let o = await api('GET', '/api/rollouts'), it = o.items.find(i => i.doc.status === '灰度中' && i.doc.target === 'O6');
       if (!it) { const cur = byId('offers', 'O6').copy, copy = NEW.find(c => c['簡潔'] !== cur['簡潔']);
-        say('陳專員：「帳單分期試算」換成生活化的說法，先給 10% 的客戶試用（依客戶編號固定分組）'); await show();
-        const ch = await api('PUT', '/api/cfg/rollouts/' + o.next_id, {body: {name: '分期試算改成生活化說法', coll: 'offers', target: 'O6', patch: {copy}, percent: 10, status: '灰度中'}, note: '示範：新文案先給部分客戶試用'}); await wait(1200);
+        say('陳專員：「帳單分期試算」換成生活化的說法，只給「小資客群」試、先給其中 10%（依客戶編號固定分組；其他客群照看原版、不算進比較）'); await show();
+        const ch = await api('PUT', '/api/cfg/rollouts/' + o.next_id, {body: {name: '分期試算改成生活化說法', coll: 'offers', target: 'O6', patch: {copy}, percent: 10, status: '灰度中', audience: ['seg_low']}, note: '示範：新文案先給部分客戶試用（只給小資客群）'}); await wait(1200);
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准新文案（新文案要給客戶看到，一定要主管核准）'); await toPage('review', 'u_mgr'); await wait(900); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(900); }
         o = await api('GET', '/api/rollouts'); it = o.items.find(i => i.doc.status === '灰度中' && i.doc.target === 'O6'); }
       else say('「帳單分期試算」已經在試用中（之前示範過），直接看數字');
       if (!it) throw new Error('試用沒有開始');
-      await show(); say('模擬 5,000 位會看到這則推薦的客戶來訪（示範假設：新版點擊機率高 4 個百分點）：看到 → 有些人點 → 有些人接著問問題');
+      await show(); say('模擬 5,000 位會看到這則推薦的小資客群客戶來訪（示範假設：新版點擊機率高 4 個百分點）：看到 → 有些人點 → 有些人接著問問題');
       const r = await api('POST', `/api/rollouts/${it.doc.id}/simulate`, {n: 5000, lift: 4}); await renderBack(); const card = $('ro_' + it.doc.id); if (card) card.scrollIntoView({block: 'start'});
       const st = (await api('GET', '/api/rollouts')).items.find(i => i.doc.id === it.doc.id).stats;
       return {say: `新版 ${r.new.toLocaleString()} 位、原版 ${r.old.toLocaleString()} 位。效果：${st.effect.state}；服務：${st.safety.map(x => x.name + x.state).join('、')}。${st.advice.text}。（模擬流量，新版較好是示範時的假設，用來證明方法抓得到差異）`,
@@ -1594,7 +1594,8 @@ async function rolloutPage() {
         ${on ? `<div class="note ${lv}">${st.simulated ? '（模擬資料，只驗證方法）' : ''}${esc(st.advice.text)}</div>` : ''}${st.mixed ? `<div class="mut sm">比例調整後換過組的 ${st.mixed.toLocaleString()} 位客戶不列入比較。</div>` : ''}${st.caveat ? `<div class="mut sm">${esc(st.caveat)}</div>` : ''}</div>`; }
     const next = [10, 25, 50].filter(p => p > r.percent);
     return `<div class="card dt ro" id="ro_${r.id}"><div class="h2">${esc(r.name)}<small>${esc(it.kind_name)}「${esc(it.target_name)}」</small><span class="r"><span class="tag ${on ? 'g' : r.status === '已全量' ? 'ok' : 'bad'}">${esc(it.status_name)}</span></span></div>
-      <div class="rosp"><i style="width:${on ? +r.percent || 0 : r.status === '已全量' ? 100 : 0}%"></i><span>${on ? `新版 ${r.percent}%・原版 ${100 - r.percent}%` : r.status === '已全量' ? '已全面上線：當時所有客戶都換成新版（原版在版本紀錄）' : '已改回原版：所有客戶看到原版'}</span></div>
+      ${(it.audience || []).length ? `<div class="roaudl"><span class="tag p">只給：${it.audience.map(esc).join('、')}</span> <span class="mut sm">${on ? `符合的客戶才分組${it.audience_size ? `（模擬母體約 ${it.audience_size.share}%，${it.audience_size.n.toLocaleString()} 位）` : ''}；其他客戶照看原版、不算進比較。全面上線時新版給所有客戶。` : '試用時只給符合的客戶'}</span></div>` : ''}
+      <div class="rosp"><i style="width:${on ? +r.percent || 0 : r.status === '已全量' ? 100 : 0}%"></i><span>${on ? `${(it.audience || []).length ? '符合的客戶中，' : ''}新版 ${r.percent}%・原版 ${100 - r.percent}%` : r.status === '已全量' ? '已全面上線：當時所有客戶都換成新版（原版在版本紀錄）' : '已改回原版：所有客戶看到原版'}</span></div>
       ${diff}${body}
       ${r.stopped ? `<div class="note r">系統自動改回原版：${esc(r.stopped)}</div>` : ''}
       ${it.pending ? `<div class="note b">已送出「${esc(it.pending.title)}」（#${it.pending.id}），等主管在「覆核與版本」核准。</div>` : ''}
@@ -1604,10 +1605,11 @@ async function rolloutPage() {
     <div class="fr"><label>對象</label><div><select class="f" id="ro_tgt" data-fp="${ONK}" data-onchange="S.tab.gtgt=this.value;guard(renderBack)">${tgtOpts.map(([c, x]) => `<option value="${c}/${x.id}"${x === cur ? ' selected' : ''}${busy.has(c + '/' + x.id) ? ' disabled' : ''}>${KIND[c]}：${esc(x.name)}${busy.has(c + '/' + x.id) ? '（試用中或等核准）' : ''}</option>`).join('')}</select></div></div>
     <div class="fr"><label>名稱</label><div><input type="text" id="ro_name" placeholder="${isSkill ? '例如：繳款困難的回覆更體貼、直接給下一步' : '例如：分期試算改成生活化說法'}"></div></div>
     <div class="fr"><label>新版給多少客戶</label><div><select class="f" id="ro_pct" style="width:auto">${[5, 10, 20, 50].map(p => `<option value="${p}"${p === 10 ? ' selected' : ''}>${p}%</option>`).join('')}</select> <span class="mut sm">依客戶編號固定分組；之後只能往上調</span></div></div>
+    <div class="fr"><label>只給這些客戶<br><span class="mut sm">不勾＝所有客戶</span></label><div class="chk roaud">${(o.audiences || []).map(a => `<label title="${esc(a.desc)}"><input type="checkbox" class="ro_aud" value="${esc(a.id)}"> ${esc(a.name)}<span class="mut sm">（${esc(a.kind)}）</span></label>`).join('')}<div class="mut sm" style="flex-basis:100%">例如新文案只想先給「旅遊族」試：勾了之後，只有符合的客戶會被分成新版／原版兩組（比例照上面），其他客戶照看原版、不算進比較。客群與 Persona 的條件在「個人化 → Persona」頁設定。</div></div></div>
     ${isSkill ? (cur.reply || []).map((it, i) => !it.text ? '' : fixedKind(it) ? `<div class="fr"><label>第 ${i + 1} 句</label><div class="mut sm">${it.kind === 'offer' ? '核准過的推薦文案' : '合規說明'}，不在試用範圍：${rslots(it.text)}</div></div>`
         : `<div class="fr"><label>第 ${i + 1} 句${it.when ? '<br><span class="mut sm">特定情況才出現</span>' : ''}${it.action ? `<br><span class="tag">按鈕：${esc(it.action)}</span>` : ''}</label><div><textarea id="ro_r${i}" rows="2">${esc(it.text)}</textarea></div></div>`).join('')
       : tones.map((k, i) => `<div class="fr"><label>新版（${esc(k)}）</label><div><textarea id="ro_c${i}" rows="3">${esc(cur.copy[k])}</textarea></div></div>`).join('')}
-    <div class="note">${isSkill ? '只換回覆文字；什麼時候回答、每一句出現的條件、按鈕與護欄都不變，{ } 裡是查到的資料（照原樣保留）。比的是「線上一次解決率」：用到這則回覆的那段對話，客戶沒有再找真人、沒有按倒讚、都答得出來。高風險情境（盜刷、遺失、客訴）不開放試用。' : '只換對客文字；推薦條件、對象與護欄不變。沒改的語氣照原版。'}禁用詞與樣板寫法照原本的規則檢查。試用期間這則的${isSkill ? '回覆' : '文案'}先鎖住，要改請先結束。</div>
+    <div class="note">${isSkill ? '只換回覆文字；什麼時候回答、每一句出現的條件、按鈕與護欄都不變，{ } 裡是查到的資料（照原樣保留）。比的是「線上一次解決率」：用到這則回覆的那段對話，客戶沒有再找真人、沒有按倒讚、都答得出來。高風險情境（盜刷、遺失、客訴）不開放試用。' : '只換對客文字；推薦條件與護欄不變（「只給這些客戶」只決定誰進試用）。沒改的語氣照原版。'}禁用詞與樣板寫法照原本的規則檢查。試用期間這則的${isSkill ? '回覆' : '文案'}先鎖住，要改請先結束。</div>
     ${isSkill && S.tab.roPv && S.tab.roPv.target === cur.id ? roPvHtml(S.tab.roPv) : ''}
     <div class="syn">${isSkill ? `<button class="b l" data-fp="${ONK}" data-onclick="A.roPreview()">先用示範客戶試答</button>` : ''}<button class="b" data-fp="${ONK}" data-onclick="A.roNew()">送出覆核</button></div></div>` : '';
   const live = o.items.filter(i => i.doc.status === '灰度中'), done = o.items.filter(i => i.doc.status !== '灰度中');
@@ -2640,7 +2642,9 @@ const A = {
     const name = $('ro_name').value.trim() || `${cur.name} ${c === 'skills' ? '新回覆' : '新文案'}`;
     if (!n) throw new Error(c === 'skills' ? '新版內容和目前的一樣，請先改回覆文字' : '新版內容和目前的一樣，請先改文案');
     const rid = (await api('GET', '/api/rollouts')).next_id;
-    const ch = await api('PUT', '/api/cfg/rollouts/' + rid, {body: {name, coll: c, target: id, patch, percent: +$('ro_pct').value, status: '灰度中'}, note: c === 'skills' ? '新的回覆說法先給部分客戶試用' : '新文案先給部分客戶試用'});
+    const audience = [...document.querySelectorAll('.ro_aud:checked')].map(x => x.value), body = {name, coll: c, target: id, patch, percent: +$('ro_pct').value, status: '灰度中'};
+    if (audience.length) body.audience = audience;
+    const ch = await api('PUT', '/api/cfg/rollouts/' + rid, {body, note: (c === 'skills' ? '新的回覆說法先給部分客戶試用' : '新文案先給部分客戶試用') + (audience.length ? '（只給選定的客群／Persona）' : '')});
     toast(ch.status === '已生效' ? '已開始試用' : `已送出覆核（#${ch.id}），主管核准後開始分組`, 'w'); await renderBack(); return ch; }); },
   async roSet(id, change) { return guard(async () => { const it = (await api('GET', '/api/rollouts')).items.find(i => i.doc.id === id); if (!it) throw new Error('找不到這項分批上線');
     const ch = await api('PUT', '/api/cfg/rollouts/' + id, {body: Object.assign({}, it.doc, change), note: change.status === '已退回' ? '改回原版' : change.status === '已全量' ? '全面上線' : '擴大比例'});

@@ -53,6 +53,7 @@ REFS = [
     ("rules", "適用情境", lambda d: _ids(d.get("contexts")), "skills"),
     ("nudges", "推薦內容", lambda d: _ids(d.get("offer")), "offers"),
     ("talks", "相關的推薦內容", lambda d: _ids(d.get("offer")), "offers"),
+    ("rollouts", "只給的客群／Persona", lambda d: _ids(d.get("audience")) if d.get("status") == "灰度中" else [], "personas"),
     ("campaigns", "活動卡片", lambda d: _ids(d.get("card")), "products"),
     ("products", "對應的知識筆記", lambda d: _ids(d.get("note")), "notes"),
     ("campaigns", "對應的知識筆記", lambda d: _ids(d.get("note")), "notes"),

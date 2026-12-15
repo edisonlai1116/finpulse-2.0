@@ -133,6 +133,7 @@ td b{color:var(--navy)}
 .ont text{font-size:12px;font-weight:800;fill:var(--navy);font-family:inherit}.ont .rl{font-size:11px;fill:var(--mut);font-weight:700}
 .ont rect{fill:#fff;stroke:var(--gold);stroke-width:1.5}.ont .c rect{fill:var(--navy)}.ont .c text{fill:#fff}.ont line{stroke:#B8C3D2;stroke-width:1.5}
 .chk{display:flex;flex-wrap:wrap;gap:4px 12px}
+.roaudl{margin:4px 0 6px}
 .chk label{display:flex;align-items:center;gap:4px;font-size:13px;font-weight:700;color:var(--txt);white-space:nowrap}
 .rows{display:flex;flex-direction:column;gap:5px}
 .rw{display:grid;gap:5px;align-items:start;background:var(--gray2);border-radius:6px;padding:6px}
