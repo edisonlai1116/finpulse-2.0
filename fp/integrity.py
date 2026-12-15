@@ -42,6 +42,7 @@ REFS = [
     ("skills", "觸發概念", lambda d: _ids(d.get("triggers")), "glossary"),
     ("skills", "步驟用到的工具", lambda d: [s.get("tool") for s in d.get("steps") or [] if isinstance(s, dict) and s.get("tool")], "tools"),
     ("skills", "命中時壓下的情境", lambda d: _ids(d.get("suppress")), "skills"),
+    ("skills", "追問短稱對應的概念", lambda d: [v for v in (d.get("follow_map") or {}).values() if isinstance(v, str)] if isinstance(d.get("follow_map"), dict) else [], "glossary"),
     ("agents", "負責的情境", lambda d: _ids(d.get("skills")), "skills"),
     ("agents", "授權的工具", lambda d: _ids(d.get("tools")), "tools"),
     ("agents", "服務的通路", lambda d: _ids(d.get("channels")), "channels"),

@@ -430,8 +430,13 @@ def _describe_rollout(cfg, before, after, store=None):
     if before is None:
         new = "；".join(f"{t or f}：{_short(n)}" for f, t, o, n in _ro.changed(cfg, after))
         aud = "、".join(_ro.audience_names(cfg, after))
-        who = f"只給「{aud}」，其中 {after['percent']}% 的客戶試用（不符合的客戶照看原版、不算進比較）" if aud else f"先給 {after['percent']}% 客戶試用"
-        return f"分批上線「{after['name']}」", f"{what}的新版{who}（依客戶編號固定分組）；新版 {new}"
+        if aud:
+            sz = _ro.audience_size(cfg, after)
+            est = f"，模擬母體約 {sz['share']}%（{sz['n']:,} 位）符合；實際看到這則內容的人會更少" if sz else ""
+            who = f"只給「{aud}」，符合的客戶中 {after['percent']}% 先試用（依客戶編號固定分組；不符合的客戶照看原版、不算進比較{est}）"
+        else:
+            who = f"先給 {after['percent']}% 客戶試用（依客戶編號固定分組）"
+        return f"分批上線「{after['name']}」", f"{what}的新版{who}；新版 {new}"
     if before.get("status") != after.get("status"):
         act = {"已全量": "全面上線", "已退回": "改回原版"}.get(after["status"], after["status"])
         why = {"已全量": "新版內容套用給所有客戶" + ("（試用時只給「" + "、".join(_ro.audience_names(cfg, before)) + "」，全面上線後其他客戶也會看到新版）" if before.get("audience") else "") + "；原本的內容留在版本紀錄，可以復原",

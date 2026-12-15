@@ -652,18 +652,25 @@ def perk_status(ctx, perk=None):
     return dict(a, say2=b.get("say", ""), how2=b.get("how_note", ""), src2=b.get("src_note", "") if b.get("src_note") != a.get("src_note") else "")
 
 
-def _short_perk(v):
-    """商品「其他權益」的內容在總覽只留主句（括號裡的條件留給單項問答講）。"""
+def _short_perk(v, limit=40):
+    """商品「其他權益」的內容在總覽只留主句（括號裡的使用條件留給單項問答講）。
+    括號裡若是卡別等級（「（御璽卡）」「（晶緻卡）」）要留著：拿掉就變成這張卡每一種等級都有（獨立審查）。"""
     v = str(v or "").strip()
-    v = re.split(r"[（(]", v, 1)[0].strip("，、；。 ")
-    return v[:40]
+    m = re.match(r"([^（(]*)[（(]([^）)]*)[）)]?", v)
+    if not m:
+        return v[:limit]
+    head, par = m.group(1).strip("，、；。 "), m.group(2)
+    keep = len(par) <= 10 and "卡" in par and "官網" not in par
+    out = head[:limit] + (f"（{par}）" if keep else "")
+    return out
 
 
 @tool("perks_overview")
 def perks_overview(ctx):
-    """持卡權益總覽（「我的卡有什麼權益」）：客戶持有的每張卡一行——回饋（含已達成的等級加碼）、機場貴賓室與接送（權益系統今年剩幾次）、
-    行動支付加碼、其他權益（商品欄位 perks；明寫不適用的不列、沒填的不列成「有」）。問題點名某張卡就只講那張（沒持有就講商品本身，不查次數）。
-    最後列「您手上的卡沒有、本行其他卡有」的權益（最多兩項，推薦由推薦規則帶出）。權益系統查不到只是不講剩幾次（ctx.soft）。"""
+    """持卡權益總覽（「我的卡有什麼權益」）：客戶持有的每張卡一行——回饋（含已達成的等級加碼與每期上限）、機場貴賓室（需符合條件；權益系統今年剩幾次）、
+    行動支付加碼、其他權益（商品欄位 perks；明寫不適用的不列、沒填的不列成「有」）；機場接送次數是客戶一份，另起一行。
+    問題點名某張卡就只講那張（沒持有就講商品本身，不查次數）。最後列「您手上的卡沒有、本行其他卡有」的權益（最多兩項，推薦由推薦規則帶出）。
+    權益系統查不到只是不講剩幾次（ctx.soft）。"""
     cards = ctx.bank.cards(ctx.cid)
     held = {k["id"] for k in cards}
     ctx.access("發卡系統", "客戶持卡", "、".join(_nm(ctx, k["id"]) for k in cards) or "沒有持卡")
@@ -675,44 +682,52 @@ def perks_overview(ctx):
         show, not_held = ([k for k in cards if k["id"] in named] or cards), ""
     need_counts = not not_held and any((ctx.cfg["products"].get(k["id"]) or {}).get(f) for k in show for f in ("lounge", "pickup"))
     left, miss = ctx.soft({}, ctx.bank.benefits, ctx.cid) if need_counts else ({}, False)
+    left = left if isinstance(left, dict) else {}
     types = perk_types(ctx.cfg)
-    rows, pending_all = [], []
-    rates, pending = _rate_rows(ctx, [k for k in show if k["id"] in held], "overseas") if not not_held else ([], [])
+    mine = [k for k in show if k["id"] in held]
+    rates, pending = _rate_rows(ctx, mine, "overseas") if mine else ([], [])
     rate_of = {r["id"]: r for r in rates}
-    dom_of = {r["id"]: r for r in (_rate_rows(ctx, [k for k in show if k["id"] in held], "domestic")[0] if not not_held else [])}
+    dom_of = {r["id"]: r for r in (_rate_rows(ctx, mine, "domestic")[0] if mine else [])}
     pend_of = {p["id"]: p for p in pending}
-    pickup_said = False  # 機場接送次數是客戶一份（不是每張卡各一份）：只在第一張有接送的卡講
+    rows, pending_all, pickup = [], [], ""
     for k in show:
         p = ctx.cfg["products"].get(k["id"]) or {}
         items = []
         r = rate_of.get(k["id"])
         ov = r["rate"] if r else p.get("overseas", 0)
         dm = dom_of[k["id"]]["rate"] if k["id"] in dom_of else p.get("domestic", 0)
-        items.append(f"回饋國內 {dm}%、國外 {ov}%" + (f"（含{r['tier']}加碼）" if r and r.get("tier") else ""))
+        tier = ""
+        if r and r.get("tier"):
+            tier = f"（含{r['tier']}加碼" + (f"，加碼每期上限 {expr.fmt_nt(r['cap'])}" if r.get("cap") else "") + "）"
+        items.append(f"回饋國內 {dm}%、國外 {ov}%{tier}")
         if p.get("lounge"):
-            n = left.get("lounge") if isinstance(left, dict) else None
-            items.append(f"機場貴賓室每年 {p['lounge']} 次" + ("" if not_held else (f"（今年還有 {n} 次）" if isinstance(n, int) and n > 0 else "（今年已用完）" if n == 0 else "（剩幾次暫時查不到）" if miss else "")))
-        if p.get("pickup") and not pickup_said:
-            pickup_said = True
-            n = left.get("pickup") if isinstance(left, dict) else None
-            if not_held:
-                items.append("機場接送（依卡片等級與消費取得）")
-            elif isinstance(n, int) and n > 0:
-                items.append(f"機場接送今年還有 {n} 次")
+            n = left.get("lounge")
+            cnt = "" if not_held else ("；今年還有 " + str(n) + " 次" if isinstance(n, int) and n > 0 else "；今年已用完" if n == 0 else "；剩幾次暫時查不到" if miss else "")
+            items.append(f"機場貴賓室每年 {p['lounge']} 次（需符合條件{cnt}）")
+        if p.get("pickup") and not_held:
+            items.append("機場接送：" + _short_perk(str(p["pickup"]).split("；")[0], 60))
+        elif p.get("pickup") and not pickup:  # 接送次數是客戶一份（不是每張卡各一份）：另起一行講一次
+            n = left.get("pickup")
+            if isinstance(n, int) and n > 0:
+                pickup = f"機場接送：今年還有 **{n} 次**可以用。"
             elif miss:
-                items.append("機場接送（剩幾次暫時查不到）")
+                pickup = "機場接送：今年剩幾次暫時查不到。"
             else:
-                items.append("機場接送（依卡片等級與消費取得，今年目前沒有次數）")
+                pickup = "機場接送：您的卡有機會享有（依卡片等級、前一年度消費與理財等級計算），今年還沒取得次數。"
         pb = p.get("pay_bonus")
         if isinstance(pb, dict) and pb.get("add"):
-            items.append(f"{'／'.join(pb.get('wallets') or [])[:30]} 加碼 {pb['add']}%" + (f"（每期上限 {pb['cap']} 點）" if pb.get("cap") else ""))
+            ws = [str(w) for w in pb.get("wallets") or []]
+            items.append(f"{'／'.join(ws[:3])}{'等' if len(ws) > 3 else ''}綁卡加碼 {pb['add']}%" + (f"（每期上限 {pb['cap']} 點）" if pb.get("cap") else ""))
         for name in types:
             v = str((p.get("perks") or {}).get(name) or "").strip()
             if v and not v.startswith(NO_PERK):
                 items.append(f"{name}：{_short_perk(v)}")
-        rows.append({"id": k["id"], "name": _nm(ctx, k["id"]), "items": "；".join(items), "frozen": bool(k.get("frozen")), "pending": pend_of.get(k["id"])})
+        rows.append({"id": k["id"], "name": _nm(ctx, k["id"]), "items": "；".join(items), "frozen": bool(k.get("frozen"))})
         if pend_of.get(k["id"]):
-            pending_all.append(pend_of[k["id"]])
+            pa = dict(pend_of[k["id"]])
+            dp = dom_of.get(k["id"], {}).get("base", p.get("domestic", 0))
+            pa["dom_after"] = round(dp + pa["add"], 2)
+            pending_all.append(pa)
     # 手上的卡都沒有、本行其他已發布的卡有的權益（只在講自己全部的卡時列）
     lack = []
     if not not_held and not named and cards:
@@ -730,7 +745,7 @@ def perks_overview(ctx):
     if need_counts and not miss:
         ctx.access("權益系統", "今年剩餘次數", f"貴賓室 {left.get('lounge', 0)} 次・接送 {left.get('pickup', 0)} 次")
     pa = pending_all[0] if pending_all else None
-    return {"rows": rows, "n": len(rows), "all": not named and not not_held, "not_held": not_held, "lack": lack,
+    return {"rows": rows, "n": len(rows), "all": not named and not not_held, "not_held": not_held, "lack": lack, "pickup": pickup,
             "lack_text": "；".join(f"{x['name']}（{x['alt']}有）" for x in lack), "counts_miss": miss,
             "pending": pa, "n_frozen": sum(1 for x in rows if x["frozen"])}
 

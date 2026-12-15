@@ -563,7 +563,10 @@ SKILLS = [
          {"when": "pk.src2", "kind": "note", "text": "{pk.src2}"},
          {"when": "not pk.perk", "text": "請問您想了解哪一項權益？例如機場外圍停車、旅遊平安險、道路救援。"}]},
     {"id": "perk_all", "name": "持卡權益總覽", "risk": "低", "order": 9, "triggers": ["PERK_ALL"], "no_kb": True, "suppress": ["kb", "my_cards"],
-     "unless_kinds": ["權益"], "unless_words": ["貴賓室", "接送", "debit", "Debit", "金融卡", "簽帳", "存款", "帳戶的", "大戶的", "大戶有", "等級"],
+     "need_words": ["卡", "權益"],  # 「自動扣繳有什麼好處」「保險有哪些福利」不是在問卡片權益（獨立審查）
+     "unless_kinds": ["權益"], "unless_words": ["貴賓室", "接送", "debit", "Debit", "金融卡", "簽帳", "存款", "帳戶", "大戶的", "大戶有", "等級", "升級", "分期", "扣繳", "電子帳單", "pay", "Pay", "PAY", "點數", "豐點", "紅利"],
+     "follow_cards": True,  # 總覽之後「那 DAWHO 呢」「那幣倍卡呢」：換一張卡再講一次
+     "follow_map": {"接送": "PICKUP", "停車": "PK_PARK", "旅平": "PK_INS", "保險": "PK_INS", "延誤": "PK_DELAY", "不便": "PK_DELAY", "救援": "PK_RESCUE", "拖吊": "PK_RESCUE"},  # 總覽之後只說權益的短稱（「那接送呢」「停車怎麼用」）
      "examples": ["我的卡有什麼權益？"], "rule": "逐張列出持有的卡的回饋、機場貴賓室與接送剩餘次數、行動支付加碼、其他權益（商品頁「其他權益」）；點名哪張就講那張；最後說手上的卡沒有、本行其他卡有的權益（推薦由推薦規則帶出）", "action_note": "僅查詢",
      "steps": [{"tool": "perks_overview", "as": "pa"}],
      "reply": [
@@ -572,8 +575,9 @@ SKILLS = [
          {"when": "pa.all and pa.n > 1", "text": "您手上 {pa.n} 張永豐信用卡的主要權益整理如下："},
          {"when": "pa.all and pa.n == 1", "text": "您手上這張卡的主要權益整理如下："},
          {"each": "k in pa.rows", "text": "**{k.name}**：{k.items}。"},
+         {"when": "pa.pickup", "text": "{pa.pickup}"},
          {"each": "k in pa.rows", "when": "k.frozen", "kind": "note", "text": "{k.name}目前**暫停交易中**，恢復後權益照常；找到卡片時跟我說「恢復這張卡」。"},
-         {"when": "pa.pending and pa.pending.missing", "text": "{pa.pending.id|card}的{pa.pending.tier}加碼（國外再 +{pa.pending.add}%）還差：{pa.pending.missing}；完成後國外最高 {pa.pending.rate_after}%。"},
+         {"when": "pa.pending and pa.pending.missing", "text": "{pa.pending.id|card}的{pa.pending.tier}加碼（國內、國外各再 +{pa.pending.add}%{'，加碼每期上限 ' + nt(pa.pending.cap) if pa.pending.cap else ''}）還差：{pa.pending.missing}；完成後國內最高 {pa.pending.dom_after}%、國外最高 {pa.pending.rate_after}%。"},
          {"when": "pa.pending and pa.pending.missing and pa.pending.action == '幫我改成電子帳單'", "action": "幫我改成電子帳單"},
          {"when": "pa.lack", "text": "您手上的卡沒有的權益：{pa.lack_text}。"},
          {"when": "pa.counts_miss", "kind": "note", "text": "機場貴賓室與接送今年剩幾次，權益系統暫時查不到，稍後再問我。"},
@@ -842,7 +846,7 @@ GLOSSARY = [
     _g("REWARD_RATE", "回饋率", "意圖", ["有回饋嗎", "有沒有回饋", "回饋幾", "回饋率", "有回饋", "回饋高嗎", "回饋好嗎", "有優惠嗎", "有沒有優惠", "優惠多少"], "商品資料庫.回饋率（依通路／地區）"),
     _g("PAY_HARD", "繳款困難", "意圖", ["繳不出來", "繳不出", "繳不起", "付不出來", "付不起", "沒錢繳", "還不出來", "繳不完", "沒辦法繳", "還不起"], "帳務 T24.本期應繳／最低應繳"),
     _g("BENEFIT", "卡片權益", "意圖", ["貴賓室", "機場貴賓室"], "商品資料庫.權益＋權益系統.剩餘次數"),
-    _g("PERK_ALL", "持卡權益總覽", "意圖", ["什麼權益", "哪些權益", "權益有哪些", "權益有什麼", "權益是什麼", "有啥權益", "權益總覽", "所有權益", "全部權益", "權益整理", "有什麼福利", "哪些福利", "福利有哪些", "有啥福利", "有什麼好處", "什麼附加功能"], "商品資料庫.回饋＋權益＋其他權益＋權益系統.剩餘次數"),
+    _g("PERK_ALL", "持卡權益總覽", "意圖", ["什麼權益", "哪些權益", "權益有哪些", "權益有什麼", "權益是什麼", "有啥權益", "權益總覽", "所有權益", "全部權益", "權益整理", "有什麼福利", "哪些福利", "福利有哪些", "有啥福利", "有什麼好處", "什麼附加功能", "卡福利", "卡的福利", "卡片福利", "卡權益", "卡的權益", "卡片權益", "卡片的權益", "整理權益"], "商品資料庫.回饋＋權益＋其他權益＋權益系統.剩餘次數"),
     _g("PICKUP", "機場接送", "意圖", ["機場接送", "接送機", "機場接機", "機場送機", "接機服務", "送機服務"], "商品資料庫.機場接送＋權益系統.剩餘次數"),
     # 其他卡片權益（類型「權益」）：PM 在詞庫新增一種權益、在商品頁「其他權益」填哪張卡有，情境「其他卡片權益」就接得上，不用改程式。
     # how／others／src／checked 都照官網（知識筆記 web- 官網擷取，2026-11-29 查核）；查不到的寫「依官網公告」
@@ -1464,10 +1468,13 @@ TESTS += [  # 審查 R1：常見問句（含「不該推薦」的反例）
     {"id": "r186", "customer": "C001", "turns": ["把 500 美金換回台幣可以升級嗎"], "expect_skills": ["tier"], "expect_contains": ["不算"], "expect_not": ["就算進升大戶Plus的換匯任務"], "source": "外幣換回台幣不是升級任務（官網：臺幣活存換匯外幣）"},
     {"id": "r187", "customer": "C002", "turns": ["換三萬日圓會升等嗎"], "expect_skills": ["tier"], "expect_contains": ["6,405", "就算進升大戶的換匯任務"], "source": "「會升等」不是問匯率會不會升"},
     {"id": "r188", "customer": "C001", "turns": ["我的卡有什麼權益"], "expect_skills": ["perk_all"], "expect_contains": ["幣倍卡", "機場貴賓室每年 4 次", "DAWHO 卡", "還差"], "expect_not": ["Debit", "簽帳金融卡"], "source": "持卡權益總覽：逐張列出回饋、貴賓室剩餘次數、其他權益（商品資料庫＋權益系統）；不再回 Debit 卡的知識筆記"},
-    {"id": "r189", "customer": "C002", "turns": ["我的卡有哪些福利"], "expect_skills": ["perk_all"], "expect_contains": ["機場接送今年還有 2 次", "機場貴賓室（幣倍卡有）"], "source": "持卡權益總覽：手上的卡沒有、本行其他卡有的權益要講（商品資料庫 lounge）"},
-    {"id": "r190", "customer": "C003", "turns": ["我的卡有什麼權益"], "expect_skills": ["perk_all"], "expect_contains": ["國內 5%、國外 6%", "大戶Plus"], "source": "持卡權益總覽：已完成任務的等級加碼算進回饋（國內也加）"},
+    {"id": "r189", "customer": "C002", "turns": ["我的卡有哪些福利"], "expect_skills": ["perk_all"], "expect_contains": ["機場接送：今年還有 2 次", "機場貴賓室（幣倍卡有）"], "source": "持卡權益總覽：手上的卡沒有、本行其他卡有的權益要講（商品資料庫 lounge）"},
+    {"id": "r190", "customer": "C003", "turns": ["我的卡有什麼權益"], "expect_skills": ["perk_all"], "expect_contains": ["國內 5%、國外 6%", "大戶Plus", "加碼每期上限 NT$1,000"], "source": "持卡權益總覽：已完成任務的等級加碼算進回饋（國內也加）"},
     {"id": "r191", "customer": "C001", "turns": ["DAWAY卡有什麼權益"], "expect_skills": ["perk_all"], "expect_contains": ["您目前沒有DAWAY 卡", "國外 2.5%"], "expect_not": ["今年還有"], "source": "點名沒持有的卡：講商品本身的權益，不查客戶次數"},
     {"id": "r192", "customer": "C001", "turns": ["機場貴賓室有什麼權益"], "expect_skills": ["benefit"], "expect_not": ["主要權益整理"], "source": "點名單項權益仍由專門情境回答（總覽不搶）"},
+    {"id": "r193", "customer": "C001", "turns": ["自動扣繳有什麼好處"], "expect_not": ["主要權益整理"], "source": "「X 有什麼好處」X 不是卡：總覽不接（獨立審查）"},
+    {"id": "r194", "customer": "C003", "turns": ["我的卡有什麼權益", "那停車怎麼用"], "expect_skills": ["perk"], "expect_contains": ["機場外圍停車"], "source": "總覽之後只說權益短稱的追問接到那一項（獨立審查）"},
+    {"id": "r195", "customer": "C001", "turns": ["DAWAY卡有什麼權益"], "expect_contains": ["（御璽卡）"], "source": "總覽縮短條件時保留卡別等級（商品資料庫 perks；獨立審查）"},
     {"id": "r175", "customer": "C001", "turns": ["去日本刷卡還是換日圓划算", "那韓國呢"], "expect_skills": ["pay_vs_fx"], "expect_contains": ["韓國", "韓元"], "source": "刷卡 × 換匯比較：只換地點的追問沿用同一個比較"},
     {"id": "r176", "customer": "C001", "turns": ["刷卡還是用 LINE Pay 划算"], "expect_not": ["兩種付法比一比"], "source": "刷卡 × 換匯比較不誤觸：行動支付不是換匯"},
     {"id": "r133", "customer": "C003", "turns": ["我刷的次數夠免年費了嗎"], "expect_skills": ["fee"], "expect_contains": ["免年費"], "expect_not": ["再刷", "依官網公告"], "source": "年費減免進度（換句話問）"},

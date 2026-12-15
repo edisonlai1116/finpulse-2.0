@@ -559,6 +559,25 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
                 U["ids"].append(i)
                 U["kinds"].append("意圖")
         carried = "沿用上一句的問題：" + last_sk.get("name", "")
+    # 總覽型情境之後的短追問（持卡權益總覽 →「那接送呢」「那 DAWHO 呢」）：情境設 follow_map（短稱 → 概念）就接到那個概念的情境；
+    # 設 follow_cards 而這句只點名一張卡，就換那張卡再回答一次。只在這句短、沒有別的意圖時才接（獨立審查：總覽叫客戶「直接問我」卻接不上）
+    fol = session.get("follow_skill")
+    osk = (cfg["skills"].get(fol[0]) or {}) if isinstance(fol, list) and fol and isinstance(fol[0], str) else last_sk
+    if (osk.get("follow_map") or osk.get("follow_cards")) and not carried and not (blk or fr or courtesy or yes) and not session.get("await") \
+            and len(q_text) <= 14 and not any(h["kind"] in ("意圖", "權益") for h in U["hits"]):
+        gl = cfg.get("glossary", {})
+        fm = osk.get("follow_map") if isinstance(osk.get("follow_map"), dict) else {}
+        add = [c for w, c in fm.items() if w in q_text and c in gl]
+        if not add and last_sk.get("follow_cards") and (soft([], tools.named_cards, cfg, bank, cid, q_text) or tools.nick_products(cfg, q_text)
+                                                         or any(len(n) >= 2 and n in q_text.lower().replace(" ", "") for p in cfg.get("products", {}).values()
+                                                                for n in (str(p.get("short", "")).lower().replace(" ", "").replace("卡", ""), str(p.get("name", "")).lower().replace(" ", "")))):
+            add = [i for i in last_sk.get("triggers", []) if i in gl]
+        for i in dict.fromkeys(add):
+            U["hits"].append({"id": i, "name": gl[i]["name"], "kind": gl[i].get("kind", "意圖"), "said": "（沿用上一句）", "value": gl[i].get("value", gl[i]["name"])})
+            U["ids"].append(i)
+            U["kinds"].append(gl[i].get("kind", "意圖"))
+        if add:
+            carried = "沿用上一句的問題：" + osk.get("name", "")
     ctx = tools.Ctx(cfg, bank, cid, U, session, q_text, channel)
     ctx.store = store
     span("semantic.understand", "semantic", ts, concepts=U["ids"], unknown=U["unknown"], carried=carried, fixed=len(fixed))
@@ -1024,6 +1043,15 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
         session["last_skill"] = skills_run[0]
     else:
         session.pop("last_skill", None)
+    # 總覽型情境（設了 follow_map／follow_cards）之後三句內的短追問都還接得回來（「那接送呢」→「那停車怎麼用」）
+    fsk = next((k for k in (skills_run or []) if (cfg["skills"].get(k) or {}).get("follow_map") or (cfg["skills"].get(k) or {}).get("follow_cards")), None)
+    fol = session.get("follow_skill")
+    if fsk:
+        session["follow_skill"] = [fsk, 3]
+    elif isinstance(fol, list) and len(fol) == 2 and isinstance(fol[1], int) and fol[1] > 1:
+        session["follow_skill"] = [fol[0], fol[1] - 1]
+    else:
+        session.pop("follow_skill", None)
     if not blocked and skills_run and skills_run != ["kb"]:
         keep_int = [i for i in U["ids"] if i in CARRY_INTENTS] or (["REWARD_RATE"] if {"overseas", "domestic"} & set(skills_run) else [])
         if keep_int:
