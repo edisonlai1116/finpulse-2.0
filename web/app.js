@@ -610,6 +610,7 @@ function renderFront() {
     const crTxt = cr.length ? (staff ? '↪ 沿用這段對話講過的：' + cr.map(([k, v]) => esc(k) + ' ' + esc(v)).join('、') : `↪ 沿用您剛才說的${cr.map(([, v]) => esc(v)).join('、')}`) : '';
     let h = `<div class="m a">${ho ? `<div class="hof">${hoTxt}</div>` : crTxt ? `<div class="hof">${crTxt}</div>` : ''}${staff ? '<span class="lb">建議回覆話術</span>' : ''}${blocksHtml(rp.blocks)}${r.failed ? '<div class="mut sm">（AI 整理沒有完成，這是依規則產生的答案；這一則沒有記錄成功，可以再問一次）</div>' : ''}
       ${rp.actions.length ? `<div class="ac">${rp.actions.map(a => ctaBtn(r.conv_id, a, rp)).join('')}</div>` : ''}
+      ${!staff && (rp.asks || []).length && mi === S.msgs.length - 1 && !S.busy ? `<div class="sugq"><small>您也可以問</small>${rp.asks.map(q => `<button data-q="${esc(q)}" data-fp="${ONK}" data-onclick="send(this.dataset.q)">${esc(q)}</button>`).join('')}</div>` : ''}
       <div class="src"><span class="madeby ${rp.made_by === 'model' ? 'ai' : ''}" title="${rp.made_by === 'model' ? '這一則由 AI 模型撰寫或潤飾，數字與條件仍來自系統資料' : '這一則沒有使用 AI 模型，由核准過的規則與系統資料組成'}">${rp.made_by === 'model' ? 'AI 產生' : '依核准規則產生'}</span>${rp.sources.length ? '根據' + rp.sources.map(s => `<span class="tag b">${esc(s)}</span>`).join('') : ''}${r.trace && !frontOnly() ? `<button class="trb" title="這一則怎麼產生的（執行軌跡）" data-fp="${ONK}" data-onclick="A.trOpen(${mi})">🔍 怎麼產生的</button>` : ''}${r.wait && !frontOnly() ? `<span class="mut sm" title="有接模型時先給依規則的答案，AI 整理好再換上，客戶不用空等（示範用資訊，客戶畫面不顯示）">先給答案 ${r.wait.first < 1000 ? r.wait.first + ' 毫秒' : (r.wait.first / 1000).toFixed(1) + ' 秒'}・${rp.made_by === 'model' ? 'AI 版' : '確認完成（模型這次沒有改寫）'} ${(r.wait.full / 1000).toFixed(1)} 秒</span>` : ''}<span class="fb"><button class="${m.fb === 'up' ? 'on' : ''}" title="有幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'up')">👍</button><button class="${m.fb === 'down' ? 'on' : ''}" title="沒幫助" data-fp="${ONK}" data-onclick="A.fb(${mi},'down')">👎</button></span></div></div>`;
     if (m.spoken && rp.speech) h += `<div class="spk"><b>🔊 唸給客戶聽的</b>${esc(rp.speech)}</div>`;
     if (rp.proactive) h += `<div class="m a pr"><span class="lb">${staff ? '可順帶提醒客戶' : '主動提醒'}</span><p>${esc(rp.proactive.text)}</p><div class="ac"><button class="cta" data-a="${esc(rp.proactive.cta)}" data-o="${esc(rp.proactive.offer)}" data-g="${esc(rp.proactive.goal || '')}" data-fp="${ONK}" data-onclick="A.cta(${r.conv_id},this.dataset.a,this.dataset.o,this.dataset.g)">${esc(rp.proactive.cta)}</button></div></div>`;
@@ -1200,6 +1201,9 @@ async function unfreezeDemo() {
 }
 async function toFront(cid, uid) { await asUser(uid || 'u_pm'); S.cust = cid; S.chan = 'cust'; S.sid = null; S.msgs = []; S.trace = null; S.view = 'front'; await render(); await wait(500); }
 async function toPage(page, uid) { await asUser(uid); S.page = page; S.view = 'back'; await render(); await wait(500); }
+async function suggClick(q, pause) {  // 示範：點回答下方的「您也可以問」（按鈕要真的出現才點）
+  const b = [...document.querySelectorAll('.sugq button')].find(x => x.dataset.q === q); if (!b) throw new Error('沒有出現「您也可以問：' + q + '」');
+  b.classList.add('hl'); say('點「您也可以問」：「' + q + '」'); await wait(700); await send(q); const l = S.msgs[S.msgs.length - 1]; if (l && !l.a && !l.c) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
 async function askQ(t, pause) { say('發問：「' + t + '」'); await send(t); const l = S.msgs[S.msgs.length - 1]; if (l && !l.a && !l.c) throw new Error('沒有收到回覆'); await wait(pause || 1500); }
 // 示範第 12 段最後一步：情境回覆的分批上線（只換說法，比一次解決率與轉真人）
 async function demoSkillTrial() {
@@ -1482,15 +1486,17 @@ const DEMOS = [
             const s3 = document.querySelectorAll('#interopcard details.iop')[innerWidth <= 820 ? 2 : 0]; if (s3) s3.scrollIntoView({block: 'start', behavior: 'smooth'});
             const d = S.tab.iop || {steps: []}, ok = d.steps.filter(x => x.status === 200).length;
             return {say: `行內其他 AI 平台不用另寫轉接：用 MCP（${esc((d.versions || {}).mcp || '')} 無狀態版）直接拿信用卡 Agent 的 ${d.tools || 0} 個查詢工具（第 3 步：查林先生去日本刷哪張），想直接暫停卡片這種寫入動作一律不開放（第 4 步）；用 A2A 把客戶的一句話交給 FinPulse，走完整的護欄與審核流程（第 6 步）。認證沿用對外 API 的金鑰與客戶權杖，查客戶資料留稽核；目前限行內叫用。`}; }}; }}; }}; }},
-  {t: '卡片權益逐張回答，新增一種權益不用改程式', d: '林先生問「我的卡有機場停車嗎」、王先生問「有道路救援嗎」：依他們持有的卡逐張回答，附官網條件與出處 → 陳小姐問「我的卡有什麼權益」一次整理好，順便說手上沒有、別張卡有的 → 陳專員看這些權益在哪裡維護。', done: '權益種類（機場外圍停車、旅遊平安險、道路救援…）是詞庫裡類型「權益」的概念，哪張卡有、內容是什麼是商品頁的「其他權益」。PM 要新增一種權益（例如購物保障險）：詞庫新增一個「權益」概念（填客戶說法、怎麼用、官網出處）→ 主管覆核 → 商品頁填哪張卡有，客戶一問就逐張回答，不用改程式；查不到具體數字就寫「依官網公告」，不編。',
+  {t: '卡片權益逐張回答，新增一種權益不用改程式', d: '林先生問「我的卡有機場停車嗎」、王先生問「有道路救援嗎」：依他們持有的卡逐張回答，附官網條件與出處 → 陳小姐問「我的卡有什麼權益」一次整理好，順便說手上沒有、別張卡有的 → 點「您也可以問：有什麼優惠？」 → 陳專員看這些權益在哪裡維護。', done: '權益種類（機場外圍停車、旅遊平安險、道路救援…）是詞庫裡類型「權益」的概念，哪張卡有、內容是什麼是商品頁的「其他權益」。PM 要新增一種權益（例如購物保障險）：詞庫新增一個「權益」概念（填客戶說法、怎麼用、官網出處）→ 主管覆核 → 商品頁填哪張卡有，客戶一問就逐張回答，不用改程式；查不到具體數字就寫「依官網公告」，不編。',
     run: async () => { say('客戶：林先生（持有幣倍卡、DAWHO 卡）'); await toFront('C001'); await askQ('我的卡有機場停車嗎', 1600);
       return {say: '逐張回答：幣倍卡一年 2 次、每次最長 5 天；DAWHO 卡官網沒有寫具體次數，就照實說「依卡別等級（依官網公告）」，不編數字。下面附官網的共通條件與出處。', btn: '王先生問道路救援',
         fn: async () => { await toFront('C003'); await askQ('有道路救援嗎', 1600);
           return {say: '王先生的卡沒有道路救援：照實說沒有，並列出官網的適用卡別與登錄方式，不會因為問了就說有。', btn: '陳小姐問我的卡有什麼權益', fn: async () => {
             await toFront('C002'); await askQ('我的卡有什麼權益', 1600);
-            return {say: '客戶不用一項一項問：回饋、機場接送今年還剩幾次、機場停車、旅平險一次整理好，全部從商品資料庫與權益系統即時查；最後一句「您手上的卡沒有的權益：機場貴賓室（幣倍卡有）」就是交叉銷售的起點；像王先生這樣有海外消費的客戶，推薦規則會接著帶出幣倍卡（看到、點擊、申辦都算進推薦成效）。', btn: '看 PM 在哪裡維護', fn: async () => {
+            return {say: '客戶不用一項一項問：回饋、機場接送今年還剩幾次、機場停車、旅平險一次整理好，全部從商品資料庫與權益系統即時查；最後一句「您手上的卡沒有的權益：機場貴賓室（幣倍卡有）」就是交叉銷售的起點；像王先生這樣有海外消費的客戶，推薦規則會接著帶出幣倍卡（看到、點擊、申辦都算進推薦成效）。回答下方的「您也可以問」是 PM 在情境回覆設定的下一個問題，客戶點一下就問。', btn: '點「您也可以問：有什麼優惠？」', fn: async () => {
+            await suggClick('有什麼優惠？', 1600);
+            return {say: '最常被問的一句「有什麼優惠」：沒有指定店家或通路，就列這位客戶手上卡片的活動與任務進度；陳小姐手上的卡沒有活動，就列別張卡進行中的活動（客戶自己問的，不算推銷）。如果問「歐華酒店有什麼優惠」「餐廳有什麼優惠」，則改由官網活動筆記或通路回饋比較回答。「您也可以問」每一句，平台都會用三位示範客戶試問，答不出來的不能上線。', btn: '看 PM 在哪裡維護', fn: async () => {
             say('切換身分：陳專員（信用卡部 PM）→ 商品'); await toPage('products', 'u_pm'); await wait(600);
-            return {say: '商品表多一欄「其他權益」：每張卡有哪些權益、內容是什麼，PM 在這裡填（改了要主管核准）。要新增一種權益，先到「詞庫」新增類型「權益」的概念（客戶怎麼說、怎麼用、官網出處），情境「其他卡片權益」與「持卡權益總覽」自動認得，不用改程式。'}; }}; }}; }}; }},
+            return {say: '商品表多一欄「其他權益」：每張卡有哪些權益、內容是什麼，PM 在這裡填（改了要主管核准）。要新增一種權益，先到「詞庫」新增類型「權益」的概念（客戶怎麼說、怎麼用、官網出處），情境「其他卡片權益」與「持卡權益總覽」自動認得，不用改程式。'}; }}; }}; }}; }}; }},
 ];
 /* ===== 對內標準介面（MCP／A2A，主線 8）：讓行內其他 AI 平台用標準協定叫用，不用另寫轉接程式 ===== */
 const IOP = {
@@ -1727,7 +1733,8 @@ const P = {
     const ub = isNew ? null : await usedBy('skills', s.id);
     const intents = D.glossary.filter(g => g.kind === '意圖');
     const stepRow = (r, i) => `<div class="rw" style="grid-template-columns:1.4fr 90px 1.2fr 26px"><select data-k="tool">${D.tools.map(t => `<option value="${t.id}"${r.tool === t.id ? ' selected' : ''}>${esc(t.title)}（${esc(t.source)}）</option>`).join('')}</select><input data-k="as" value="${esc(r.as || '')}" placeholder="結果代號"><input data-k="when" class="mono" value="${esc(r.when || '')}" placeholder="條件（可空）"><button class="x" data-fp="${ONK}" data-onclick="A.rowDel('steps',${i})">×</button></div>`;
-    const replyRow = (r, i) => { const extra = {}; ['each', 'guard', 'await'].forEach(k => { if (r[k]) extra[k] = r[k]; });
+    const KINDS = ['p', 'cont', 'note', 'followup'], pureAsk = r => r.ask && !r.text && !r.action;  // 「您也可以問」另外一欄編
+    const replyRow = (r, i) => { const extra = {}; Object.keys(r).forEach(k => { if (!['when', 'text', 'action', 'kind'].includes(k) || (k === 'kind' && !KINDS.includes(r.kind))) extra[k] = r[k]; });  // 這裡沒有欄位的（offer、ask、核准文案種類…）原封保留
       return `<div class="rw" style="grid-template-columns:1fr 1.7fr 110px 96px 26px" data-extra="${esc(JSON.stringify(extra))}"><input data-k="when" class="mono" value="${esc(r.when || '')}" placeholder="條件（可空＝一律顯示）"><textarea data-k="text" rows="2" placeholder="回覆文字，可用 {代號.欄位}">${esc(r.text || '')}</textarea><input data-k="action" value="${esc(r.action || '')}" placeholder="按鈕（可空）"><select data-k="kind">${[['p', '一般段落'], ['cont', '接上一段'], ['note', '備註'], ['followup', '追問']].map(([a, b]) => `<option value="${a}"${(r.kind || 'p') === a ? ' selected' : ''}>${b}</option>`).join('')}</select><button class="x" data-fp="${ONK}" data-onclick="A.rowDel('reply',${i})">×</button>${Object.keys(extra).length ? `<div class="mut sm" style="grid-column:1/-1">進階：${Object.entries(extra).map(([k, v]) => `${k}=${esc(v)}`).join('｜')}</div>` : ''}</div>`; };
     return head('情境 Skills', '每個情境＝觸發概念＋要用的工具＋回覆樣板與條件。由業務維護，覆核後生效', `<span class="mut sm">變更風險 ${riskTag('中')}／高風險情境 ${riskTag('高')}</span><button class="b g" data-fp="${ONK}" data-onclick="A.sel('skills','__new')">＋ 新增情境</button>`)
       + `<div class="two rev"><div class="card"><table><tr><th>情境</th><th>風險</th><th>所屬 Agent</th><th>啟用</th></tr>${D.skills.map(k => `<tr class="c${!isNew && k.id === s.id ? ' sel' : ''}" data-fp="${ONK}" data-onclick="A.sel('skills','${k.id}')"><td><b>${esc(k.name)}</b><div class="mut sm">${esc((k.examples || [])[0] || '')}</div></td><td>${riskTag(k.risk)}</td><td>${owner(k.id).map(n => `<span class="tag p">${esc(n)}</span>`).join(' ') || '<span class="mut">未指派</span>'}</td><td>${k.enabled === false ? '<span class="tag">停用</span>' : '<span class="tag ok">啟用</span>'}</td></tr>`).join('')}</table></div>
@@ -1742,7 +1749,8 @@ const P = {
         <div class="h2" style="margin-top:4px">① 取得資料<small>依序呼叫工具，結果存成代號給回覆使用</small></div>
         <div class="rows" id="re_steps">${(s.steps || []).map(stepRow).join('') || '<div class="mut sm">不需查詢資料</div>'}</div><div><button class="b l s" data-fp="${ONK}" data-onclick="A.rowAdd('steps')">＋ 加一個工具</button></div>
         <div class="h2" style="margin-top:4px">② 回覆<small>由上到下，符合條件的才顯示</small></div>
-        <div class="rows" id="re_reply">${(s.reply || []).map(replyRow).join('')}</div><div><button class="b l s" data-fp="${ONK}" data-onclick="A.rowAdd('reply')">＋ 加一段回覆</button></div>
+        <div class="rows" id="re_reply">${(s.reply || []).filter(r => !pureAsk(r)).map(replyRow).join('')}</div><div><button class="b l s" data-fp="${ONK}" data-onclick="A.rowAdd('reply')">＋ 加一段回覆</button></div>
+        <div class="fr"><label>您也可以問<br><span class="mut sm">一行一句，最多顯示 3 句</span></label><div><textarea id="f_asks" rows="3" placeholder="例如：我的卡有什麼權益？">${esc((s.reply || []).filter(pureAsk).map(r => r.ask).join('\n'))}</textarea><div class="mut sm">回答下方的小按鈕，客戶點了就直接問這句。高風險、轉真人、代辦確認時不顯示；平台會用三位示範客戶逐句試問，答不出來的請換一句。</div></div></div>
         <div class="mut sm">條件與 {…} 只能用比較、且或非、四則運算與欄位，例如 <span class="mono">b.autopay</span>、<span class="mono">{b.amount|nt}</span>。可用 g.no_promise（護欄旗標）、x.text、x.skills。存檔時系統會檢查語法與禁用詞。</div>
         ${ubHtml(ub)}
         ${canEdit ? `<div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.skillSave('${isNew ? '' : s.id}')">送出覆核</button>${isNew ? '' : delBtn('skills', s.id, ub)}</div>` : `<div class="note b">目前身分「${esc(me().role_name)}」不能修改情境。</div>`}
@@ -2502,7 +2510,8 @@ function syncRows() {
   if ($('f_id')) s._newId = $('f_id').value;
   const read = (id, fn) => [...$(id).querySelectorAll('.rw')].map(fn);
   s.steps = read('re_steps', r => { const o = {}; r.querySelectorAll('[data-k]').forEach(e => { if (e.value) o[e.dataset.k] = e.value; }); return o; });
-  s.reply = read('re_reply', r => { const o = JSON.parse(r.dataset.extra || '{}'); r.querySelectorAll('[data-k]').forEach(e => { if (e.value && !(e.dataset.k === 'kind' && e.value === 'p')) o[e.dataset.k] = e.value; }); return o; });
+  s.reply = read('re_reply', r => { const o = JSON.parse(r.dataset.extra || '{}'); r.querySelectorAll('[data-k]').forEach(e => { if (e.value && !(e.dataset.k === 'kind' && (e.value === 'p' || o.kind))) o[e.dataset.k] = e.value; }); return o; })
+    .concat($('f_asks') ? $('f_asks').value.split('\n').map(x => x.trim()).filter(Boolean).map(q => ({ask: q})) : []);
 }
 function agentRead() {
   const a = S.draft.agents || JSON.parse(JSON.stringify(S.sel.agents === '__new' ? {status: '草稿', channels: [], skills: [], tools: [], prompt: {version: 1, text: ''}} : (byId('agents', S.sel.agents) || D.agents[0])));

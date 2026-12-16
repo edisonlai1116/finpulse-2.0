@@ -69,11 +69,16 @@
       html += '<div class="acts">' + items.map(function (a, i) {
         return '<button type="button" class="' + (i === 0 ? 'pri' : '') + '" data-i="' + i + '">' + esc(a.label) + '</button>'; }).join('') + '</div>';
     }
+    var sugg = (r.suggestions || []);  // 「您也可以問」：點了就當客戶的話送出
+    if (sugg.length) html += '<div class="sug"><small>您也可以問</small>' + sugg.map(function (q, i) { return '<button type="button" data-s="' + i + '">' + esc(q) + '</button>'; }).join('') + '</div>';
     html += '<div class="gen"><span>' + (r.generated_by === 'model' ? 'AI 產生' : '依核准規則產生') + (r.sources && r.sources.length ? '・根據：' + esc(r.sources.join('、')) : '') + '</span>'
       + '<span class="fb"><button type="button" data-v="up" aria-label="有幫助">👍</button><button type="button" data-v="down" aria-label="沒有幫助">👎</button></span></div>';
     var d = add('mb a', html);
     Array.prototype.forEach.call(d.querySelectorAll('.acts button'), function (b) {
       b.addEventListener('click', function () { action(items[+b.dataset.i], r, b); });
+    });
+    Array.prototype.forEach.call(d.querySelectorAll('.sug button'), function (b) {
+      b.addEventListener('click', function () { send(sugg[+b.dataset.s]); });
     });
     Array.prototype.forEach.call(d.querySelectorAll('.fb button'), function (b) {
       b.addEventListener('click', function () {

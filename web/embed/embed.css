@@ -21,6 +21,9 @@ button{cursor:pointer;border:0;background:none}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .acts button{border:1px solid var(--navy);color:var(--navy);background:#fff;border-radius:18px;padding:6px 12px;font-weight:700;font-size:14px}
 .acts button.pri{background:var(--navy);color:#fff}
+.sug{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}
+.sug small{color:#667;font-size:12px;width:100%}
+.sug button{border:1px dashed #9aa6c0;color:#2a3a5e;background:#f5f7fb;border-radius:14px;padding:5px 10px;font-size:13px}
 .acts button:disabled{opacity:.45}
 .rc{align-self:stretch;background:var(--goldbg);border:1px solid #EBC88F;border-radius:12px;padding:10px 12px;line-height:1.6}
 .rc .rt{font-weight:800;color:#8A4F12;font-size:13px;margin-bottom:4px}

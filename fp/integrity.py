@@ -40,6 +40,8 @@ def _items(doc):
 # (哪個集合, 欄位白話名稱, 取出參照的代號, 指到哪個集合)
 REFS = [
     ("skills", "觸發概念", lambda d: _ids(d.get("triggers")), "glossary"),
+    ("skills", "只在泛問時才算的觸發概念", lambda d: _ids(d.get("bare_triggers")), "glossary"),
+    ("skills", "要有對象資訊才算的觸發概念", lambda d: _ids(d.get("entity_triggers")), "glossary"),
     ("skills", "步驟用到的工具", lambda d: [s.get("tool") for s in d.get("steps") or [] if isinstance(s, dict) and s.get("tool")], "tools"),
     ("skills", "命中時壓下的情境", lambda d: _ids(d.get("suppress")), "skills"),
     ("skills", "追問短稱對應的概念", lambda d: [v for v in (d.get("follow_map") or {}).values() if isinstance(v, str)] if isinstance(d.get("follow_map"), dict) else [], "glossary"),
@@ -366,7 +368,7 @@ def drill(store):
 PROBES = [("C001", "下週去東京，刷哪張卡最划算？額度夠嗎？"), ("C002", "我是什麼等級？"), ("C002", "我這期帳單多少？"), ("C003", "上個月刷了多少？"), ("C001", "這個月回饋多少"),
           ("C002", "機場貴賓室可以用幾次"), ("C003", "年費多少"), ("C001", "今天天氣如何"), ("C002", "我要申請幣倍卡"), ("C001", "我的卡不見了"),
           ("C003", "推薦我一張卡"), ("C002", "點數快到期了嗎"), ("C001", "可以換日圓嗎"), ("C003", "這筆不是我刷的"),
-          ("C002", "卡費扣款失敗怎麼辦"), ("C001", "幣倍卡能刷嗎"), ("C001", "Apple Pay 有什麼優惠"), ("C002", "房貸利率現在多少"), ("C001", "我的卡有機場停車嗎"), ("C001", "去日本刷卡還是換日圓划算"), ("C002", "我的卡有什麼權益")]
+          ("C002", "卡費扣款失敗怎麼辦"), ("C001", "幣倍卡能刷嗎"), ("C001", "Apple Pay 有什麼優惠"), ("C002", "房貸利率現在多少"), ("C001", "我的卡有機場停車嗎"), ("C001", "去日本刷卡還是換日圓划算"), ("C002", "我的卡有什麼權益"), ("C003", "有什麼優惠")]
 NO_RUNTIME = ("tests", "users", "api_clients", "roles", "policies", "rollouts")  # 不影響對話內容的集合（分批上線另由它自己的檢查把關）
 _SMOKE = {}
 _SMOKE_LOCK = _threading.Lock()
@@ -406,6 +408,25 @@ def smoke(store, cfg, cand, coll=None):
             _SMOKE.clear()
             _SMOKE[key] = now
     return [x for x in _smoke_run(store, cand) if x not in now]
+
+
+def ask_check(store, cand, skill_id, before=None):
+    """情境的「您也可以問」（回覆的 ask 項目）：新加的每一句，示範客戶在套用後的設定上問了都要答得出來（不是知識缺口、不是範圍外）。
+    回傳第一個答不出來的 (客戶, 那句話)，都答得出來回 None。"""
+    from . import connectors, runtime
+    sk = (cand.get("skills") or {}).get(skill_id) or {}
+    old = {it.get("ask") for it in ((before or {}).get("reply") or [])}
+    asks = [it["ask"] for it in sk.get("reply") or [] if it.get("ask") and "{" not in it["ask"] and it["ask"] not in old]
+    custs = list((cand.get("mock_customers") or {}))[:3]
+    for q in dict.fromkeys(asks):
+        for cid in custs:
+            try:
+                r = runtime.turn(store, cid, q, cfg=cand, log=False, review=False, bank=connectors.MockBank(cand, drill=False))
+            except Exception:
+                return cid, q
+            if not r["meta"].get("ok") or "沒有把握答對" in runtime.reply_text(r):
+                return cid, q
+    return None
 
 
 def smoke_text(cfg, bad):

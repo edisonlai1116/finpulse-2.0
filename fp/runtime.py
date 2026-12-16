@@ -67,12 +67,33 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
             _nc.append(hit)
         return _nc[0]
     # trigger_kinds：問題提到這一類概念（例如「權益」類的機場外圍停車）就觸發；PM 在詞庫新增一個這類概念，不用改情境
-    triggered = [s for s in cfg["skills"].values() if (set(U["ids"]) & set(s["triggers"]) or set(U["kinds"]) & set(s.get("trigger_kinds") or [])) and word_ok(s)]
+    _bare = {}
+
+    def trig(s):
+        """這個情境實際算數的觸發概念。bare_triggers（例如「有什麼優惠」）只有在問題沒有別的對象時才算：
+        沒有其他概念、沒有點名卡、除了 bare_words 的填充詞（你們、永豐、現在…）沒有認不得的詞；
+        「歐華酒店有什麼優惠」「幣倍卡有什麼優惠」「餐飲有什麼優惠」交給知識庫、商品或通路比較。"""
+        bt = set(s.get("bare_triggers") or [])
+        et = set(s.get("entity_triggers") or [])  # 只有問題提到這個情境要的資訊（entity_kind，例如地區）才算：「日本有什麼優惠」算、「分期有什麼優惠」不算
+        if et and s.get("entity_kind") not in U["kinds"]:
+            return set(s["triggers"]) - et
+        if not bt:
+            return set(s["triggers"])
+        if s["id"] not in _bare:
+            fill = sorted(s.get("bare_words") or [], key=len, reverse=True)
+
+            def left(w):
+                for f in fill:
+                    w = w.replace(f.lower(), "")
+                return len(w) >= 2
+            _bare[s["id"]] = not (set(U["ids"]) - set(s["triggers"])) and not any(left(w) for w in U.get("unknown", [])) and not names_card()
+        return set(s["triggers"]) if _bare[s["id"]] else set(s["triggers"]) - bt
+    triggered = [s for s in cfg["skills"].values() if (set(U["ids"]) & trig(s) or set(U["kinds"]) & set(s.get("trigger_kinds") or [])) and word_ok(s)]
     matched = [s for s in triggered if s["id"] in owner]
     keep = {}
     kind_of = {h["id"]: h["kind"] for h in U.get("hits", [])}
     for concept in U["ids"]:
-        cands = [s for s in matched if concept in s["triggers"] or kind_of.get(concept) in (s.get("trigger_kinds") or [])]
+        cands = [s for s in matched if concept in trig(s) or kind_of.get(concept) in (s.get("trigger_kinds") or [])]
         if cands:
             # 同一個說法有好幾個情境（「刷哪張」可能是海外或國內通路）：先挑問題裡真的有它需要的資訊（地區／消費類別）的那個，再比優先序
             # 都沒有：沒提到地點也沒有認不得的詞（「刷哪張卡比較好」）→ 標 default_no_entity 的情境（國內比較）優先，不要預設成海外
@@ -157,6 +178,10 @@ def _run_skill(ctx, agent, skill, env, funcs, out):
                 if a and item.get("offer") and a not in out.setdefault("action_offers", {}):
                     # 回覆裡的導流按鈕也是推薦（例如外匯／理財 Agent 說「換匯也算進升級任務」＋「前往換匯」）：記進成效漏斗，規則記成「skill:情境代號」
                     out["action_offers"][a] = {"offer": item["offer"], "skill": skill["id"]}
+            if item.get("ask"):  # 「您也可以問」：點了就把這句當客戶的話送出（PM 在情境回覆設定；tests/test_suggest.py 逐句試問一定要答得出來）
+                q = expr.render(item["ask"], row, funcs).strip()
+                if q and q not in out.setdefault("asks", []):
+                    out["asks"].append(q)
             if item.get("guard"):
                 gtxt = expr.render(item["guard"], row, funcs)
                 if gtxt and gtxt not in out["guards"]:
@@ -1030,7 +1055,9 @@ def _turn(store, cid, text, channel, session_id, cfg, log, simulated, session, p
              "action_offers": {a: {"offer": v["offer"], "goal": funnel.goal(offers_cfg[v["offer"]])} for a, v in act_offers.items()},
              "agent_handoff": {k: hand[k] for k in ("from", "to", "carried")} if hand else None,
              "carried": trace.get("carried") if not hand else None,  # 同一個 Agent 沿用前面講過的（沒有換手時也讓客戶知道用了哪個數字）
-             "sources": shown_sources(cfg, channel, [a["source"] for a in ctx.accesses]), "made_by": made_by, "quiet": bool(session.get("quiet"))}
+             "sources": shown_sources(cfg, channel, [a["source"] for a in ctx.accesses]), "made_by": made_by, "quiet": bool(session.get("quiet")),
+             # 「您也可以問」：高風險、轉真人、代辦確認中不給（不要在處理盜刷時岔開話題）；最多 3 句
+             "asks": [] if (risk == "高" or handoff or yes) else list(out.get("asks") or [])[:3]}
     cat = (cfg["settings"].get("actions") or {}).get("items", {})
     card_acts = [a for a in actions if (cat.get(a) or {}).get("tool") in ("freeze_card", "unfreeze_card")]
     if ctx.action_card and card_acts:

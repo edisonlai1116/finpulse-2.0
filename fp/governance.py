@@ -242,6 +242,9 @@ def validate(cfg, coll, body, before=_CUR):
             for t in body["triggers"]:
                 if t not in cfg["glossary"]:
                     raise Invalid(f"觸發概念 {t} 不在詞庫裡")
+            for k, nm in (("bare_triggers", "只在泛問時才算的觸發概念"), ("entity_triggers", "要有對象資訊才算的觸發概念")):
+                if any(t not in (body.get("triggers") or []) for t in (body.get(k) or [])):
+                    raise Invalid(f"「{nm}」要是這個情境的觸發概念之一")
             if not isinstance(body.get("carry", []), list) or any(k not in tools.CARRY_KINDS for k in body.get("carry", [])):
                 raise Invalid("「接手時沿用」只能選：" + "、".join(tools.CARRY_KINDS.values()))
             for s in body.get("steps", []):
@@ -256,10 +259,10 @@ def validate(cfg, coll, body, before=_CUR):
                     if " in " not in it["each"]:
                         raise Invalid("each 的寫法是「變數 in 清單」")
                     expr.validate(it["each"].split(" in ", 1)[1])
-                for k in ("text", "action", "guard"):
+                for k in ("text", "action", "guard", "ask"):
                     if it.get(k):
                         expr.validate_template(it[k])
-                bad = [w for w in reco.banned_words(cfg) if w in (it.get("text") or "")]
+                bad = [w for w in reco.banned_words(cfg) if w in (it.get("text") or "") + (it.get("ask") or "")]
                 if bad:
                     raise Invalid("回覆樣板含禁用詞「" + "、".join(bad) + "」")
         elif coll == "rules":
@@ -668,9 +671,14 @@ def precheck(cfg, coll, doc_id, after, store=None):
         validate(cfg, coll, after)
     _no_new_breaks(cfg, coll, doc_id, after)
     if store is not None:
-        bad = integrity.smoke(store, cfg, _with(cfg, coll, doc_id, after), coll)
+        cand = _with(cfg, coll, doc_id, after)
+        bad = integrity.smoke(store, cfg, cand, coll)
         if bad:
             raise Invalid(integrity.smoke_text(cfg, bad))
+        if coll == "skills" and after is not None:
+            miss = integrity.ask_check(store, cand, doc_id, (cfg.get("skills") or {}).get(doc_id))
+            if miss:  # 客戶點了「您也可以問」卻答不出來，比沒有按鈕更糟
+                raise Invalid(f"「您也可以問」的「{miss[1]}」，示範客戶{integrity.doc_name((cfg.get('mock_customers') or {}).get(miss[0]), miss[0])}問了答不出來；請換一句助理答得出來的問題")
 
 
 def _no_new_breaks(cfg, coll, doc_id, after):
