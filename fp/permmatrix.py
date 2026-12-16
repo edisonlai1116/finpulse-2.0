@@ -109,6 +109,7 @@ LABELS = {
     "POST /api/kb/sync": ("知識庫與 AI 學習", "從知識庫資料夾同步筆記（送變更單）"),
     "POST /api/kb/search": ("知識庫與 AI 學習", "試搜尋知識庫"),
     "POST /api/kb/teach-try": ("知識庫與 AI 學習", "教新說法前先試答（設定副本）"),
+    "POST /api/wealth/try": ("設定與變更單", "DAWHO 等級規則改之前先試答（設定副本）"),
     "POST /api/kb/index": ("知識庫與 AI 學習", "重建語意檢索索引"),
     "POST /api/kb/import": ("知識庫與 AI 學習", "匯入 Word／Markdown 轉成筆記草稿"),
     "POST /api/kb/gaps": ("知識庫與 AI 學習", "標記知識缺口已補充／忽略"),

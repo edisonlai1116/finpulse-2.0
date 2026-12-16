@@ -185,6 +185,8 @@ def stale_mentions(cfg, before, after):
     核准者才知道要一起改（題庫只看答案，抓不到推薦文案裡寫死的數字）。只看同一張卡或同一個活動的內容，避免把無關的同額數字列進來。"""
     if not isinstance(before, dict) or not isinstance(after, dict):
         return []
+    if before.get("id") == "wealth" and isinstance(before.get("levels"), list):
+        return _stale_wealth(cfg, before, after)
     keys = [before.get("name")] + [x for x in [(cfg.get("products", {}).get(before.get("card") or before.get("id") or "", {}) or {}).get("short")] if x]
     keys = [k for k in keys if k]
     out = []
@@ -202,6 +204,31 @@ def stale_mentions(cfg, before, after):
     return out
 
 
+
+
+def _stale_wealth(cfg, before, after):
+    """DAWHO 等級規則改了資產門檻或換匯單筆門檻：推薦文案、主動提醒、知識筆記裡還寫著舊數字（NT$5,000、100 萬）而且講到這個等級的，列出來一起改。"""
+    new = {lv.get("tier"): lv for lv in (after.get("levels") or []) if isinstance(lv, dict)}
+    out, seen = [], set()
+    for lv in reversed(before["levels"]):  # 高的等級先比（「大戶Plus」也含「大戶」兩個字）
+        if not isinstance(lv, dict) or lv.get("tier") not in new:
+            continue
+        nv, tier = new[lv["tier"]], lv["tier"]
+        for f, label in (("fx_min", "換匯單筆門檻"), ("aum", "資產門檻")):
+            v, w = lv.get(f), nv.get(f)
+            if v == w or not isinstance(v, (int, float)) or isinstance(v, bool) or v < 1000:
+                continue
+            olds = [f"NT${v:,.0f}"] + ([f"{v / 10000:g} 萬", f"{v / 10000:g}萬"] if v >= 10000 else [])
+            fmt = (lambda x: f"{x / 10000:g} 萬") if f == "aum" else (lambda x: f"NT${x:,.0f}")
+            for coll in ("offers", "nudges", "notes"):
+                for d in (cfg.get(coll) or {}).values():
+                    txt = json.dumps(d, ensure_ascii=False)
+                    hit = next((o for o in olds if o in txt), None)
+                    if hit and tier in txt and (coll, d.get("id"), f) not in seen:
+                        seen.add((coll, d.get("id"), f))
+                        out.append({"coll": coll, "id": d.get("id"), "name": d.get("name") or d.get("title") or d.get("id"), "field": f"{tier}{label}", "old": hit,
+                                    "new": fmt(w) if isinstance(w, (int, float)) and not isinstance(w, bool) else str(w)})
+    return out
 
 
 def impact(store, change_id):

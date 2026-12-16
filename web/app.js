@@ -1105,6 +1105,45 @@ function integDrillHtml(r) {
       <div class="igq"><div class="sm">${esc(x.customer)}問「${esc(x.question)}」</div><div class="iga"><span class="tag ok">現在</span> ${esc(x.now.text)}</div><div class="iga"><span class="tag ${x.differs ? 'bad' : ''}">如果沒擋</span> ${x.if_applied.ok ? esc(x.if_applied.text) : '<b>' + esc(x.if_applied.text) + '</b>'}</div></div></div>`).join('');
 }
 
+// DAWHO 等級規則（settings/wealth）：理財、外匯 Agent、推薦規則與個人化話題都照這份算；官網改了 PM 在這裡改、先試答、送主管核准
+const WL_NEED = [['', '只看資產'], ['any', '資產或任務擇一'], ['all', '資產而且完成任務']];
+function wealthCard() {
+  const cur = byId('settings', 'wealth');
+  if (!cur || !Array.isArray(cur.levels)) return '';
+  const w = S.wlDraft || cur, can = ['pm', 'data'].includes(me().role), dis = can ? '' : ' disabled', r = S.wlTry;
+  const exp = w.until && w.until < S.boot.business.today;
+  const lv = (l, i) => `<div class="wlv"><div class="wlh"><b>${esc(l.tier)}</b>${i === 0 ? '<span class="mut sm">起始等級</span>' : ''}</div><div class="grid wlg">
+      <label class="sm">月平均資產門檻（萬）<input type="number" min="0" data-wl="${i}.aum" value="${(+l.aum || 0) / 10000}"${dis}></label>
+      <label class="sm">升級條件<select data-wl="${i}.need"${dis}>${WL_NEED.map(([v, n]) => `<option value="${v}"${(l.need || '') === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label class="sm">換匯任務單筆（NT$）<input type="number" min="0" data-wl="${i}.fx_min" value="${l.fx_min != null ? +l.fx_min || 0 : ''}" placeholder="不適用"${dis}></label>
+      <label class="sm">跨行提款／轉帳免手續費（次／月）<input type="number" min="0" data-wl="${i}.atm" value="${+l.atm || 0}"${dis}></label>
+      <label class="sm wlw">任務說明（講給客戶聽，換匯金額要和上面一致）<textarea rows="2" data-wl="${i}.task"${dis}>${esc(l.task || '')}</textarea></label>
+      <label class="sm wlw">臺幣活儲利率<input type="text" data-wl="${i}.rate" value="${esc(l.rate || '')}"${dis}></label>
+      <label class="sm wlw">跨國匯款（大戶速匯）<input type="text" data-wl="${i}.remit" value="${esc(l.remit || '')}"${dis}></label></div></div>`;
+  return `<div class="card dt" id="wealthcard"><div class="h2">DAWHO 數位帳戶等級規則<small>理財 Agent 回答等級與升級、外匯 Agent 說換匯算不算升級任務、推薦「升級大戶Plus」與個人化話題，都照這裡算</small></div>
+    <div class="note${exp ? ' r' : ''}">依官網〈DAWHO 大戶分級制度〉${w.checked ? `（${esc(w.checked)} 查核）` : ''}。${exp ? '優惠期間已經過了：請到官網查新一期的規則再改這裡，助理目前會說「以官網公告為準」。' : `優惠期間到 ${esc(w.until || '—')}，到期後助理會改說「以官網公告為準」。`}改這裡不用改程式；送出後由主管核准才生效。</div>
+    ${w.levels.map(lv).join('')}
+    <div class="grid wlg"><label class="sm wlw">出處（官網網址）<input type="text" data-wl="src" value="${esc(w.src || '')}"${dis}></label><label class="sm">查核日<input type="date" data-wl="checked" value="${esc(w.checked || '')}"${dis}></label><label class="sm">優惠到期日<input type="date" data-wl="until" value="${esc(w.until || '')}"${dis}></label></div>
+    ${can ? `<div class="wltry"><b class="sm">改之前先試答</b><select id="wl_c">${S.boot.customers.slice(0, 3).map(c => `<option value="${esc(c.id)}"${(S.wlQ || {}).c === c.id ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select><input type="text" id="wl_q" value="${esc((S.wlQ || {}).q || '怎麼升大戶Plus？')}"><button class="b l" data-fp="${ONK}" data-onclick="A.wlTry()">試答</button></div>
+      ${r ? `<div class="grid shg"><div class="card"><div class="sm"><span class="tag">現在的規則</span></div><div class="sm wlans">${esc(r.now.text)}</div></div><div class="card"><div class="sm"><span class="tag g">改了之後</span>${r.now.text === r.draft.text ? ' <span class="mut">回答一樣</span>' : ''}</div><div class="sm wlans">${esc(r.draft.text)}</div></div></div>
+        ${(r.stale || []).length ? `<div class="note r">改了之後，這些地方還寫著舊數字，請一起改（主管核准時也會看到這份清單）：${r.stale.map(x => `<div>・${x.coll === 'offers' ? '推薦文案' : x.coll === 'nudges' ? '主動提醒' : '知識筆記'}〈${esc(x.name)}〉寫「${esc(x.old)}」→ 應為 ${esc(x.new)}</div>`).join('')}</div>` : ''}` : ''}
+      <div class="syn"><button class="b" data-fp="${ONK}" data-onclick="A.wlSave()">送出覆核</button>${S.wlDraft ? `<button class="b l" data-fp="${ONK}" data-onclick="A.wlReset()">放棄修改</button>` : ''}<span class="mut sm">中風險：主管核准後生效；核准前的影響評估會列出題庫裡哪些回答會變。</span></div>`
+    : `<div class="note b">目前身分「${esc(me().role_name)}」只能看。可以修改的角色：信用卡部 PM、數據團隊。</div>`}</div>`;
+}
+function wlRead() {
+  const w = JSON.parse(JSON.stringify(S.wlDraft || byId('settings', 'wealth')));
+  document.querySelectorAll('#wealthcard [data-wl]').forEach(el => {
+    const [a, b] = el.dataset.wl.split('.');
+    if (b === undefined) { w[a] = el.value.trim(); return; }
+    const l = w.levels[+a]; if (!l) return;
+    if (b === 'aum') l.aum = Math.round((+el.value || 0) * 10000);
+    else if (b === 'atm') l.atm = Math.max(0, Math.round(+el.value || 0));
+    else if (b === 'fx_min') { if (el.value === '') delete l.fx_min; else l.fx_min = Math.max(0, Math.round(+el.value || 0)); }
+    else l[b] = el.value;
+  });
+  return w;
+}
+
 /* ============================== 後台：各頁 ============================== */
 /* ===== 示範腳本的自動執行 ===== */
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -1469,7 +1508,7 @@ const DEMOS = [
             const seen = cs[0] ? `下方紀錄清單（已篩出「查看」）第一筆：陳專員剛才打開${cs[0].customer || cs[0].customer_id}的對話，就多一筆「查看對話紀錄」——誰看了哪位客戶的哪一則都留下來，短時間看太多位會自動告警；稽核紀錄本身只有稽核、風控法遵、系統管理員看得到，PM 看不到。` : '';
             const tail = dr.cases.find(c => c.name.indexOf('刪最後兩筆，之後') === 0) || {}, all = dr.cases.filter(c => c.caught).length;
             return {say: seen + `五種竄改手法，指紋鏈自己抓到 ${dr.cases.filter(c => c.chain_ok).length} 種；「刪最後兩筆」剩下的鏈仍然接得起來，只靠指紋鏈${tail.chain_ok ? '抓得到' : '抓不到'}——平台把鏈尾的序號與指紋定期送到行內日誌平台（外部錨點），拿外面那份一對就知道少了哪幾筆。加上錨點共抓到 ${all}／${dr.cases.length} 種。最後一種（連資料庫裡的錨點一起改）只有平台以外那份抓得到：送到 WORM 檔案時平台背景比對就抓得到；送到日誌平台或 SIEM 時平台讀不回來，由稽核單位匯出錨點、用離線比對工具抓${dr.external ? '' : '（這台示範機還沒設外部錨點，正式環境範本預設送日誌平台）'}。背景每 ${Math.round((dr.every || 300) / 60)} 分鐘比對讀得到的錨點，對不上就發資安告警（監控也會叫人）。`, btn: '出事時誰會被叫醒：資安告警直接推送', fn: alertStep}; })(); }}; })(); }}; }}; })}; }}; }}; }},
-  {t: '四個 Agent 接力，客戶不用重講', d: '行員助理陪林先生：先問「下週去東京大概刷 5 萬，刷哪張」（信用卡 Agent）→「那匯率現在多少？」交給外匯 Agent →「那最近走勢怎麼樣？」交給市場資訊 Agent →「那這張卡額度夠嗎？」交回信用卡 Agent →「我現在是什麼等級？」交給理財 Agent。後面幾句都沒再說「日本」「5 萬」。', done: '同一段對話裡換了三個 Agent（下一步再交給第四個：理財 Agent），每一則上方的「↪」標出交給誰、帶過去什麼：外匯 Agent 直接報日圓、市場資訊 Agent 直接給日本的重點、交回信用卡 Agent 時直接拿 5 萬跟可用額度比。帶過去的只有這段對話客戶自己講過的話（地區、金額、出發日）；客戶資料仍由各 Agent 照自己的授權、經工具閘道去查。哪個情境沿用哪些脈絡是設定（情境頁「接手時沿用」），不用改程式；交接次數也進即時看板與行內監控。',
+  {t: '四個 Agent 接力，客戶不用重講', d: '行員助理陪林先生：先問「下週去東京大概刷 5 萬，刷哪張」（信用卡 Agent）→「那匯率現在多少？」交給外匯 Agent →「那最近走勢怎麼樣？」交給市場資訊 Agent →「那這張卡額度夠嗎？」交回信用卡 Agent →「我現在是什麼等級？」交給理財 Agent → PM 改 DAWHO 等級規則先試答。後面幾句都沒再說「日本」「5 萬」。', done: '同一段對話裡換了三個 Agent（下一步再交給第四個：理財 Agent），每一則上方的「↪」標出交給誰、帶過去什麼：外匯 Agent 直接報日圓、市場資訊 Agent 直接給日本的重點、交回信用卡 Agent 時直接拿 5 萬跟可用額度比。帶過去的只有這段對話客戶自己講過的話（地區、金額、出發日）；客戶資料仍由各 Agent 照自己的授權、經工具閘道去查。哪個情境沿用哪些脈絡是設定（情境頁「接手時沿用」），不用改程式；交接次數也進即時看板與行內監控。',
     run: async () => { await asUser('u_data'); await need('agents'); const a = byId('agents', 'fx');
       if (a.status !== '已上架') { say('外匯 Agent 還沒上架：李分析師送單上架（同第 7 段）'); await toPage('agents', 'u_data'); const ch = await api('PUT', '/api/cfg/agents/fx', {body: Object.assign({}, a, {status: '已上架'}), note: '示範：上架外匯 Agent'}); await wait(800);
         if (ch.status !== '已生效') { say('切換身分：黃經理 → 核准上架'); await toPage('review', 'u_mgr'); await wait(700); await api('POST', `/api/changes/${ch.id}/approve`, {}); await renderBack(); await wait(700); } }
@@ -1480,12 +1519,20 @@ const DEMOS = [
       return {say: (innerWidth <= 820 ? '每則上方' : '每則上方與右邊執行軌跡') + '的「Agent 交接」：信用卡 Agent → 外匯 Agent（帶過去：地區 日本）→ 市場資訊 Agent。後兩句都沒說日本，答案仍是日圓與日本的市場重點。', btn: '再問額度：交回信用卡 Agent',
         fn: async () => { await askQ('那這張卡額度夠嗎？', 1200); return {say: '交回信用卡 Agent：直接拿三句前說的 5 萬跟可用額度比，不夠就給臨時調額或改刷另一張（帶過去：金額 NT$50,000）。哪個情境沿用什麼，在情境頁的「接手時沿用」勾選；交接次數也記在即時看板與行內監控（/metrics），出事時查得到是哪個 Agent 回答的。',
           btn: '再問 DAWHO 等級：交給理財 Agent', fn: async () => { await askQ('我現在是什麼等級？升大戶Plus還差什麼？', 1600);
-            return {say: '交給理財 Agent（第四個 Agent）：林先生是大戶、資產已達 100 萬門檻，只差一筆 5,000 元以上換匯或台股成交；升級後活存、跨行免手續費次數，升級後多了哪些權益（一樣的不重複講），他手上 DAWHO 卡升級後最高多少、卡片自己的任務還差哪兩項也一起說清楚。等級規則照官網、由數據團隊在設定「DAWHO 等級規則」維護（送單一樣經覆核與間接注入檢查），官網改了不用改程式；資產只講到萬、不提供投資建議。',
+            return {say: '交給理財 Agent（第四個 Agent）：林先生是大戶、資產已達 100 萬門檻，只差一筆 5,000 元以上換匯或台股成交；升級後活存、跨行免手續費次數，升級後多了哪些權益（一樣的不重複講），他手上 DAWHO 卡升級後最高多少、卡片自己的任務還差哪兩項也一起說清楚。等級規則照官網、由 PM 在商品頁下方「DAWHO 等級規則」維護（送單一樣經覆核與間接注入檢查），官網改了不用改程式；資產只講到萬、不提供投資建議。',
+          btn: '官網改了換匯門檻：PM 先試答再送單', fn: async () => {
+            say('切換身分：陳專員（信用卡部 PM）→ 商品 → 下方「DAWHO 數位帳戶等級規則」'); await toPage('products', 'u_pm'); await wait(500);
+            document.querySelectorAll('#wealthcard [data-wl$=".fx_min"]').forEach(e => { if (e.value) e.value = '3000'; });
+            document.querySelectorAll('#wealthcard [data-wl$=".task"]').forEach(e => { e.value = e.value.replace('NT$5,000', 'NT$3,000'); });
+            say('假設官網把換匯任務改成單筆 NT$3,000：兩個等級的門檻與任務說明一起改，用林先生試問'); $('wl_c').value = 'C001'; $('wl_q').value = '我現在是什麼等級？升大戶Plus還差什麼？'; await A.wlTry(); await wait(900);
+            const st = (S.wlTry || {}).stale || [];
+            return {say: `同一句話「現在的規則」和「改了之後」並排：理財 Agent 的回答直接換成 NT$3,000，不用改程式；外匯 Agent 說換匯算不算升級、個人化話題「只差一步」也照這份算。下面紅框列出${st.length ? ' ' + st.length + ' 處' : ''}還寫著舊數字的推薦文案與筆記（例如推薦「升級大戶Plus」），主管核准時也看得到，避免助理說 NT$3,000、App 首頁推薦還寫 NT$5,000。只改門檻、沒改任務說明的話送單會直接擋下。這次示範不送出。`,
           btn: '行內其他 AI 平台也能叫用（MCP／A2A）', fn: async () => {
+            S.wlDraft = null; S.wlTry = null;
             say('數據團隊 → 對外 API →「讓行內其他 AI 平台叫用」：實際走一次 MCP 與 A2A'); await toPage('api', 'u_data'); await A.interopTry(); await wait(900);
             const s3 = document.querySelectorAll('#interopcard details.iop')[innerWidth <= 820 ? 2 : 0]; if (s3) s3.scrollIntoView({block: 'start', behavior: 'smooth'});
             const d = S.tab.iop || {steps: []}, ok = d.steps.filter(x => x.status === 200).length;
-            return {say: `行內其他 AI 平台不用另寫轉接：用 MCP（${esc((d.versions || {}).mcp || '')} 無狀態版）直接拿信用卡 Agent 的 ${d.tools || 0} 個查詢工具（第 3 步：查林先生去日本刷哪張），想直接暫停卡片這種寫入動作一律不開放（第 4 步）；用 A2A 把客戶的一句話交給 FinPulse，走完整的護欄與審核流程（第 6 步）。認證沿用對外 API 的金鑰與客戶權杖，查客戶資料留稽核；目前限行內叫用。`}; }}; }}; }}; }},
+            return {say: `行內其他 AI 平台不用另寫轉接：用 MCP（${esc((d.versions || {}).mcp || '')} 無狀態版）直接拿信用卡 Agent 的 ${d.tools || 0} 個查詢工具（第 3 步：查林先生去日本刷哪張），想直接暫停卡片這種寫入動作一律不開放（第 4 步）；用 A2A 把客戶的一句話交給 FinPulse，走完整的護欄與審核流程（第 6 步）。認證沿用對外 API 的金鑰與客戶權杖，查客戶資料留稽核；目前限行內叫用。`}; }}; }}; }}; }}; }},
   {t: '卡片權益逐張回答，新增一種權益不用改程式', d: '林先生問「我的卡有機場停車嗎」、王先生問「有道路救援嗎」：依他們持有的卡逐張回答，附官網條件與出處 → 陳小姐問「我的卡有什麼權益」一次整理好，順便說手上沒有、別張卡有的 → 點「您也可以問：有什麼優惠？」 → 陳專員看這些權益在哪裡維護。', done: '權益種類（機場外圍停車、旅遊平安險、道路救援…）是詞庫裡類型「權益」的概念，哪張卡有、內容是什麼是商品頁的「其他權益」。PM 要新增一種權益（例如購物保障險）：詞庫新增一個「權益」概念（填客戶說法、怎麼用、官網出處）→ 主管覆核 → 商品頁填哪張卡有，客戶一問就逐張回答，不用改程式；查不到具體數字就寫「依官網公告」，不編。',
     run: async () => { say('客戶：林先生（持有幣倍卡、DAWHO 卡）'); await toFront('C001'); await askQ('我的卡有機場停車嗎', 1600);
       return {say: '逐張回答：幣倍卡一年 2 次、每次最長 5 天；DAWHO 卡官網沒有寫具體次數，就照實說「依卡別等級（依官網公告）」，不編數字。下面附官網的共通條件與出處。', btn: '王先生問道路救援',
@@ -2059,7 +2106,7 @@ const P = {
       ${G.orphans.length ? `<div class="note">沒有連到任何東西的項目：${G.orphans.map(esc).join('、')}。商品資料庫沒有對應的卡片、筆記裡也沒有連結，Agent 無法沿著關係找到它們，只能靠關鍵字。</div>` : ''}`;
   },
 
-  products: () => collPage({coll: 'products', title: '商品', desc: '信用卡的年費、回饋、權益一處維護；所有情境與推薦引用同一份',
+  products: () => collPage({coll: 'products', needs: ['settings', 'offers'], bottom: () => wealthCard(), title: '商品', desc: '信用卡的年費、回饋、權益一處維護；所有情境與推薦引用同一份',
     cols: [['卡片', p => `<b>${esc(p.name)}</b><div class="mut sm">代號 ${p.id}・${esc(p.reward || '')}</div>${(p.nicknames || []).length ? `<div class="mut sm">客戶也叫它：${esc(p.nicknames.join('、'))}</div>` : ''}`], ['國內', p => p.domestic + '%'], ['國外', p => `<b>${p.overseas}%</b>`], ['依等級加碼', p => p.tier_bonus ? Object.entries(p.tier_bonus).map(([k, v]) => `<span class="tag g">${esc(k)} +${v.add}%</span>`).join(' ') : '<span class="mut">—</span>'], ['年費', p => (p.fee_ebill || p.fee_spend || p.fee_times) ? `${p.fee ? nt(p.fee) : '免年費'}<div class="mut sm">${[p.fee_ebill ? '電子帳單期間免' : '', (p.fee_spend || p.fee_times) ? '前 12 個月' + [p.fee_spend ? '滿 ' + nt(p.fee_spend) : '', p.fee_times ? (+p.fee_times || 0) + ' 次' : ''].filter(Boolean).join(' 或 ') + '免次年' : ''].filter(Boolean).join('・')}</div>` : (p.fee ? nt(p.fee) + '・' : '') + esc(p.fee_note || '')], ['貴賓室', p => p.lounge ? p.lounge + ' 次' : '—'], ['機場接送', p => p.pickup ? '<span class="tag ok">有</span>' : '—'], ['其他權益', p => Object.keys(p.perks || {}).filter(k => (p.perks[k] || '').trim()).map(k => `<span class="tag">${esc(k)}</span>`).join(' ') || '—'], ['狀態', p => stTag(p.status)]],
     blank: {name: '', short: '', nicknames: [], reward: '', fee: 0, fee_note: '', fee_ebill: false, fee_spend: 0, fee_times: 0, fee_src: '', domestic: 1, overseas: 1, online: 1, cap: 0, pickup: '', lounge: 0, perks: {}, installment_rate: 9, status: '草稿', source: ''}, wide: true,
     note: '數字依永豐銀行公開資訊整理（2026/11/27 查核），完整條款在「知識庫」的對應筆記。改回饋率、年費屬中風險，主管核准後才生效。'}),
@@ -2983,6 +3030,10 @@ const A = {
     await renderBack(); }); },
   async learnSet() { const o = await api('GET', '/api/learn'); await saveDoc('settings', 'learning', Object.assign({}, o.settings, {id: 'learning', enabled: $('ls_en').classList.contains('on'), auto_apply: $('ls_auto').classList.contains('on'),
     every_n: +$('ls_n').value || 20, min_count: +$('ls_min').value || 2, auto_min_count: +$('ls_amin').value || 3, review_cap: Math.max(0, +$('ls_cap').value || 0)})); },
+  async wlTry() { return guard(async () => { const doc = wlRead(); S.wlDraft = doc; S.wlQ = {c: $('wl_c').value, q: $('wl_q').value.trim() || '怎麼升大戶Plus？'};
+    S.wlTry = await api('POST', '/api/wealth/try', {doc, customer: S.wlQ.c, text: S.wlQ.q}); await renderBack(); const el = $('wealthcard'); if (el) el.querySelector('.wltry').scrollIntoView({block: 'start'}); return S.wlTry; }); },
+  async wlSave() { const doc = wlRead(); S.wlDraft = doc; const ch = await saveDoc('settings', 'wealth', doc, 'DAWHO 等級規則（官網〈DAWHO 大戶分級制度〉）'); if (ch) { S.wlDraft = null; S.wlTry = null; await renderBack(); } return ch; },
+  wlReset() { S.wlDraft = null; S.wlTry = null; renderBack(); },
   async talkTh() { const b = JSON.parse(JSON.stringify(byId('settings', 'business'))); document.querySelectorAll('[data-th]').forEach(el => { b.params[el.dataset.th] = Math.max(0, +el.value || 0); }); await saveDoc('settings', 'business', b, '個人化話題門檻'); },
   async paramSave() { const b = JSON.parse(JSON.stringify(byId('settings', 'business'))); b.params.aum_hi = +$('p_aum').value; b.params.big_txn = +$('p_big').value; await saveDoc('settings', 'business', b); },
   async mapTerm(term, concept) { await guard(async () => { await api('POST', '/api/unmatched/map', {term, concept}); toast(`✓ 已歸入「${term}」，所有 Agent 立即認得`); await renderBack(); }); },

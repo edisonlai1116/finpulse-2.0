@@ -1773,6 +1773,30 @@ def kb_teach_try(req):
         raise governance.Invalid(str(e))
 
 
+@route("POST", "/api/wealth/try")
+def wealth_try(req):
+    """DAWHO 等級規則（settings/wealth）改之前先試答：同一位示範客戶、同一句話，現在的規則 vs 編輯中的規則各答一次
+    （設定副本、不寫對話紀錄、不改設定）。要生效由畫面送變更單（主管核准）。"""
+    cfg = STORE.snapshot()
+    if req.user.get("role") not in governance.editors_of(governance.policy(cfg, "settings"), "settings", "wealth"):
+        raise governance.Forbidden(f"{req.user['role_name']}沒有修改「DAWHO 等級規則」的權限")
+    doc, cid = req.body.get("doc"), str(req.body.get("customer") or "C001")
+    q = str(req.body.get("text") or "").strip()[:200]
+    if not isinstance(doc, dict) or not q:
+        raise Http(400, "請提供編輯中的等級規則與要試問的問題")
+    if cid not in cfg.get("mock_customers", {}):
+        raise Http(400, "只能用示範客戶試答")
+    doc = dict(doc, id="wealth")
+    governance.validate(cfg, "settings", doc)  # 格式不對直接說哪裡不對（和送單同一套檢查）
+    draft = dict(cfg, settings=dict(cfg["settings"], wealth=doc))
+    out = {}
+    for k, c in (("now", cfg), ("draft", draft)):
+        r = runtime.turn(STORE, cid, q, channel="cust", cfg=c, log=False, review=False, bank=connectors.MockBank(c, drill=False))
+        out[k] = {"text": runtime.reply_text(r), "agents": r["meta"].get("agents", []), "ok": bool(r["meta"].get("ok"))}
+    out["stale"] = evals.stale_mentions(cfg, cfg["settings"].get("wealth") or {}, doc)
+    return out
+
+
 @route("POST", "/api/kb/sync")
 def kb_sync(req):
     _editor(req, "notes")

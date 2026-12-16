@@ -577,3 +577,15 @@ table.imptb .tag{white-space:nowrap;font-size:11px}
 @media(max-width:820px){.grid.chg{grid-template-columns:1fr}
  .chc table,.chc tbody,.chc tr,.chc td{display:block;width:auto;min-width:0!important}.chc th{display:none}.chc tr{border-bottom:1px solid var(--line);padding:6px 0}
  .chc td{display:inline-block;border:0;padding:2px 10px 2px 0;vertical-align:middle;white-space:normal!important}.chc td:first-child{display:block}}
+
+/* DAWHO 等級規則（商品頁下方） */
+.wlv{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0}
+.wlh{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.grid.wlg{grid-template-columns:repeat(4,1fr);gap:8px 12px}
+.grid.wlg label{display:flex;flex-direction:column;gap:3px}
+.grid.wlg .wlw{grid-column:span 2}
+.grid.wlg input,.grid.wlg select,.grid.wlg textarea{width:100%;box-sizing:border-box}
+.wltry{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 6px}
+.wltry input{flex:1;min-width:160px}
+.wlans{white-space:pre-wrap;margin-top:6px}
+@media(max-width:820px){.grid.wlg .wlw{grid-column:auto}}

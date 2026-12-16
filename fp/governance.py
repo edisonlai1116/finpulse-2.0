@@ -43,7 +43,7 @@ def editors_of(pol, coll, doc_id):
         return ["admin"]
     if coll == "settings" and doc_id in ("retention", "legal_hold"):
         return ["admin", "data"]
-    if coll == "settings" and doc_id == "business":  # 業務參數（個人化話題門檻、高資產門檻、點數換算）：信用卡部 PM 也能送單（主管核准）
+    if coll == "settings" and doc_id in ("business", "wealth"):  # 業務參數（個人化話題門檻、高資產門檻、點數換算）、DAWHO 等級規則（官網改了照改）：PM 也能送單（主管核准）
         return sorted(set(pol["editors"]) | {"pm"})
     return pol["editors"]
 
@@ -156,6 +156,26 @@ def validate(cfg, coll, body, before=_CUR):
             if not others and not (body.get("enabled", True) and cfg["roles"][body["role"]].get("admin")):
                 raise Invalid("至少要保留一位啟用中的系統管理員，否則沒有人能管理帳號")
         elif coll == "settings" and body["id"] == "wealth":  # 換匯門檻（fx_min）和講給客戶聽的任務說明要一致：外匯與理財 Agent 才不會各說各話
+            lvs = body.get("levels")
+            if not isinstance(lvs, list) or not lvs or not all(isinstance(lv, dict) and str(lv.get("tier") or "").strip() for lv in lvs):
+                raise Invalid("等級至少要有一級，每一級都要有名稱")
+            prev = -1
+            for lv in lvs:
+                a = lv.get("aum")
+                if isinstance(a, bool) or not isinstance(a, (int, float)) or a < 0:
+                    raise Invalid(f"「{lv['tier']}」的資產門檻要是 0 或正數")
+                if a <= prev:
+                    raise Invalid(f"「{lv['tier']}」的資產門檻要比上一級高（由低到高排）")
+                prev = a
+                if lv.get("need", "") not in ("", "any", "all"):
+                    raise Invalid(f"「{lv['tier']}」的升級條件只能是：只看資產、資產或任務擇一、資產而且完成任務")
+                if lv.get("need") and not str(lv.get("task") or "").strip():
+                    raise Invalid(f"「{lv['tier']}」要完成任務才能升級，請寫任務說明（會講給客戶聽）")
+            for k, nm in (("checked", "查核日"), ("until", "優惠到期日")):
+                if body.get(k) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(body[k])):
+                    raise Invalid(f"「{nm}」格式是 2026-12-31")
+            if body.get("src") and not str(body["src"]).startswith("https://"):
+                raise Invalid("出處要是官網網址（https://）")
             for lv in body.get("levels") or []:
                 fm = lv.get("fx_min") if isinstance(lv, dict) else None
                 if fm is None:
