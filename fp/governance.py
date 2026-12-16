@@ -171,6 +171,11 @@ def validate(cfg, coll, body, before=_CUR):
                     raise Invalid(f"「{lv['tier']}」的升級條件只能是：只看資產、資產或任務擇一、資產而且完成任務")
                 if lv.get("need") and not str(lv.get("task") or "").strip():
                     raise Invalid(f"「{lv['tier']}」要完成任務才能升級，請寫任務說明（會講給客戶聽）")
+            for lv in lvs:
+                if lv.get("fx_min") is None and lv.get("need") and "換匯" in str(lv.get("task") or "") and re.search(r"NT\$\s*[\d,]+", str(lv.get("task") or "")):
+                    raise Invalid(f"「{lv['tier']}」的換匯任務金額空白，但任務說明寫了換匯金額：請填上金額，外匯 Agent 才算得出換多少算進升級")
+            if body.get("checked") and body.get("until") and str(body["until"]) < str(body["checked"]):
+                raise Invalid("優惠到期日比查核日還早：請確認官網這一期的優惠期間")
             for k, nm in (("checked", "查核日"), ("until", "優惠到期日")):
                 if body.get(k) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(body[k])):
                     raise Invalid(f"「{nm}」格式是 2026-12-31")
@@ -481,6 +486,30 @@ def _describe_rollout(cfg, before, after, store=None):
 
 
 
+WEALTH_TOP = {"src": "出處", "checked": "查核日", "until": "優惠到期日", "name": "名稱"}
+WEALTH_FIELDS = {"aum": ("資產門檻", lambda v: f"{v / 10000:g} 萬" if isinstance(v, (int, float)) else str(v)),
+                 "need": ("升級條件", lambda v: {"": "只看資產", "any": "資產或任務擇一", "all": "資產而且完成任務"}.get(v, str(v))),
+                 "fx_min": ("換匯任務單筆", lambda v: f"NT${v:,.0f}" if isinstance(v, (int, float)) and not isinstance(v, bool) else "（空白）"),
+                 "task": ("任務說明", str), "rate": ("活儲利率", str), "atm": ("跨行免手續費", lambda v: f"每月 {v} 次"), "remit": ("跨國匯款", str)}
+
+
+def _wealth_diff(before, after):
+    out = []
+    b = {l.get("tier"): l for l in (before or []) if isinstance(l, dict)}
+    for l in after or []:
+        if not isinstance(l, dict):
+            continue
+        o = b.get(l.get("tier"))
+        if o is None:
+            out.append(f"新增等級「{l.get('tier')}」")
+            continue
+        for f, (nm, fmt) in WEALTH_FIELDS.items():
+            if o.get(f) != l.get(f):
+                out.append(f"{l.get('tier')}{nm}：{_short(fmt(o.get(f)) if o.get(f) is not None else '（空白）')} → {_short(fmt(l.get(f)) if l.get(f) is not None else '（空白）')}")
+    out += [f"拿掉等級「{tr}」" for tr in b if tr not in {l.get("tier") for l in after or [] if isinstance(l, dict)}]
+    return out
+
+
 def describe(cfg, coll, before, after, store=None):
     if coll == "rollouts":
         d = _describe_rollout(cfg, before, after, store)
@@ -495,6 +524,12 @@ def describe(cfg, coll, before, after, store=None):
     diffs = []
     for k in sorted(set(before) | set(after)):
         if before.get(k) == after.get(k):
+            continue
+        if coll == "settings" and (after or {}).get("id") == "wealth" and k == "levels":  # DAWHO 等級規則：逐級白話列出（大戶Plus 換匯任務單筆 NT$5,000 → NT$3,000）
+            diffs += _wealth_diff(before.get(k), after.get(k))
+            continue
+        if coll == "settings" and (after or {}).get("id") == "wealth" and k in WEALTH_TOP:
+            diffs.append(f"{WEALTH_TOP[k]}：{before.get(k) or '（空白）'} → {after.get(k) or '（空白）'}")
             continue
         if k == "charter":  # 需求與驗收卡：逐欄位白話列出（門檻 80% → 60%），覆核的人才看得出改了什麼（獨立審查 0.27.81）
             diffs += charter.diff(before.get(k), after.get(k))

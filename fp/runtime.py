@@ -116,13 +116,16 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
     kb_ok = bool(kb and text and knowledge.search(cfg, text, U, channel, vec=None if matched else vec)["found"])
     named = set(knowledge.mentions(cfg, text, channel)) if kb and text else set()
     why = ""
+    # handles_unheld：情境自己會講沒持有的卡，但只限追問（「有什麼優惠」→「那幣倍卡呢」沿用上一句）；直接問「幣倍卡有什麼活動」照舊由知識庫回答
+    # 或是在問「怎麼參加／怎麼登錄」（官網條文只會給一堆條款標題，情境直接講任務內容）
+    unheld_ok = lambda s: bool(s.get("handles_unheld") and (carried_ids & set(s["triggers"]) or (re.search(r"怎麼|如何", low) and re.search(r"參加|登錄", low))))
     if chosen and kb_ok and all(s["risk"] != "高" for s in chosen) and not excl:
         n0 = len(chosen)
         # 情境需要的關鍵資訊（例如地區）沒出現 → 觸發詞可能只是巧合，改由知識庫回答
         chosen = [s for s in chosen if not (s.get("entity_kind") and s["entity_kind"] not in U["kinds"])]
         # 問的是客戶沒有持有的商品 → 查個人資料的情境答非所問，拿掉
         if named and not named <= set(held_notes):
-            chosen = [s for s in chosen if not s.get("info")]
+            chosen = [s for s in chosen if not s.get("info") or unheld_ok(s)]
         if len(chosen) < n0:
             why = "問題較像在問商品或制度的內容，改由知識庫回答"
     if not chosen and not unavailable:
@@ -139,7 +142,8 @@ def route(cfg, U, channel, session, text="", held_notes=(), vec=None):
                     break
             if not chosen and kb:
                 chosen = [kb]  # 最後一道：知識庫也沒有，就老實說不知道並記成知識缺口
-    elif chosen and kb_ok and named and kb not in chosen and not resumed and not excl and all(s["risk"] != "高" and not s.get("no_kb") for s in chosen):
+    elif chosen and kb_ok and named and kb not in chosen and not resumed and not excl and all(s["risk"] != "高" and not s.get("no_kb") for s in chosen) \
+            and not (not named <= set(held_notes) and any(unheld_ok(s) for s in chosen)):  # 情境自己講了沒持有的那張卡：不再接官網條文碎片
         chosen = chosen + [kb]  # 點名了某個商品或活動 → 補上知識庫的正式內容
     return {"plan": [(owner[s["id"]], s) for s in chosen], "unavailable": unavailable, "resumed": resumed, "kb_reason": why, "triggered": bool(matched),
             "agents_online": [a["name"] for a in agents]}

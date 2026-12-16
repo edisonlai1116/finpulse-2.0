@@ -42,6 +42,33 @@ class PromoAnyTest(unittest.TestCase):
             sk, _, _ = self.ask(cid, q)
             self.assertEqual(sk, want, q)
 
+    def test_more_phrasings(self):
+        for cid, q in [("C001", "優惠"), ("C002", "有優惠嗎"), ("C003", "最新優惠"), ("C001", "有什麼優會"), ("C001", "有甚麼優恵"),
+                       ("C002", "有咩優惠"), ("C002", "我想知道優惠"), ("C002", "給我看優惠")]:
+            sk, _, _ = self.ask(cid, q)
+            self.assertEqual(sk, ["campaign"], q)
+        for cid, q, want in [("C001", "日本刷卡有優惠嗎", "overseas"), ("C002", "網購有沒有優惠", "domestic"), ("C001", "幣倍卡有優惠嗎", "kb")]:
+            sk, _, _ = self.ask(cid, q)
+            self.assertEqual(sk, [want], q)
+
+    def test_follow_ups_answer_just_that(self):
+        sk, t, _ = self.ask("C001", "有什麼優惠", "到什麼時候")
+        self.assertEqual(sk, ["campaign"])
+        self.assertIn("活動到 12/31", t)
+        self.assertNotIn("您的任務進度", t)
+        sk, t, _ = self.ask("C001", "有什麼優惠", "那要怎麼登錄")
+        self.assertIn("您的任務進度", t)
+        self.assertNotIn("最高 6%", t)  # 不再整段重複
+        _, t, _ = self.ask("C003", "有什麼優惠", "怎麼完成任務")
+        self.assertIn("已完成", t)
+        sk, t, r = self.ask("C002", "有什麼優惠", "那幣倍卡呢")
+        self.assertEqual(sk, ["campaign"])
+        self.assertIn("您目前沒有幣倍卡", t)
+        self.assertNotIn("第一條", t)  # 不接官網條文碎片
+        self.assertIn("看全部信用卡", r["reply"]["actions"])
+        sk, t, _ = self.ask("C002", "幣倍卡有什麼活動")  # 直接問沒持有的卡：照舊由知識庫（題庫 k16）
+        self.assertEqual(sk, ["kb"])
+
     def test_bad_bare_trigger_rejected(self):
         cfg = self.s.snapshot()
         body = dict(cfg["skills"]["campaign"], bare_triggers=["RECO"])
@@ -66,11 +93,11 @@ class SuggestTest(unittest.TestCase):
                 t = runtime.reply_text(r)
                 self.assertTrue(r["meta"].get("ok"), f"{cid}「{q}」答不出來：{t[:80]}")
                 self.assertNotIn("沒有把握答對", t, q)
-                self.assertNotIn("不在信用卡助理的服務範圍", t, q)
+                self.assertFalse(r["meta"].get("out_of_scope"), q)
 
     def test_reply_and_v1_carry_suggestions(self):
         r = runtime.turn(self.s, "C001", "有什麼優惠", channel="cust", log=False, session={})
-        self.assertEqual(r["reply"]["asks"], ["我的卡有什麼權益？", "出國刷哪張最划算？", "Apple Pay 有什麼優惠？"])
+        self.assertEqual(r["reply"]["asks"], ["怎麼完成任務？", "我的卡有什麼權益？", "出國刷哪張最划算？"])  # 林先生任務還沒完成：先給「怎麼完成任務」
         pub = apigw.public_reply(dict(r, conv_id=1, session_id="s"), {"disclosure": "AI"})
         self.assertEqual(pub["suggestions"], r["reply"]["asks"])
         props = apigw.openapi("0", {})["components"]["schemas"]["ChatResponse"]["properties"]
@@ -86,10 +113,11 @@ class SuggestTest(unittest.TestCase):
         cfg = self.s.snapshot()
         good = dict(cfg["skills"]["campaign"], reply=cfg["skills"]["campaign"]["reply"] + [{"ask": "點數可以換什麼？"}])
         governance.precheck(cfg, "skills", "campaign", good, store=self.s)  # 答得出來：可以送
-        bad = dict(cfg["skills"]["campaign"], reply=cfg["skills"]["campaign"]["reply"] + [{"ask": "信用卡可以付房租嗎？"}])
-        with self.assertRaises(governance.Invalid) as e:
-            governance.precheck(cfg, "skills", "campaign", bad, store=self.s)
-        self.assertIn("信用卡可以付房租嗎", str(e.exception))
+        for q in ("信用卡可以付房租嗎？", "今天天氣如何", "謝謝"):  # 知識缺口、範圍外、寒暄都不算答得出來
+            bad = dict(cfg["skills"]["campaign"], reply=cfg["skills"]["campaign"]["reply"] + [{"ask": q}])
+            with self.assertRaises(governance.Invalid) as e:
+                governance.precheck(cfg, "skills", "campaign", bad, store=self.s)
+            self.assertIn(q, str(e.exception))
 
     def test_click_suggestion_continues(self):
         sess = {}

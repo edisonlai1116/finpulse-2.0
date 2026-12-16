@@ -95,6 +95,13 @@ def banned_words(cfg):
     return words
 
 
+def wealth_vars(cfg):
+    """推薦文案可用的 DAWHO 等級規則數字（settings/wealth）：{fx_min}＝最低一級的換匯任務單筆金額、{fx_min_plus}＝最高一級的。
+    文案引用這裡，PM 改等級規則後推薦跟著變，不會助理說 NT$3,000、首頁推薦還寫 NT$5,000。"""
+    lv = [l for l in (((cfg.get("settings") or {}).get("wealth") or {}).get("levels") or []) if isinstance(l, dict) and isinstance(l.get("fx_min"), (int, float)) and not isinstance(l.get("fx_min"), bool)]
+    return {"fx_min": lv[0]["fx_min"] if lv else None, "fx_min_plus": lv[-1]["fx_min"] if lv else None}
+
+
 def copy_issues(cfg, offer):
     bad = []
     for text in offer.get("copy", {}).values():
@@ -202,7 +209,7 @@ def _one(cfg, r, offer, f, x, funcs, guards, shown):
             break
     if reason:
         return {"rule": r["name"], "offer": offer["name"], "reason": reason}
-    vars_ = {"name": f["name"], "rm": f["rm"]}
+    vars_ = dict(wealth_vars(cfg), name=f["name"], rm=f["rm"])
     for k, src in (r.get("vars") or {}).items():
         vars_[k] = expr.evaluate(src, env, funcs)
     tpl = offer["copy"].get(f["tone"]) or next(iter(offer["copy"].values()))

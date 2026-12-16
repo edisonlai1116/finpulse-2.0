@@ -60,10 +60,38 @@ class WealthRulesTest(unittest.TestCase):
     def test_stale_copy_listed(self):
         st = evals.stale_mentions(self.cfg, self.w, self.lower_fx())
         ids = {(x["coll"], x["id"]) for x in st}
-        self.assertIn(("offers", "O9"), ids)   # 升級大戶Plus 的推薦文案寫 NT$5,000
-        self.assertIn(("offers", "O11"), ids)  # 用 DAWHO 換匯完成升級任務
+        self.assertIn(("notes", "tier-dawho"), ids)  # 知識筆記〈DAWHO大戶分級制度〉寫 NT$5,000
+        self.assertNotIn(("offers", "O9"), ids)  # 推薦文案用 {fx_min_plus}，跟著規則變，不用列
         self.assertTrue(all(x["new"] == "NT$3,000" for x in st))
         self.assertEqual(evals.stale_mentions(self.cfg, self.w, copy.deepcopy(self.w)), [])
+
+    def test_more_checks_and_plain_diff(self):
+        bad = copy.deepcopy(self.w)
+        bad["levels"][1]["fx_min"] = None  # 金額清空但說明還寫 NT$5,000
+        with self.assertRaises(governance.Invalid):
+            governance.validate(self.cfg, "settings", bad)
+        bad = copy.deepcopy(self.w)
+        bad["until"] = "2026-01-01"  # 比查核日早
+        with self.assertRaises(governance.Invalid):
+            governance.validate(self.cfg, "settings", bad)
+        title, d = governance.describe(self.cfg, "settings", self.w, self.lower_fx())
+        self.assertIn("大戶Plus換匯任務單筆：NT$5,000 → NT$3,000", d)
+        self.assertNotIn('"tier"', d)
+
+    def test_stale_ignores_other_amounts(self):
+        w = copy.deepcopy(self.w)
+        w["levels"][1]["aum"] = 250000  # 大戶 30 萬 → 25 萬：「限量 30 萬點」「合計 30 萬元」不是門檻
+        st = evals.stale_mentions(self.cfg, self.w, w)
+        self.assertTrue(all("大戶" in x["field"] for x in st))
+        self.assertFalse([x for x in st if x["coll"] == "offers"])
+
+    def test_offer_copy_follows_rules(self):
+        from fp import reco
+        cfg = copy.deepcopy(self.cfg)
+        cfg["settings"]["wealth"] = self.lower_fx()
+        self.assertEqual(reco.wealth_vars(cfg)["fx_min_plus"], 3000)
+        for oid in ("O9", "O11"):
+            self.assertTrue(any("{fx_min" in c for c in cfg["offers"][oid]["copy"].values()))
 
     def test_try_draft_answer(self):
         r = server.wealth_try(self.req("pm", {"doc": self.lower_fx(), "customer": "C002", "text": "怎麼升大戶Plus？"}))

@@ -425,7 +425,19 @@ def list_campaigns(ctx):
     others = [{"name": k["name"], "card": k["card"], "rate": k["rate"], "end_md": expr.fmt_md(k["end"])}  # 客戶沒有的卡正在進行的活動（手上的卡都沒有活動時才講）
               for k in sorted(ctx.cfg["campaigns"].values(), key=lambda k: k["end"])
               if k["status"] == "已發布" and k["end"] >= ctx.today and k["card"] not in held and k["card"] in ctx.cfg["products"]][:3]
-    return {"items": items, "n": len(items) + len(tiers), "tiers": tiers, "any_unregistered": any(not i["registered"] for i in items), "others": others}
+    # 點名了客戶沒有的卡（「那幣倍卡呢」「幣倍卡的活動要怎麼參加」）：講那張卡進行中的活動與條件（商品與活動資料庫），不查客戶的登錄狀態
+    low = (ctx.text or "").lower().replace(" ", "")
+    named = [pid for pid, p in ctx.cfg["products"].items() if pid not in held and any(
+        len(n) >= 2 and n in low for n in (str(p.get("short", "")).lower().replace(" ", ""), str(p.get("short", "")).lower().replace(" ", "").replace("卡", ""), str(p.get("name", "")).lower().replace(" ", "")))]
+    named_items = [{"name": k["name"], "card": k["card"], "rate": k["rate"], "end_md": expr.fmt_md(k["end"]), "need_register": k["need_register"],
+                    "todo": k.get("todo") or "登錄", "task": k.get("task", ""), "cap": k.get("cap", 0)}
+                   for k in sorted(ctx.cfg["campaigns"].values(), key=lambda k: k["end"])
+                   if k["status"] == "已發布" and k["end"] >= ctx.today and k["card"] in named]
+    if named:
+        ctx.access("活動資料庫", "點名的卡進行中活動", "、".join(i["name"] for i in named_items) or "無")
+    return {"items": items, "n": len(items) + len(tiers), "tiers": tiers, "any_unregistered": any(not i["registered"] for i in items), "others": others,
+            "tiers_todo": any(not x["done"] for x in tiers),
+            "named": named_items, "named_cards": named, "named_none": [pid for pid in named if pid not in {i["card"] for i in named_items}]}
 
 
 def _named_held(ctx):

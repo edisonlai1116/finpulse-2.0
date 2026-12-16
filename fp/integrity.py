@@ -424,7 +424,8 @@ def ask_check(store, cand, skill_id, before=None):
                 r = runtime.turn(store, cid, q, cfg=cand, log=False, review=False, bank=connectors.MockBank(cand, drill=False))
             except Exception:
                 return cid, q
-            if not r["meta"].get("ok") or "沒有把握答對" in runtime.reply_text(r):
+            # 要真的由某個情境回答：答不出來、範圍外、寒暄都不算（獨立審查：「今天天氣如何」原本會被放行）
+            if not r["meta"].get("ok") or not r["meta"].get("skills") or r["meta"].get("out_of_scope") or "沒有把握答對" in runtime.reply_text(r):
                 return cid, q
     return None
 

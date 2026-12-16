@@ -6,6 +6,7 @@
   3. 回覆審核發現的問題可以加進題庫，之後不會再犯
 """
 import json
+import re
 
 from . import governance, guards, knowledge, llm, reco, runtime
 from .store import now
@@ -223,7 +224,10 @@ def _stale_wealth(cfg, before, after):
             for coll in ("offers", "nudges", "notes"):
                 for d in (cfg.get(coll) or {}).values():
                     txt = json.dumps(d, ensure_ascii=False)
-                    hit = next((o for o in olds if o in txt), None)
+                    # 舊數字前後 40 字內要講到這個等級或換匯任務，而且不是「30 萬點」「30 萬元」這類別的數量（獨立審查：限量 30 萬點被列進來）
+                    hit = next((o for o in olds for m in re.finditer(re.escape(o), txt)
+                                if not re.match(r"\s*(點|人|名|份|筆|次)", txt[m.end():m.end() + 2])
+                                and (tier in txt[max(0, m.start() - 40):m.end() + 40] or (f == "fx_min" and "換匯" in txt[max(0, m.start() - 40):m.end() + 40]))), None)
                     if hit and tier in txt and (coll, d.get("id"), f) not in seen:
                         seen.add((coll, d.get("id"), f))
                         out.append({"coll": coll, "id": d.get("id"), "name": d.get("name") or d.get("title") or d.get("id"), "field": f"{tier}{label}", "old": hit,
